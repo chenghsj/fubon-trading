@@ -64,15 +64,23 @@ LABELS = {
     'symbol_leg2':'第二腳商品','expiry_date_leg2':'第二腳到期日','strike_price_leg2':'第二腳履約價',
     'call_put_leg2':'第二腳買賣權','buy_sell_leg2':'第二腳方向',
     'filled_no':'成交序號','filled_time':'成交時間','filled_lots':'成交口數','filled_lot':'成交口數',
-    'filled_avg_price':'成交均價','today_equity':'今日權益數','yesterday_equity':'昨日權益數',
-    'available_margin':'可用保證金','initial_margin':'原始保證金','maintenance_margin':'維持保證金',
-    'risk_index':'風險指標','fut_realized_pnl':'期貨已實現損益','fut_unrealized_pnl':'期貨未實現損益',
-    'opt_pnl':'選擇權損益','today_trading_fee':'當日手續費','today_trading_tax':'當日交易稅',
-    'buy_lot':'買進口數','sell_lot':'賣出口數','market_price':'市價','profit_or_loss':'未實現損益',
-    'tradable_lot':'可交易口數','unrealized_profit':'未實現獲利','unrealized_loss':'未實現虧損',
-    'today_qty':'今日股數','balance':'銀行餘額',
+    'filled_avg_price':'成交均價','today_equity':'本日權益','yesterday_equity':'昨日權益',
+    'today_balance':'今日餘額','available_margin':'可動用保證金','initial_margin':'原始保證金',
+    'maintenance_margin':'維持保證金','excess_margin':'超額保證金','risk_index':'風險指標',
+    'fut_realized_pnl':'期貨平倉損益','fut_unrealized_pnl':'期貨未平倉損益',
+    'opt_pnl':'選擇權損益','opt_value':'選擇權市值','today_trading_fee':'當日手續費',
+    'today_trading_tax':'當日交易稅','buy_lot':'買進口數','sell_lot':'賣出口數',
+    'market_price':'市價','profit_or_loss':'未實現損益','tradable_lot':'可平倉口數',
+    'unrealized_profit':'未實現獲利','unrealized_loss':'未實現虧損',
+    'today_qty':'今日股數','balance':'交割銀行餘額','position_kind':'部位種類',
+    'code':'契約','direction':'方向','entry_at':'進場時間','entry_price':'進場價',
+    'exit_at':'出場時間','exit_price':'出場價','multiplier':'契約乘數',
+    'estimated_gross_pnl':'估算毛利','matched_gross_pnl':'已配對估算毛利',
+    'estimated_net_pnl':'扣費稅估算淨利','round_trip_count':'配對段數',
+    'win_rate_pct':'配對勝率（%）','unmatched_close_lots':'未配對平倉口數',
 }
 PRIVATE = {'password','cert_password','api_key','secret','token','sdk_token','bearer_token','personal_id','person_id'}
+_OPTIONAL_EMPTY_MARKERS = ('查無資料', '無此資料', '無資料', '無符合', '查無紀錄', '無成交', '無部位', '無庫存')
 
 
 @lru_cache(maxsize=1)
@@ -155,8 +163,8 @@ def result_view(payload, operation, *, note='', source_date=None):
         rows = payload
     elif isinstance(payload, dict):
         rows = next((payload[key] for key in ('data','details','maintenance_detail') if isinstance(payload.get(key), list)), [payload])
-        meta = {key: value for key, value in payload.items() if key not in {'data','details','maintenance_detail','account','maintenance_summary'} and not isinstance(value, (dict,list))}
-        summary = payload.get('maintenance_summary') or {}
+        meta = {key: value for key, value in payload.items() if key not in {'data','details','maintenance_detail','account','maintenance_summary','summary'} and not isinstance(value, (dict,list))}
+        summary = payload.get('summary') or payload.get('maintenance_summary') or {}
     else:
         raise ValueError('富邦回應缺少資料物件')
     if any(not isinstance(row, dict) for row in rows):
@@ -167,9 +175,11 @@ def result_view(payload, operation, *, note='', source_date=None):
     details = [key for key in keys if key not in scalar]
     if source_date:
         meta['date'] = source_date
+    flat_summary = flat(summary) if isinstance(summary, dict) else summary
+    summary_labels = {key: label(key) for key in flat_summary} if isinstance(flat_summary, dict) else {}
     return dict(operation=operation, source='fubon', fetched_at=now().isoformat(),
         columns=[dict(key=key, label=label(key)) for key in scalar], rows=rows,
-        detail_keys=details, summary=flat(summary) if isinstance(summary, dict) else summary,
+        detail_keys=details, summary=flat_summary, summary_labels=summary_labels,
         metadata=meta, note=note)
 
 
@@ -189,6 +199,7 @@ class NativePanels:
         self.broker.extra_socket_requirements = set()
         self.dto_loader = None  # Injection seam for offline tests; never a request argument.
         self.attempts = attempts
+        self._pacing_seconds = 0.25
 
     def _environment(self):
         return 'sandbox' if self.broker.config.mode=='sandbox' else 'production'
@@ -390,9 +401,130 @@ class NativePanels:
             payload, note = self.account_query(q)
         return result_view(payload, op, note=note)
 
+    def _call_sdk_optional(self, fn, *args):
+        with self.broker.lock:
+            result = fn(*args)
+        if field(result, 'is_success', False):
+            data = field(result, 'data')
+            return native_json(data) if data is not None else []
+        msg = str(field(result, 'message', '富邦 API 請求失敗') or '富邦 API 請求失敗')
+        if any(marker in msg for marker in _OPTIONAL_EMPTY_MARKERS):
+            return []
+        raise ValueError(msg)
+
+    def _query_futopt_matched_pnl(self, q, account):
+        self._dates(q, required=True, yearly=False)
+        if (q.end - q.start).days > 31:
+            raise ValueError('期權配對損益單次查詢最多 31 日')
+        start_ymd = q.start.strftime('%Y%m%d')
+        end_ymd = q.end.strftime('%Y%m%d')
+        sdk = self.broker.sdk
+        day_mkt = self._constant('FutOptMarketType', 'Future')
+        night_mkt = self._constant('FutOptMarketType', 'FutureNight')
+
+        day_raw = self._call_sdk_optional(sdk.futopt.filled_history, account, day_mkt, start_ymd, end_ymd)
+        if self._pacing_seconds > 0:
+            time.sleep(self._pacing_seconds)
+        night_raw = self._call_sdk_optional(sdk.futopt.filled_history, account, night_mkt, start_ymd, end_ymd)
+        if self._pacing_seconds > 0:
+            time.sleep(self._pacing_seconds)
+        close_raw = self._call_sdk_optional(sdk.futopt_accounting.close_position_record, account, start_ymd, end_ymd)
+
+        from .trade_review import (
+            _extract_hms,
+            _load_future_products,
+            _octype_label,
+            _parse_date_opt,
+            _safe_float,
+            match_futopt_range_pnl,
+        )
+
+        sym_cache: dict[tuple, tuple[str, str]] = {}
+
+        def resolve_code(row: dict) -> tuple[str, str]:
+            base = str(row.get('symbol') or '').strip()
+            exp = str(row.get('expiry_date') or '').strip()
+            pos_kind = row.get('asset_type', row.get('position_kind', 1))
+            is_opt = pos_kind == 2 or (row.get('strike_price') is not None and row.get('call_put') is not None)
+            sec = 'OPT' if is_opt else 'FUT'
+            if not base:
+                return '', sec
+            ckey = (base, exp, sec, row.get('strike_price') if is_opt else None, str(row.get('call_put') or '') if is_opt else '')
+            if ckey in sym_cache:
+                return sym_cache[ckey]
+            kw = {'strike_price': row.get('strike_price'), 'call_put': row.get('call_put')} if is_opt else {}
+            code = ''
+            try:
+                with self.broker.lock:
+                    converted = sdk.futopt.convert_symbol(base, exp, **kw)
+                if isinstance(converted, str) and converted.strip():
+                    code = converted.strip()
+            except Exception:
+                pass
+            if not code:
+                code = f'{base}{exp}'.strip()
+            sym_cache[ckey] = (code, sec)
+            return code, sec
+
+        deduped = {}
+        acct_key = self._account_key(q.account)
+        for session_name, raw_rows in (('regular', day_raw if isinstance(day_raw, list) else []), ('afterhours', night_raw if isinstance(night_raw, list) else [])):
+            for idx, row in enumerate(raw_rows):
+                if not isinstance(row, dict):
+                    continue
+                rec_date = _parse_date_opt(row.get('date'))
+                if rec_date is not None and (rec_date < q.start or rec_date > q.end):
+                    continue
+                code, sec = resolve_code(row)
+                qty = _safe_float(row.get('filled_lots')) or _safe_float(row.get('filled_lot')) or _safe_float(row.get('lot')) or _safe_float(row.get('quantity')) or 0.0
+                price = _safe_float(row.get('filled_price')) or _safe_float(row.get('filled_avg_price')) or 0.0
+                if not code or qty <= 0 or price <= 0:
+                    continue
+                filled_no = str(row.get('filled_no') or '')
+                order_no = str(row.get('order_no') or '')
+                time_str = _extract_hms(row.get('filled_time') or row.get('time') or '')
+                date_iso = rec_date.isoformat() if rec_date else q.start.isoformat()
+                side = str(row.get('buy_sell') or '')
+                dkey = (code, filled_no, order_no, date_iso, time_str, side, qty, price)
+                deduped.setdefault(dkey, {
+                    'id': f'{session_name}:{filled_no or order_no or idx}:{idx}',
+                    'account_key': acct_key,
+                    'date': date_iso,
+                    'code': code,
+                    'security_type': sec,
+                    'side': side,
+                    'price': price,
+                    'quantity': qty,
+                    'unit': '口',
+                    'octype': _octype_label(str(row.get('order_type') or '')),
+                    'session': session_name,
+                    'time': time_str,
+                })
+
+        close_records = []
+        for row in (close_raw if isinstance(close_raw, list) else []):
+            if not isinstance(row, dict):
+                continue
+            rec_date = _parse_date_opt(row.get('date'))
+            if rec_date is not None and (rec_date < q.start or rec_date > q.end):
+                continue
+            close_records.append({
+                'fee': _safe_float(row.get('transaction_fee')),
+                'tax': _safe_float(row.get('tax')),
+            })
+
+        future_products = _load_future_products(self.broker)
+        with self.broker.lock:
+            catalog = deepcopy(self.broker.catalog)
+        summary, rows = match_futopt_range_pnl(list(deduped.values()), close_records, catalog, future_products=future_products)
+        note = '以區間內富邦成交明細（日盤＋夜盤）依 FIFO 配對與官方契約乘數估算毛利，並加總平倉紀錄費稅；區間起日前留倉之平倉不推造開倉價。當日券商權威損益請查「期權當日損益／權益」。'
+        return {'summary': summary, 'data': rows}, note
+
     def account_query(self, q):
         op = q.operation
-        account = self.account(q.account, 'F' if op=='close_records' else 'S' if op in {'credit_margin','credit_daytrade','settlements','realized','maintenance','batch_lists','batch_detail'} else None)
+        account = self.account(q.account, 'F' if op in {'close_records', 'futopt_matched_pnl'} else 'S' if op in {'credit_margin','credit_daytrade','settlements','realized','maintenance','batch_lists','batch_detail'} else None)
+        if op == 'futopt_matched_pnl':
+            return self._query_futopt_matched_pnl(q, account)
         sdk, note = self.broker.sdk, ''
         with self.broker.lock:
             if op in {'credit_margin','credit_daytrade'}:
@@ -463,8 +595,8 @@ class NativePanels:
                     payload = unwrap(sdk.futopt.filled_history(account, market_type, q.start.strftime('%Y%m%d'), q.end.strftime('%Y%m%d')))
                 note = '券商成交明細（唯讀）；期權分日盤／夜盤查詢。'
             elif op == 'broker_positions':
-                payload = unwrap(sdk.accounting.unrealized_gains_and_loses(account) if q.account.account_type == 'S'
-                                 else sdk.futopt_accounting.query_single_position(account))
+                fn = sdk.accounting.unrealized_gains_and_loses if q.account.account_type == 'S' else sdk.futopt_accounting.query_single_position
+                payload = self._call_sdk_optional(fn, account)
                 note = '券商目前持倉（唯讀）；與本機 Paper 模擬部位分開。'
             elif op == 'broker_equity':
                 payload = unwrap(sdk.accounting.bank_remain(account) if q.account.account_type == 'S'

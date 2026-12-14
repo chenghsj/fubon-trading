@@ -1,4 +1,4 @@
-import { globalStyle, style } from '@vanilla-extract/css';
+import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
 
 export const root = style({ display: 'flex', flexDirection: 'column', gap: 12, padding: 12, minWidth: 0, height: '100%', overflow: 'auto', containerType: 'inline-size', fontFamily: vars.font.body, fontSize: '0.78rem' });
@@ -12,6 +12,11 @@ export const input = style({ width: '100%', minWidth: 0, minHeight: 32, padding:
 export const metrics = style({ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 });
 export const metric = style({ borderBottom: `1px solid ${vars.color.border}`, padding: '8px 0', display: 'flex', flexDirection: 'column', gap: 6 });
 export const value = style({ fontFamily: vars.font.mono, fontSize: '1.3rem', fontVariantNumeric: 'tabular-nums' });
+export const tone = styleVariants({
+    up: { color: vars.color.up, fontWeight: 600 },
+    down: { color: vars.color.down, fontWeight: 600 },
+    neutral: {},
+});
 export const tableWrap = style({ overflowX: 'auto', minHeight: 110, borderTop: `1px solid ${vars.color.border}` });
 export const table = style({ width: '100%', borderCollapse: 'collapse', whiteSpace: 'nowrap', textAlign: 'right' });
 globalStyle(`.${table} th`, { padding: '9px 8px', fontWeight: 500, borderBottom: `1px solid ${vars.color.border}` });

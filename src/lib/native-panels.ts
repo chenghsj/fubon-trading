@@ -6,6 +6,7 @@ export interface NativeAccount {account_type:'S'|'F';broker_id:string;account_id
 export interface NativeResult {
     operation:string;source:'fubon';fetched_at:string;columns:{key:string;label:string}[];
     rows:Record<string,unknown>[];detail_keys:string[];summary:Record<string,unknown>;
+    summary_labels?:Record<string,string>;
     metadata:Record<string,unknown>;note:string;submitted?:boolean;
 }
 export const fetchNativeAccounts=(signal?:AbortSignal)=>apiGet<NativeAccount[]>('/api/v1/native/accounts',{signal});

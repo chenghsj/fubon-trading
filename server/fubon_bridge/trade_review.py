@@ -56,6 +56,14 @@ KNOWN_FUT_MULTIPLIERS: dict[str, int] = {
     "XIF": 100,
 }
 
+FUBON_PREFIX_ALIASES: dict[str, str] = {
+    "FITX": "TXF",
+    "FIMTX": "MXF",
+    "FITMF": "TMF",
+    "FITE": "EXF",
+    "FITF": "FXF",
+}
+
 REVIEW_FOCUS_GUIDES: dict[str, tuple[str, str]] = {
     "comprehensive": (
         "綜合交易檢討",
@@ -215,20 +223,95 @@ def _octype_label(raw: str) -> str:
     return {"Close": "Cover", "FdayTrade": "DayTrade", "New": "New", "Auto": "Auto"}.get(raw, raw or "Auto")
 
 
-def _infer_multiplier(code: str, security_type: str, catalog: dict[str, Any]) -> float | None:
+def _load_future_products(broker: Any) -> dict[str, Any]:
+    """Load cached TAIFEX future product specifications without failing queries on market REST errors."""
+    loader = getattr(broker, "_future_products", None)
+    if not callable(loader):
+        catalog = getattr(broker, "future_product_catalog", None)
+        return dict(catalog) if isinstance(catalog, dict) else {}
+    lock = getattr(broker, "lock", None)
+    try:
+        if lock is not None:
+            with lock:
+                rows = loader()
+        else:
+            rows = loader()
+        return dict(rows) if isinstance(rows, dict) else {}
+    except Exception:
+        catalog = getattr(broker, "future_product_catalog", None)
+        return dict(catalog) if isinstance(catalog, dict) else {}
+
+
+def _candidate_fut_roots(code: str) -> list[str]:
+    upper = code.strip().upper()
+    if not upper:
+        return []
+    candidates: list[str] = []
+
+    def _add_with_fi_aliases(val: str | None) -> None:
+        if not val:
+            return
+        if val not in candidates:
+            candidates.append(val)
+        alias = FUBON_PREFIX_ALIASES.get(val)
+        if alias and alias not in candidates:
+            candidates.append(alias)
+        if val.startswith("FI") and len(val) > 3:
+            stripped = val[2:]
+            if stripped not in candidates:
+                candidates.append(stripped)
+
+    # Monthly/year code such as TXFL6, QEFL6, CDFL6, FIQEFL6
+    if re.fullmatch(r"[A-Z0-9]{2,8}[A-L]\d", upper):
+        _add_with_fi_aliases(upper[:-2])
+
+    # Fallback concat from raw symbol+YYYYMM such as FIQEF202612 or TXF202612
+    ym = re.match(r"^([A-Z0-9]+?)\d{6}$", upper)
+    if ym:
+        _add_with_fi_aliases(ym.group(1))
+
+    root = re.match(r"([A-Z0-9]{2,4}?)(?:[A-L]\d|\d+[WF]|$)", upper)
+    if root:
+        _add_with_fi_aliases(root.group(1))
+    _add_with_fi_aliases(upper)
+    if len(upper) >= 3 and upper[:3] not in candidates:
+        candidates.append(upper[:3])
+    return candidates
+
+
+def _infer_multiplier(
+    code: str,
+    security_type: str,
+    catalog: dict[str, Any],
+    future_products: dict[str, Any] | None = None,
+) -> float | None:
     if security_type == "STK":
         return 1.0
     cached = catalog.get(code, {}).get("multiplier")
     mult = _safe_float(cached)
     if mult and mult > 0:
         return mult
-    root = re.match(r"([A-Z0-9]{2,4}?)(?:[A-L]\d|\d+[WF]|$)", code)
-    prefix = root.group(1) if root else code[:3]
-    if prefix in KNOWN_FUT_MULTIPLIERS:
-        return float(KNOWN_FUT_MULTIPLIERS[prefix])
-    if code[:3] in KNOWN_FUT_MULTIPLIERS:
-        return float(KNOWN_FUT_MULTIPLIERS[code[:3]])
+    roots = _candidate_fut_roots(code)
+    if future_products:
+        for root in roots:
+            prod = future_products.get(root)
+            if isinstance(prod, dict):
+                csize = _safe_float(prod.get("contractSize"))
+                if csize and csize > 0:
+                    return csize
+    for root in roots:
+        if root in KNOWN_FUT_MULTIPLIERS:
+            return float(KNOWN_FUT_MULTIPLIERS[root])
     return None
+
+
+def _session_bucket(fill: dict[str, Any]) -> int:
+    time_str = str(fill.get("time") or "")
+    session = str(fill.get("session") or "regular")
+    if session == "afterhours":
+        hour = _safe_int(time_str[:2])
+        return 0 if (hour is not None and hour >= 13) else 1
+    return 2
 
 
 def _session_sort_key(fill: dict[str, Any]) -> tuple[int, str, str]:
@@ -236,14 +319,28 @@ def _session_sort_key(fill: dict[str, Any]) -> tuple[int, str, str]:
     if ts is not None:
         dt = stamp(ts * 1_000_000)
         return (0, dt.isoformat(), str(fill.get("id", "")))
-    time_str = str(fill.get("time") or "")
-    session = str(fill.get("session") or "regular")
-    if session == "afterhours":
-        hour = _safe_int(time_str[:2])
-        bucket = 0 if (hour is not None and hour >= 13) else 1
-    else:
-        bucket = 2
-    return (bucket, time_str, str(fill.get("id", "")))
+    return (_session_bucket(fill), str(fill.get("time") or ""), str(fill.get("id", "")))
+
+
+def _multi_day_sort_key(fill: dict[str, Any]) -> tuple[str, int, str, str]:
+    ts = _safe_float(fill.get("ts"))
+    if ts is not None:
+        dt = stamp(ts * 1_000_000)
+        return (dt.date().isoformat(), 0, dt.isoformat(), str(fill.get("id", "")))
+    return (
+        str(fill.get("date") or ""),
+        _session_bucket(fill),
+        str(fill.get("time") or ""),
+        str(fill.get("id", "")),
+    )
+
+
+def _format_fill_at(fill: dict[str, Any]) -> str:
+    date_part = str(fill.get("date") or "").strip()
+    time_part = str(fill.get("time") or "").strip()
+    if date_part and time_part:
+        return f"{date_part} {time_part}"
+    return time_part or date_part
 
 
 def _virtual_minutes(fill: dict[str, Any]) -> float | None:
@@ -264,17 +361,21 @@ def _virtual_minutes(fill: dict[str, Any]) -> float | None:
     return day_offset * 1440.0 + hh * 60.0 + mm + ss / 60.0
 
 
-def _compute_round_trips(
+def _match_fifo_round_trips(
     fills: list[dict[str, Any]],
     catalog: dict[str, Any],
     *,
     pnl_basis: Literal["paper_exact", "intraday_fifo_estimate"],
-) -> tuple[list[dict[str, Any]], int]:
-    """Match opposing intraday fills per (account_key, code) using FIFO."""
+    future_products: dict[str, Any] | None = None,
+    sort_key: Callable[[dict[str, Any]], Any] = _session_sort_key,
+    skip_unmatched_close: bool = False,
+) -> tuple[list[dict[str, Any]], int, float]:
+    """Match opposing fills per (account_key, code) using FIFO."""
     queues: dict[tuple[str, str], deque[dict[str, Any]]] = defaultdict(deque)
     round_trips: list[dict[str, Any]] = []
+    unmatched_close_lots = 0.0
 
-    ordered = sorted(fills, key=_session_sort_key)
+    ordered = sorted(fills, key=sort_key)
     for fill in ordered:
         qty = _safe_float(fill.get("quantity"))
         price = _safe_float(fill.get("price"))
@@ -298,6 +399,7 @@ def _compute_round_trips(
                 str(fill.get("code", "")),
                 str(fill.get("security_type", "FUT")),
                 catalog,
+                future_products=future_products,
             )
             gross = points * matched * mult if mult is not None else None
 
@@ -324,6 +426,7 @@ def _compute_round_trips(
                 {
                     "account_key": key[0],
                     "anonymized_account": str(fill.get("anonymized_account", "")),
+                    "date": str(fill.get("date") or ""),
                     "code": key[1],
                     "security_type": str(fill.get("security_type", "")),
                     "direction": direction,
@@ -331,8 +434,11 @@ def _compute_round_trips(
                     "unit": str(fill.get("unit", "")),
                     "entry_time": str(head["fill"].get("time") or ""),
                     "exit_time": str(fill.get("time") or ""),
+                    "entry_at": _format_fill_at(head["fill"]),
+                    "exit_at": _format_fill_at(fill),
                     "entry_price": entry_price,
                     "exit_price": exit_price,
+                    "multiplier": mult,
                     "points": round(points, 4),
                     "holding_minutes": holding_min,
                     "estimated_gross_pnl": round(gross, 2) if gross is not None else None,
@@ -347,18 +453,104 @@ def _compute_round_trips(
                 q.popleft()
 
         if remaining > 1e-9:
-            q.append(
-                {
-                    "sign": sign,
-                    "remaining": remaining,
-                    "orig_qty": qty,
-                    "price": price,
-                    "fill": fill,
-                }
-            )
+            if skip_unmatched_close and str(fill.get("octype") or "") in {"Close", "Cover"}:
+                unmatched_close_lots += remaining
+            else:
+                q.append(
+                    {
+                        "sign": sign,
+                        "remaining": remaining,
+                        "orig_qty": qty,
+                        "price": price,
+                        "fill": fill,
+                    }
+                )
 
     unmatched_count = sum(len(q) for q in queues.values())
+    return round_trips, unmatched_count, round(unmatched_close_lots, 4)
+
+
+def _compute_round_trips(
+    fills: list[dict[str, Any]],
+    catalog: dict[str, Any],
+    *,
+    pnl_basis: Literal["paper_exact", "intraday_fifo_estimate"],
+    future_products: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Match opposing intraday fills per (account_key, code) using FIFO."""
+    round_trips, unmatched_count, _ = _match_fifo_round_trips(
+        fills,
+        catalog,
+        pnl_basis=pnl_basis,
+        future_products=future_products,
+    )
     return round_trips, unmatched_count
+
+
+def match_futopt_range_pnl(
+    fills: list[dict[str, Any]],
+    close_records: list[dict[str, Any]],
+    catalog: dict[str, Any],
+    future_products: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Compute multi-day FIFO round-trip P&L and aggregate close-record fees/taxes for futopt."""
+    round_trips, _, unmatched_close_lots = _match_fifo_round_trips(
+        fills,
+        catalog,
+        pnl_basis="intraday_fifo_estimate",
+        future_products=future_products,
+        sort_key=_multi_day_sort_key,
+        skip_unmatched_close=True,
+    )
+
+    gross_values = [rt["estimated_gross_pnl"] for rt in round_trips if rt.get("estimated_gross_pnl") is not None]
+    matched_gross_pnl = round(sum(gross_values), 2) if gross_values else None
+    win_count = sum(1 for v in gross_values if v > 0)
+    loss_count = sum(1 for v in gross_values if v < 0)
+    decided = win_count + loss_count
+    win_rate_pct = round(win_count / decided * 100.0, 1) if decided > 0 else None
+
+    fees = [_safe_float(r.get("fee")) for r in close_records if _safe_float(r.get("fee")) is not None]
+    taxes = [_safe_float(r.get("tax")) for r in close_records if _safe_float(r.get("tax")) is not None]
+    total_fee = round(sum(fees), 2) if fees else None
+    total_tax = round(sum(taxes), 2) if taxes else None
+
+    estimated_net_pnl: float | None = None
+    if (
+        matched_gross_pnl is not None
+        and (total_fee is not None or total_tax is not None)
+        and unmatched_close_lots == 0
+    ):
+        estimated_net_pnl = round(matched_gross_pnl - (total_fee or 0.0) - (total_tax or 0.0), 2)
+
+    unmatched_int: int | float = (
+        int(unmatched_close_lots) if float(unmatched_close_lots).is_integer() else unmatched_close_lots
+    )
+    summary = {
+        "matched_gross_pnl": matched_gross_pnl,
+        "total_fee": total_fee,
+        "total_tax": total_tax,
+        "estimated_net_pnl": estimated_net_pnl,
+        "round_trip_count": len(round_trips),
+        "win_rate_pct": win_rate_pct,
+        "unmatched_close_lots": unmatched_int,
+    }
+    rows = [
+        {
+            "date": rt["date"] or None,
+            "code": rt["code"],
+            "direction": "做多" if rt["direction"] == "long" else "做空",
+            "quantity": rt["quantity"],
+            "entry_at": rt["entry_at"] or None,
+            "entry_price": rt["entry_price"],
+            "exit_at": rt["exit_at"] or None,
+            "exit_price": rt["exit_price"],
+            "multiplier": rt["multiplier"],
+            "estimated_gross_pnl": rt["estimated_gross_pnl"],
+        }
+        for rt in round_trips
+    ]
+    return summary, rows
 
 
 def _build_metrics(
@@ -1012,6 +1204,7 @@ class TradeReviewService:
         self._reads = deque(maxlen=5)
         self._cache_lock = threading.Lock()
         self._cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+        self._symbol_cache: dict[tuple[Any, ...], tuple[str, str]] = {}
 
     def _futopt_market_type(self, name: str):
         if self.dto_loader is not None:
@@ -1179,18 +1372,34 @@ class TradeReviewService:
         sec_type = "OPT" if is_opt else "FUT"
         if not base_symbol:
             return "", sec_type
+        cache_key = (
+            base_symbol,
+            expiry,
+            sec_type,
+            row.get("strike_price") if is_opt else None,
+            str(row.get("call_put") or "") if is_opt else "",
+        )
+        cached = self._symbol_cache.get(cache_key)
+        if cached is not None:
+            return cached
         kwargs: dict[str, Any] = {}
         if is_opt:
             kwargs["strike_price"] = row.get("strike_price")
             kwargs["call_put"] = row.get("call_put")
+        resolved: tuple[str, str] | None = None
         try:
             with self.broker.lock:
                 converted = self.broker.sdk.futopt.convert_symbol(base_symbol, expiry, **kwargs)
             if isinstance(converted, str) and converted.strip():
-                return converted.strip(), sec_type
+                resolved = (converted.strip(), sec_type)
         except Exception:
             pass
-        return f"{base_symbol}{expiry}".strip(), sec_type
+        if resolved is None:
+            resolved = (f"{base_symbol}{expiry}".strip(), sec_type)
+        if len(self._symbol_cache) >= 512:
+            self._symbol_cache.clear()
+        self._symbol_cache[cache_key] = resolved
+        return resolved
 
     def _normalize_broker_orders(
         self, raw_rows: list[Any], acct: dict[str, Any], target_date: Date
@@ -1233,6 +1442,7 @@ class TradeReviewService:
                     "id": f"{acct['account_key']}:{seq_no or order_no or idx}",
                     "account_key": acct["account_key"],
                     "anonymized_account": acct["anonymized_label"],
+                    "date": rec_date.isoformat() if rec_date else target_date.isoformat(),
                     "code": code,
                     "security_type": sec_type,
                     "side": str(raw.get("buy_sell") or ""),
@@ -1308,6 +1518,7 @@ class TradeReviewService:
                     ),
                     "account_key": acct["account_key"],
                     "anonymized_account": acct["anonymized_label"],
+                    "date": rec_date.isoformat() if rec_date else target_date.isoformat(),
                     "code": code,
                     "security_type": sec_type,
                     "side": str(raw.get("buy_sell") or ""),
@@ -1830,6 +2041,7 @@ class TradeReviewService:
         traded_symbols: list[str],
         target_date: Date,
         warnings: list[str],
+        future_products: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         if not fills or not traded_symbols:
             return []
@@ -1888,7 +2100,7 @@ class TradeReviewService:
                     "day_low": day_low,
                     "day_close": day_close,
                     "day_range": round(day_range, 4),
-                    "multiplier": _infer_multiplier(code, sec_type, catalog_snapshot),
+                    "multiplier": _infer_multiplier(code, sec_type, catalog_snapshot, future_products=future_products),
                 }
             )
 
@@ -1947,10 +2159,16 @@ class TradeReviewService:
 
         fills = sorted(raw_data["fills"], key=_session_sort_key)
         orders = raw_data["orders"]
+        future_products = _load_future_products(self.broker) if any(f.get("security_type") == "FUT" for f in fills) else {}
         pnl_basis: Literal["paper_exact", "intraday_fifo_estimate"] = (
             "paper_exact" if req.source == "paper" else "intraday_fifo_estimate"
         )
-        round_trips, unmatched_count = _compute_round_trips(fills, catalog_snapshot, pnl_basis=pnl_basis)
+        round_trips, unmatched_count = _compute_round_trips(
+            fills,
+            catalog_snapshot,
+            pnl_basis=pnl_basis,
+            future_products=future_products,
+        )
         metrics = _build_metrics(
             source=req.source,
             target_date=target_date,
@@ -1969,7 +2187,13 @@ class TradeReviewService:
         warnings = list(raw_data["warnings"])
         market_context: list[dict[str, Any]] = []
         if req.include_market_context and fills:
-            market_context = self._enrich_market_context(fills, metrics["traded_symbols"], target_date, warnings)
+            market_context = self._enrich_market_context(
+                fills,
+                metrics["traded_symbols"],
+                target_date,
+                warnings,
+                future_products=future_products,
+            )
 
         public_accounts = [
             {

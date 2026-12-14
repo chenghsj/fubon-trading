@@ -26,8 +26,10 @@ from fubon_bridge.trade_review import (
     TradeReviewRequest,
     TradeReviewService,
     TradeReviewStore,
+    _infer_multiplier,
     build_trade_review_prompt,
     extract_trade_review_response,
+    match_futopt_range_pnl,
 )
 
 
@@ -636,3 +638,211 @@ def test_extract_trade_review_response_variants():
     none_structured, raw_md = extract_trade_review_response("### 無 JSON\n純文字檢討")
     assert none_structured is None
     assert raw_md == "### 無 JSON\n純文字檢討"
+
+
+def test_stock_future_multiplier_inference_and_trade_review(tmp_path):
+    future_products = {
+        "QEF": {"symbol": "QEF", "name": "小型長榮期", "contractSize": 100},
+        "CDF": {"symbol": "CDF", "name": "台積電期貨", "contractSize": 2000},
+    }
+    assert _infer_multiplier("QEFL6", "FUT", {}, future_products=future_products) == 100.0
+    assert _infer_multiplier("FIQEF202612", "FUT", {}, future_products=future_products) == 100.0
+    assert _infer_multiplier("CDFL6", "FUT", {}, future_products=future_products) == 2000.0
+    assert _infer_multiplier("FITX202612", "FUT", {}, future_products=future_products) == 200.0
+
+    broker = Broker(
+        Config(mode="paper"),
+        sdk_factory=Mock(side_effect=AssertionError("Real SDK constructor must not run")),
+    )
+    raw_f = NS(branch_no="15000", account="611886")
+    broker.accounts_raw = {("F", "15000", "611886"): raw_f}
+    broker.future_product_catalog = future_products
+    broker._future_products = lambda: future_products
+
+    futopt = NS(
+        convert_symbol=Mock(side_effect=RuntimeError("offline fallback")),
+        get_order_results=Mock(return_value=ok([])),
+        order_history=Mock(return_value=ok([])),
+        filled_history=Mock(
+            side_effect=lambda _r, mkt, _s, _e: ok(
+                [
+                    NS(
+                        date="2026/12/14",
+                        symbol="FIQEF",
+                        expiry_date="202612",
+                        buy_sell="Buy",
+                        filled_no="q1",
+                        order_no="o1",
+                        filled_lots=2,
+                        filled_price=Decimal("350"),
+                        order_type="New",
+                        filled_time="09:05:00",
+                    ),
+                    NS(
+                        date="2026/12/14",
+                        symbol="FIQEF",
+                        expiry_date="202612",
+                        buy_sell="Sell",
+                        filled_no="q2",
+                        order_no="o2",
+                        filled_lots=2,
+                        filled_price=Decimal("352"),
+                        order_type="Close",
+                        filled_time="10:15:00",
+                    ),
+                ]
+            )
+            if "Future" in str(mkt) and "Night" not in str(mkt)
+            else fail("查無資料")
+        ),
+    )
+    futopt_accounting = NS(
+        close_position_record=Mock(
+            return_value=ok(
+                [
+                    NS(
+                        date="2026/12/14",
+                        symbol="FIQEF",
+                        expiry_date="202612",
+                        buy_sell="Sell",
+                        price=Decimal("352"),
+                        orig_lots=2,
+                        transaction_fee=40.0,
+                        tax=6.0,
+                    )
+                ]
+            )
+        ),
+        query_single_position=Mock(return_value=ok([])),
+        query_margin_equity=Mock(return_value=ok([])),
+    )
+    broker.sdk = NS(futopt=futopt, futopt_accounting=futopt_accounting)
+    broker.kbars = Mock(side_effect=RuntimeError("no market bars in unit test"))
+
+    store = TradeReviewStore(ResearchStore(tmp_path / "research.db"))
+    service = TradeReviewService(
+        broker,
+        ChartAnalyzer(),
+        store,
+        clock=lambda: NOW_AT,
+        dto_loader=lambda _k, g, n: f"{g}.{n}",
+    )
+    service._wait_rate_slot = lambda: None
+
+    snap = service.daily_summary(
+        DailyTradeSummaryRequest(
+            source="broker",
+            account={"account_type": "F", "broker_id": "15000", "account_id": "611886"},
+            include_market_context=False,
+        )
+    )
+    assert len(snap["round_trips"]) == 1
+    rt = snap["round_trips"][0]
+    assert rt["code"] == "FIQEF202612"
+    assert rt["multiplier"] == 100.0
+    # (352 - 350) * 2 * 100 = 400
+    assert rt["estimated_gross_pnl"] == 400.0
+    assert snap["metrics"]["estimated_intraday_gross_pnl"] == 400.0
+
+
+def test_match_futopt_range_pnl_multi_day_and_unmatched_prior_close_guard():
+    future_products = {"QEF": {"symbol": "QEF", "contractSize": 100}}
+    matched_fills = [
+        {
+            "id": "f1",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-07",
+            "code": "QEFL6",
+            "security_type": "FUT",
+            "side": "Buy",
+            "price": 350.0,
+            "quantity": 3.0,
+            "unit": "口",
+            "octype": "New",
+            "session": "regular",
+            "time": "09:10:00",
+        },
+        {
+            "id": "f2",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-08",
+            "code": "QEFL6",
+            "security_type": "FUT",
+            "side": "Sell",
+            "price": 355.0,
+            "quantity": 3.0,
+            "unit": "口",
+            "octype": "Cover",
+            "session": "afterhours",
+            "time": "00:30:00",
+        },
+    ]
+    closes = [{"fee": 60.0, "tax": 8.0}]
+    summary, rows = match_futopt_range_pnl(matched_fills, closes, {}, future_products=future_products)
+    assert summary["round_trip_count"] == 1
+    # (355 - 350) * 3 * 100 = 1500
+    assert summary["matched_gross_pnl"] == 1500.0
+    assert summary["total_fee"] == 60.0
+    assert summary["total_tax"] == 8.0
+    assert summary["estimated_net_pnl"] == 1432.0
+    assert summary["unmatched_close_lots"] == 0
+    assert rows[0]["direction"] == "做多"
+    assert rows[0]["multiplier"] == 100.0
+
+    # Prior-day overnight short closed on 12/07 must not pollute subsequent 12/07 short open + close
+    mixed_fills = [
+        {
+            "id": "prior-close",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-07",
+            "code": "QEFL6",
+            "security_type": "FUT",
+            "side": "Buy",
+            "price": 351.5,
+            "quantity": 3.0,
+            "unit": "口",
+            "octype": "Cover",
+            "session": "regular",
+            "time": "08:50:00",
+        },
+        {
+            "id": "open-short",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-07",
+            "code": "QEFL6",
+            "security_type": "FUT",
+            "side": "Sell",
+            "price": 360.0,
+            "quantity": 1.0,
+            "unit": "口",
+            "octype": "New",
+            "session": "regular",
+            "time": "10:00:00",
+        },
+        {
+            "id": "close-short",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-07",
+            "code": "QEFL6",
+            "security_type": "FUT",
+            "side": "Buy",
+            "price": 358.0,
+            "quantity": 1.0,
+            "unit": "口",
+            "octype": "Cover",
+            "session": "regular",
+            "time": "11:00:00",
+        },
+    ]
+    mixed_summary, mixed_rows = match_futopt_range_pnl(
+        mixed_fills,
+        [{"fee": 80.0, "tax": 10.0}],
+        {},
+        future_products=future_products,
+    )
+    assert mixed_summary["unmatched_close_lots"] == 3.0
+    assert mixed_summary["round_trip_count"] == 1
+    assert mixed_summary["matched_gross_pnl"] == 200.0
+    # Unmatched prior close prevents misleading net deduction of prior-hold closing fees
+    assert mixed_summary["estimated_net_pnl"] is None
+    assert mixed_rows[0]["direction"] == "做空"

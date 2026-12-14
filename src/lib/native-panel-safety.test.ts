@@ -16,7 +16,7 @@ import {
     type NativeAccount, type NativeResult,
 } from './native-panels';
 import { forgetNativeAttempt, rememberNativeAttempt, useNativeAttempt } from './native-attempts';
-import { nativeDisplay } from './native-display';
+import { nativeDisplay, nativeValueTone } from './native-display';
 import { setRiskSettings } from './risk';
 
 const account: NativeAccount = {
@@ -329,5 +329,50 @@ describe('native payload and final review privacy', () => {
     it('treats account and money masking as independent toggles', () => {
         expect(nativeDisplay({ account_id: account.account_id, price: 0 }, '', true, false, true)).toEqual({ account_id: '•••••02', price: 0 });
         expect(nativeDisplay({ account_id: account.account_id, price: 0 }, '', false, true, true)).toEqual({ account_id: account.account_id, price: '•••••' });
+    });
+
+    it('masks futopt equity, P&L, balance, and matched summary amounts when money masking is active', () => {
+        const sensitive = {
+            today_equity: 500000,
+            fut_realized_pnl: 1500,
+            fut_unrealized_pnl: -200,
+            matched_gross_pnl: 600,
+            estimated_net_pnl: 554,
+            balance: 250000,
+            round_trip_count: 2,
+        };
+        expect(nativeDisplay(sensitive, '', false, true, true)).toEqual({
+            today_equity: '•••••',
+            fut_realized_pnl: '•••••',
+            fut_unrealized_pnl: '•••••',
+            matched_gross_pnl: '•••••',
+            estimated_net_pnl: '•••••',
+            balance: '•••••',
+            round_trip_count: 2,
+        });
+        expect(nativeDisplay(sensitive, '', false, false, true)).toEqual(sensitive);
+    });
+
+    it('computes Taiwan market colors for P&L and directions without leaking color under money masking', () => {
+        expect(nativeValueTone(600, 'estimated_gross_pnl')).toBe('up');
+        expect(nativeValueTone('-200', 'fut_unrealized_pnl')).toBe('down');
+        expect(nativeValueTone('1500.5', 'matched_gross_pnl')).toBe('up');
+        expect(nativeValueTone(-50, 'estimated_net_pnl')).toBe('down');
+        expect(nativeValueTone(300, 'profit_or_loss')).toBe('up');
+        expect(nativeValueTone(0, 'estimated_gross_pnl')).toBe('neutral');
+        expect(nativeValueTone(null, 'fut_realized_pnl')).toBe('neutral');
+        expect(nativeValueTone(120, 'realized_loss')).toBe('down');
+        expect(nativeValueTone(50, 'unrealized_loss')).toBe('down');
+        expect(nativeValueTone('Buy', 'buy_sell')).toBe('up');
+        expect(nativeValueTone('做多', 'direction')).toBe('up');
+        expect(nativeValueTone('Sell', 'side')).toBe('down');
+        expect(nativeValueTone('做空', 'direction')).toBe('down');
+        expect(nativeValueTone('Other', 'direction')).toBe('neutral');
+
+        expect(nativeValueTone(600, 'estimated_gross_pnl', true)).toBe('neutral');
+        expect(nativeValueTone(-50, 'fut_realized_pnl', true)).toBe('neutral');
+        expect(nativeValueTone(120, 'realized_loss', true)).toBe('neutral');
+        expect(nativeValueTone('Buy', 'buy_sell', true)).toBe('up');
+        expect(nativeValueTone('做空', 'direction', true)).toBe('down');
     });
 });

@@ -17,7 +17,7 @@ class NativeQuery(BaseModel):
         'institutional', 'director', 'etf', 'tdcc', 'dividends', 'capital', 'listings',
         'sma', 'rsi', 'macd', 'kdj', 'bb', 'stats', 'daily', 'option_candles', 'indices', 'index_quote',
         'conditions', 'condition_history', 'trails', 'trail_history', 'condition_by_id', 'order_history', 'batch_lists', 'batch_detail',
-        'today_orders', 'filled_history', 'broker_positions', 'broker_equity']
+        'today_orders', 'filled_history', 'broker_positions', 'broker_equity', 'futopt_matched_pnl']
     account: NativeAccount | None = None
     symbol: str = Field(default='', max_length=24, pattern=r'^[A-Za-z0-9]*$')
     search: str = Field(default='', max_length=80)

@@ -489,3 +489,66 @@ def test_filled_history_rejects_missing_dates_and_30_day_stock_limit(native):
     with pytest.raises(ValueError, match='30日'):
         native.adapter.query(query('filled_history', STOCK, start=TODAY-timedelta(days=30), end=TODAY))
     assert read_calls(native) == 0
+
+
+def test_futopt_matched_pnl_rejects_stock_and_long_ranges(native):
+    native.adapter._pacing_seconds = 0
+    with pytest.raises(ValueError, match='帳戶'):
+        native.adapter.query(query('futopt_matched_pnl', STOCK, start=TODAY, end=TODAY))
+    with pytest.raises(ValueError, match='31'):
+        native.adapter.query(query('futopt_matched_pnl', FUTURE, start=TODAY-timedelta(days=32), end=TODAY))
+    assert read_calls(native) == 0
+
+
+def test_futopt_matched_pnl_resolves_fiqef_multiplier_and_empty_night_via_http(http, native):
+    native.adapter._pacing_seconds = 0
+    future_products = {'QEF': {'symbol': 'QEF', 'contractSize': 100}}
+    native.broker.future_product_catalog = future_products
+    native.broker._future_products = lambda: future_products
+    write_guard = Mock(side_effect=AssertionError('Broker writes forbidden in read-only futopt_matched_pnl'))
+    native.broker.place = write_guard
+    native.broker.mutate = write_guard
+
+    def fake_filled(_raw, mkt, _s, _e):
+        if 'Night' in str(mkt):
+            return NS(is_success=False, data=None, message='查無資料')
+        return ok([
+            NS(date='2026/11/16', symbol='FIQEF', expiry_date='202611', buy_sell='Buy',
+               filled_no='f1', order_no='o1', filled_lots=2, filled_price=350.0,
+               order_type='New', filled_time='09:10:00'),
+            NS(date='2026/11/17', symbol='FIQEF', expiry_date='202611', buy_sell='Sell',
+               filled_no='f2', order_no='o2', filled_lot=2, filled_price=353.0,
+               order_type='Close', filled_time='10:20:00'),
+        ])
+
+    native.futopt.filled_history.side_effect = fake_filled
+    native.fut_accounting.close_position_record.return_value = ok([
+        NS(date='2026/11/17', position_kind=1, symbol='FIQEF', expiry_date='202611',
+           buy_sell='Sell', price=353.0, orig_lots=2, transaction_fee=40, tax=6),
+    ])
+
+    authorize(http)
+    response = http.post('/api/v1/native/query', json=dict(
+        operation='futopt_matched_pnl',
+        account=FUTURE,
+        start='2026-11-16',
+        end='2026-11-17',
+    ))
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload['operation'] == 'futopt_matched_pnl'
+    # (353 - 350) * 2 * 100 = 600
+    assert payload['summary']['matched_gross_pnl'] == 600.0
+    assert payload['summary']['total_fee'] == 40.0
+    assert payload['summary']['total_tax'] == 6.0
+    assert payload['summary']['estimated_net_pnl'] == 554.0
+    assert payload['summary_labels']['matched_gross_pnl'] == '已配對估算毛利'
+    assert payload['rows'][0]['multiplier'] == 100.0
+    assert payload['rows'][0]['estimated_gross_pnl'] == 600.0
+    write_guard.assert_not_called()
+
+
+def test_broker_positions_empty_response_returns_empty_rows(native):
+    native.fut_accounting.query_single_position.return_value = NS(is_success=False, data=None, message='查無資料')
+    view = native.adapter.query(query('broker_positions', FUTURE))
+    assert view['rows'] == []
