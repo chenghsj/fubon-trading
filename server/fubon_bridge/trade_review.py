@@ -226,20 +226,49 @@ def _octype_label(raw: str) -> str:
 def _load_future_products(broker: Any) -> dict[str, Any]:
     """Load cached TAIFEX future product specifications without failing queries on market REST errors."""
     loader = getattr(broker, "_future_products", None)
-    if not callable(loader):
-        catalog = getattr(broker, "future_product_catalog", None)
-        return dict(catalog) if isinstance(catalog, dict) else {}
     lock = getattr(broker, "lock", None)
+    result: dict[str, Any] = {}
     try:
-        if lock is not None:
-            with lock:
+        if callable(loader):
+            if lock is not None:
+                with lock:
+                    rows = loader()
+            else:
                 rows = loader()
+            if isinstance(rows, dict):
+                result = dict(rows)
         else:
-            rows = loader()
-        return dict(rows) if isinstance(rows, dict) else {}
+            catalog = getattr(broker, "future_product_catalog", None)
+            if isinstance(catalog, dict):
+                result = dict(catalog)
     except Exception:
         catalog = getattr(broker, "future_product_catalog", None)
-        return dict(catalog) if isinstance(catalog, dict) else {}
+        result = dict(catalog) if isinstance(catalog, dict) else {}
+
+    cfg = getattr(broker, "config", None)
+    if (
+        getattr(cfg, "mode", "demo") != "demo"
+        and getattr(cfg, "session", "auto") == "afterhours"
+        and callable(getattr(broker, "_client", None))
+    ):
+        try:
+            def _fetch_regular() -> list[dict[str, Any]]:
+                client = broker._client("FUT")
+                resp = client.intraday.products(type="FUTURE", exchange="TAIFEX", session="REGULAR")
+                data = resp.get("data", []) if isinstance(resp, dict) else []
+                return data if isinstance(data, list) else []
+
+            if lock is not None:
+                with lock:
+                    reg_rows = _fetch_regular()
+            else:
+                reg_rows = _fetch_regular()
+            for item in reg_rows:
+                if isinstance(item, dict) and item.get("symbol"):
+                    result.setdefault(item["symbol"], item)
+        except Exception:
+            pass
+    return result
 
 
 def _candidate_fut_roots(code: str) -> list[str]:
@@ -369,7 +398,7 @@ def _match_fifo_round_trips(
     future_products: dict[str, Any] | None = None,
     sort_key: Callable[[dict[str, Any]], Any] = _session_sort_key,
     skip_unmatched_close: bool = False,
-) -> tuple[list[dict[str, Any]], int, float]:
+) -> tuple[list[dict[str, Any]], int, float, float]:
     """Match opposing fills per (account_key, code) using FIFO."""
     queues: dict[tuple[str, str], deque[dict[str, Any]]] = defaultdict(deque)
     round_trips: list[dict[str, Any]] = []
@@ -467,7 +496,8 @@ def _match_fifo_round_trips(
                 )
 
     unmatched_count = sum(len(q) for q in queues.values())
-    return round_trips, unmatched_count, round(unmatched_close_lots, 4)
+    unmatched_open_lots = sum(float(head["remaining"]) for q in queues.values() for head in q)
+    return round_trips, unmatched_count, round(unmatched_close_lots, 4), round(unmatched_open_lots, 4)
 
 
 def _compute_round_trips(
@@ -478,7 +508,7 @@ def _compute_round_trips(
     future_products: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Match opposing intraday fills per (account_key, code) using FIFO."""
-    round_trips, unmatched_count, _ = _match_fifo_round_trips(
+    round_trips, unmatched_count, _, _ = _match_fifo_round_trips(
         fills,
         catalog,
         pnl_basis=pnl_basis,
@@ -494,7 +524,7 @@ def match_futopt_range_pnl(
     future_products: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Compute multi-day FIFO round-trip P&L and aggregate close-record fees/taxes for futopt."""
-    round_trips, _, unmatched_close_lots = _match_fifo_round_trips(
+    round_trips, _, unmatched_close_lots, unmatched_open_lots = _match_fifo_round_trips(
         fills,
         catalog,
         pnl_basis="intraday_fifo_estimate",
@@ -504,6 +534,7 @@ def match_futopt_range_pnl(
     )
 
     gross_values = [rt["estimated_gross_pnl"] for rt in round_trips if rt.get("estimated_gross_pnl") is not None]
+    missing_multiplier_count = sum(1 for rt in round_trips if rt.get("estimated_gross_pnl") is None)
     matched_gross_pnl = round(sum(gross_values), 2) if gross_values else None
     win_count = sum(1 for v in gross_values if v > 0)
     loss_count = sum(1 for v in gross_values if v < 0)
@@ -520,11 +551,15 @@ def match_futopt_range_pnl(
         matched_gross_pnl is not None
         and (total_fee is not None or total_tax is not None)
         and unmatched_close_lots == 0
+        and missing_multiplier_count == 0
     ):
         estimated_net_pnl = round(matched_gross_pnl - (total_fee or 0.0) - (total_tax or 0.0), 2)
 
-    unmatched_int: int | float = (
+    unmatched_close_val: int | float = (
         int(unmatched_close_lots) if float(unmatched_close_lots).is_integer() else unmatched_close_lots
+    )
+    unmatched_open_val: int | float = (
+        int(unmatched_open_lots) if float(unmatched_open_lots).is_integer() else unmatched_open_lots
     )
     summary = {
         "matched_gross_pnl": matched_gross_pnl,
@@ -533,7 +568,8 @@ def match_futopt_range_pnl(
         "estimated_net_pnl": estimated_net_pnl,
         "round_trip_count": len(round_trips),
         "win_rate_pct": win_rate_pct,
-        "unmatched_close_lots": unmatched_int,
+        "unmatched_close_lots": unmatched_close_val,
+        "unmatched_open_lots": unmatched_open_val,
     }
     rows = [
         {

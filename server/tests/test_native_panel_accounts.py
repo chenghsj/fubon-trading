@@ -552,3 +552,37 @@ def test_broker_positions_empty_response_returns_empty_rows(native):
     native.fut_accounting.query_single_position.return_value = NS(is_success=False, data=None, message='查無資料')
     view = native.adapter.query(query('broker_positions', FUTURE))
     assert view['rows'] == []
+
+
+def test_futopt_matched_pnl_preserves_empty_filled_no_and_queries_option_fills(native):
+    native.adapter._pacing_seconds = 0
+    native.fut_accounting.close_position_record.return_value = ok([
+        NS(date='2026/11/17', position_kind=2, call_put='Call', symbol='TXO', expiry_date='202611',
+           strike_price=23000, buy_sell='Sell', price=120.0, orig_lots=2, transaction_fee=40, tax=4),
+    ])
+
+    def fake_filled(_raw, mkt, _s, _e):
+        if mkt == 'FutOptMarketType.Option':
+            # Two legitimate distinct option buys without filled_no/order_no collision + two sells
+            return ok([
+                NS(date='2026/11/17', symbol='TXO', expiry_date='202611', strike_price=23000, call_put='Call',
+                   buy_sell='Buy', filled_no='', order_no='', filled_lots=1, filled_price=100.0,
+                   order_type='New', filled_time='09:05:00'),
+                NS(date='2026/11/17', symbol='TXO', expiry_date='202611', strike_price=23000, call_put='Call',
+                   buy_sell='Buy', filled_no='', order_no='', filled_lots=1, filled_price=100.0,
+                   order_type='New', filled_time='09:05:00'),
+                NS(date='2026/11/17', symbol='TXO', expiry_date='202611', strike_price=23000, call_put='Call',
+                   buy_sell='Sell', filled_no='o3', order_no='3', filled_lots=2, filled_price=120.0,
+                   order_type='Close', filled_time='10:15:00'),
+            ])
+        return NS(is_success=False, data=None, message='查無資料')
+
+    native.futopt.filled_history.side_effect = fake_filled
+    view = native.adapter.query(query('futopt_matched_pnl', FUTURE, start=TODAY, end=TODAY))
+    called_markets = [call.args[1] for call in native.futopt.filled_history.call_args_list]
+    assert 'FutOptMarketType.Option' in called_markets
+    assert 'FutOptMarketType.OptionNight' in called_markets
+    # Both 1-lot fills with empty filled_no preserved and matched against the 2-lot sell -> (120-100)*2*50 = 2000
+    assert view['summary']['round_trip_count'] == 2
+    assert view['summary']['matched_gross_pnl'] == 2000.0
+    assert view['summary']['unmatched_close_lots'] == 0

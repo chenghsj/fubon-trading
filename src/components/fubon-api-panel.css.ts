@@ -30,3 +30,19 @@ export const section = style({ display: 'flex', flexDirection: 'column', gap: 8 
 export const calendar = style({ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 1, background: vars.color.border, border: `1px solid ${vars.color.border}` });
 export const day = style({ minHeight: 46, padding: 6, background: vars.color.panel, fontFamily: vars.font.mono, fontSize: '0.72rem' });
 export const chart = style({ minHeight: 100, display: 'grid', placeItems: 'center', borderLeft: `1px solid ${vars.color.border}`, borderBottom: `1px solid ${vars.color.border}`, color: vars.color.mutedForeground });
+export const sortBar = style({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 });
+export const sortLabel = style({ color: vars.color.mutedForeground, fontSize: '0.72rem' });
+export const thBtn = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    background: 'transparent',
+    border: 'none',
+    color: 'inherit',
+    font: 'inherit',
+    padding: 0,
+    cursor: 'pointer',
+    ':disabled': { cursor: 'default', opacity: 0.7 },
+    ':focus-visible': { outline: `2px solid ${vars.color.accent}`, outlineOffset: 2, borderRadius: 3 },
+});
+export const sortArrow = style({ fontSize: '0.68rem', color: vars.color.accent, lineHeight: 1 });

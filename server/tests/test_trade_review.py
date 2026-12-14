@@ -27,6 +27,7 @@ from fubon_bridge.trade_review import (
     TradeReviewService,
     TradeReviewStore,
     _infer_multiplier,
+    _load_future_products,
     build_trade_review_prompt,
     extract_trade_review_response,
     match_futopt_range_pnl,
@@ -846,3 +847,37 @@ def test_match_futopt_range_pnl_multi_day_and_unmatched_prior_close_guard():
     # Unmatched prior close prevents misleading net deduction of prior-hold closing fees
     assert mixed_summary["estimated_net_pnl"] is None
     assert mixed_rows[0]["direction"] == "做空"
+
+
+def test_load_future_products_merges_regular_when_afterhours_and_missing_mult_summary():
+    # Night session catalog might omit day-only stock futures like QEF
+    fake_client = NS(
+        intraday=NS(
+            products=Mock(
+                return_value={"data": [{"symbol": "QEF", "contractSize": 100}, {"symbol": "TXF", "contractSize": 200}]}
+            )
+        )
+    )
+    broker = NS(
+        config=NS(mode="paper", session="afterhours"),
+        future_product_catalog={"TXF": {"symbol": "TXF", "contractSize": 200}},
+        _future_products=lambda: {"TXF": {"symbol": "TXF", "contractSize": 200}},
+        _client=lambda _kind: fake_client,
+    )
+    merged = _load_future_products(broker)
+    assert merged["QEF"]["contractSize"] == 100
+    assert merged["TXF"]["contractSize"] == 200
+    fake_client.intraday.products.assert_called_once_with(type="FUTURE", exchange="TAIFEX", session="REGULAR")
+
+    # Unknown multiplier round trip prevents misleading net calculation and counts open lots
+    fills = [
+        {"id": "1", "account_key": "F:1", "date": "2026-12-10", "code": "ZZZ99", "security_type": "FUT", "side": "Buy", "price": 10.0, "quantity": 1.0, "octype": "New", "session": "regular", "time": "09:00:00"},
+        {"id": "2", "account_key": "F:1", "date": "2026-12-10", "code": "ZZZ99", "security_type": "FUT", "side": "Sell", "price": 12.0, "quantity": 1.0, "octype": "Cover", "session": "regular", "time": "09:30:00"},
+        {"id": "3", "account_key": "F:1", "date": "2026-12-10", "code": "ZZZ99", "security_type": "FUT", "side": "Buy", "price": 11.0, "quantity": 2.0, "octype": "New", "session": "regular", "time": "10:00:00"},
+    ]
+    summary, rows = match_futopt_range_pnl(fills, [{"fee": 20.0, "tax": 2.0}], {}, future_products={})
+    assert len(rows) == 1
+    assert rows[0]["estimated_gross_pnl"] is None
+    assert summary["matched_gross_pnl"] is None
+    assert summary["estimated_net_pnl"] is None
+    assert summary["unmatched_open_lots"] == 2

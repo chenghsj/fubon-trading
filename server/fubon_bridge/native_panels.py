@@ -78,6 +78,7 @@ LABELS = {
     'estimated_gross_pnl':'估算毛利','matched_gross_pnl':'已配對估算毛利',
     'estimated_net_pnl':'扣費稅估算淨利','round_trip_count':'配對段數',
     'win_rate_pct':'配對勝率（%）','unmatched_close_lots':'未配對平倉口數',
+    'unmatched_open_lots':'區間末未平倉口數',
 }
 PRIVATE = {'password','cert_password','api_key','secret','token','sdk_token','bearer_token','personal_id','person_id'}
 _OPTIONAL_EMPTY_MARKERS = ('查無資料', '無此資料', '無資料', '無符合', '查無紀錄', '無成交', '無部位', '無庫存')
@@ -422,13 +423,35 @@ class NativePanels:
         day_mkt = self._constant('FutOptMarketType', 'Future')
         night_mkt = self._constant('FutOptMarketType', 'FutureNight')
 
+        close_raw = self._call_sdk_optional(sdk.futopt_accounting.close_position_record, account, start_ymd, end_ymd)
+        if self._pacing_seconds > 0:
+            time.sleep(self._pacing_seconds)
         day_raw = self._call_sdk_optional(sdk.futopt.filled_history, account, day_mkt, start_ymd, end_ymd)
         if self._pacing_seconds > 0:
             time.sleep(self._pacing_seconds)
         night_raw = self._call_sdk_optional(sdk.futopt.filled_history, account, night_mkt, start_ymd, end_ymd)
-        if self._pacing_seconds > 0:
-            time.sleep(self._pacing_seconds)
-        close_raw = self._call_sdk_optional(sdk.futopt_accounting.close_position_record, account, start_ymd, end_ymd)
+
+        fill_batches: list[tuple[str, Any]] = [
+            ('regular', day_raw if isinstance(day_raw, list) else []),
+            ('afterhours', night_raw if isinstance(night_raw, list) else []),
+        ]
+        has_opt = any(
+            isinstance(r, dict) and (r.get('position_kind') == 2 or bool(r.get('call_put')))
+            for r in (close_raw if isinstance(close_raw, list) else [])
+        )
+        if has_opt:
+            opt_day_mkt = self._constant('FutOptMarketType', 'Option')
+            opt_night_mkt = self._constant('FutOptMarketType', 'OptionNight')
+            if self._pacing_seconds > 0:
+                time.sleep(self._pacing_seconds)
+            opt_day_raw = self._call_sdk_optional(sdk.futopt.filled_history, account, opt_day_mkt, start_ymd, end_ymd)
+            if self._pacing_seconds > 0:
+                time.sleep(self._pacing_seconds)
+            opt_night_raw = self._call_sdk_optional(sdk.futopt.filled_history, account, opt_night_mkt, start_ymd, end_ymd)
+            fill_batches.extend([
+                ('regular', opt_day_raw if isinstance(opt_day_raw, list) else []),
+                ('afterhours', opt_night_raw if isinstance(opt_night_raw, list) else []),
+            ])
 
         from .trade_review import (
             _extract_hms,
@@ -468,7 +491,7 @@ class NativePanels:
 
         deduped = {}
         acct_key = self._account_key(q.account)
-        for session_name, raw_rows in (('regular', day_raw if isinstance(day_raw, list) else []), ('afterhours', night_raw if isinstance(night_raw, list) else [])):
+        for batch_idx, (session_name, raw_rows) in enumerate(fill_batches):
             for idx, row in enumerate(raw_rows):
                 if not isinstance(row, dict):
                     continue
@@ -485,9 +508,13 @@ class NativePanels:
                 time_str = _extract_hms(row.get('filled_time') or row.get('time') or '')
                 date_iso = rec_date.isoformat() if rec_date else q.start.isoformat()
                 side = str(row.get('buy_sell') or '')
-                dkey = (code, filled_no, order_no, date_iso, time_str, side, qty, price)
+                dkey = (
+                    (code, filled_no, order_no, date_iso, time_str, side, qty, price)
+                    if filled_no
+                    else (code, '', session_name, batch_idx, idx, order_no, date_iso, time_str, side, qty, price)
+                )
                 deduped.setdefault(dkey, {
-                    'id': f'{session_name}:{filled_no or order_no or idx}:{idx}',
+                    'id': f'{session_name}:{batch_idx}:{filled_no or order_no or idx}:{idx}',
                     'account_key': acct_key,
                     'date': date_iso,
                     'code': code,
@@ -517,7 +544,10 @@ class NativePanels:
         with self.broker.lock:
             catalog = deepcopy(self.broker.catalog)
         summary, rows = match_futopt_range_pnl(list(deduped.values()), close_records, catalog, future_products=future_products)
-        note = '以區間內富邦成交明細（日盤＋夜盤）依 FIFO 配對與官方契約乘數估算毛利，並加總平倉紀錄費稅；區間起日前留倉之平倉不推造開倉價。當日券商權威損益請查「期權當日損益／權益」。'
+        missing_mult = sum(1 for r in rows if r.get('estimated_gross_pnl') is None)
+        note = '富邦期權 API 未提供歷史區間逐筆已實現損益；此表以區間內成交明細 FIFO 配對與官方契約乘數估算毛利，費稅取自平倉紀錄（通常僅含平倉單邊費稅）。今日官方正確總損益請查「期權當日損益／權益」。'
+        if missing_mult > 0:
+            note += f' 另有 {missing_mult} 段缺契約乘數未計入毛利總計。'
         return {'summary': summary, 'data': rows}, note
 
     def account_query(self, q):

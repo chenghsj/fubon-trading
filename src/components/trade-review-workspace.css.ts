@@ -138,6 +138,38 @@ export const th = style({
     whiteSpace: 'nowrap',
 });
 
+export const sortBar = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '4px',
+});
+
+export const sortLabel = style({
+    fontSize: '0.67rem',
+    color: vars.color.mutedForeground,
+});
+
+export const thBtn = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    background: 'transparent',
+    border: 'none',
+    color: 'inherit',
+    font: 'inherit',
+    padding: 0,
+    cursor: 'pointer',
+    ':disabled': { cursor: 'default', opacity: 0.7 },
+    ':focus-visible': { outline: `2px solid ${vars.color.accent}`, outlineOffset: 2, borderRadius: '3px' },
+});
+
+export const sortArrow = style({
+    fontSize: '0.64rem',
+    color: vars.color.accent,
+    lineHeight: 1,
+});
+
 export const td = style({
     padding: '4px 8px',
     borderBottom: `1px solid ${vars.color.border}`,

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TradeReviewWorkspace } from './trade-review-workspace';
@@ -351,5 +351,50 @@ describe('TradeReviewWorkspace', () => {
                 expect.anything(),
             ),
         );
+    });
+
+    it('supports quick-sort and column-header sorting in detail tables and blocks money sort under privacy mode', async () => {
+        const user = userEvent.setup();
+        mocks.fetchDailySummary.mockResolvedValue({
+            ...snapshotFixture,
+            round_trips: [
+                { ...snapshotFixture.round_trips[0]!, code: 'TMFL6', estimated_gross_pnl: 150, entry_time: '09:00:00', exit_time: '09:05:00' },
+                { ...snapshotFixture.round_trips[0]!, code: 'QEFL6', estimated_gross_pnl: -800, entry_time: '09:10:00', exit_time: '09:20:00' },
+                { ...snapshotFixture.round_trips[0]!, code: 'TXFL6', estimated_gross_pnl: 1200, entry_time: '10:00:00', exit_time: '10:15:00' },
+            ],
+        });
+
+        render(<TradeReviewWorkspace active={true} />);
+        await screen.findByTestId('trade-review-kpis');
+        await user.click(screen.getByRole('button', { name: /配對交易段 \(3\)/ }));
+
+        const rowCodes = () =>
+            Array.from(screen.getByRole('table').querySelectorAll('tbody tr')).map(
+                (tr) => tr.querySelector('td')?.textContent,
+            );
+        expect(rowCodes()).toEqual(['TMFL6', 'QEFL6', 'TXFL6']);
+
+        // Quick-sort by 毛利估 (desc -> asc -> reset)
+        const quickBar = screen.getByRole('group', { name: '配對交易段快速排序' });
+        await user.click(within(quickBar).getByRole('button', { name: /毛利估/ }));
+        expect(rowCodes()).toEqual(['TXFL6', 'TMFL6', 'QEFL6']);
+
+        await user.click(within(quickBar).getByRole('button', { name: /毛利估/ }));
+        expect(rowCodes()).toEqual(['QEFL6', 'TMFL6', 'TXFL6']);
+
+        await user.click(within(quickBar).getByRole('button', { name: '恢復預設' }));
+        expect(rowCodes()).toEqual(['TMFL6', 'QEFL6', 'TXFL6']);
+
+        // Column-header click on 商品 sorts asc -> desc
+        const table = screen.getByRole('table');
+        await user.click(within(table).getByRole('button', { name: /商品/ }));
+        expect(rowCodes()).toEqual(['QEFL6', 'TMFL6', 'TXFL6']);
+
+        // Under privacy money mode, P&L / quantity sort controls are blocked
+        setPrivacyMoney(true);
+        await waitFor(() => {
+            expect(within(table).getByRole('button', { name: /毛利估/ }).hasAttribute('disabled')).toBe(true);
+        });
+        expect(within(quickBar).queryByRole('button', { name: /毛利估/ })).toBeNull();
     });
 });

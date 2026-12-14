@@ -12,6 +12,10 @@ export function isSignedPnlKey(key:string):boolean {
     return signedPnlKey.test(key);
 }
 
+export function isSensitiveMoneyKey(key:string):boolean {
+    return moneyKey.test(key);
+}
+
 export function nativeValueTone(value:unknown,key:string,maskedMoney=false):NativeTone {
     if(value===null||value===undefined)return 'neutral';
     if(sideKey.test(key)){

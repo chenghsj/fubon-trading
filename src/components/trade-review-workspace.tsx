@@ -52,6 +52,7 @@ import {
     type TradeSource,
 } from '../lib/trade-review';
 import { maskAccountId, maskMoney, revealText, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
+import { nextSortState, sortRows, type SortDir, type SortState } from '../lib/table-sort';
 import { fmtMoney, fmtPrice, fmtSigned } from '../lib/utils/format';
 import { todayStr } from '../lib/utils/date';
 import * as dialogStyles from './chart-ai-dialog.css';
@@ -59,8 +60,66 @@ import * as styles from './trade-review-workspace.css';
 
 const DEFAULT_MODEL_VALUE = '__default__';
 const ALL_ACCOUNTS_VALUE = '__all__';
+const REVIEW_MONEY_SORT_KEYS = new Set(['quantity', 'estimated_gross_pnl', 'unrealized_pnl', 'filled_quantity']);
+const REVIEW_DEFAULT_SORT_DIR: Record<string, SortDir> = {
+    time: 'desc',
+    price: 'desc',
+    quantity: 'desc',
+    after_15m_move: 'desc',
+    entry_time: 'desc',
+    exit_time: 'desc',
+    holding_minutes: 'desc',
+    estimated_gross_pnl: 'desc',
+    filled_quantity: 'desc',
+    cost_price: 'desc',
+    market_price: 'desc',
+    unrealized_pnl: 'desc',
+};
+
+const ROUND_TRIP_QUICK_SORTS: { key: string; label: string; defaultDir: SortDir }[] = [
+    { key: 'estimated_gross_pnl', label: '毛利估', defaultDir: 'desc' },
+    { key: 'exit_time', label: '出場', defaultDir: 'desc' },
+    { key: 'holding_minutes', label: '持有', defaultDir: 'desc' },
+    { key: 'quantity', label: '數量', defaultDir: 'desc' },
+    { key: 'code', label: '商品', defaultDir: 'asc' },
+    { key: 'direction', label: '方向', defaultDir: 'asc' },
+];
 
 type DetailTab = 'fills' | 'round_trips' | 'orders' | 'positions';
+
+function SortableTh({
+    colKey,
+    label,
+    sort,
+    disabled = false,
+    onToggle,
+}: {
+    colKey: string;
+    label: string;
+    sort: SortState | null;
+    disabled?: boolean;
+    onToggle: (key: string) => void;
+}) {
+    const active = sort?.key === colKey;
+    return (
+        <th className={styles.th} aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+            <button
+                type="button"
+                className={styles.thBtn}
+                disabled={disabled}
+                title={disabled ? '金額遮罩啟用時停用此欄排序' : `依${label}排序`}
+                onClick={() => onToggle(colKey)}
+            >
+                <span>{label}</span>
+                {active && (
+                    <span className={styles.sortArrow} aria-hidden>
+                        {sort.dir === 'desc' ? '▼' : '▲'}
+                    </span>
+                )}
+            </button>
+        </th>
+    );
+}
 
 function accountKeyOf(acc: NativeAccountSelector): string {
     return `${acc.account_type}:${acc.broker_id}:${acc.account_id}`;
@@ -412,6 +471,7 @@ export function TradeReviewView({
     const priv = usePrivacyMode();
     const privMoney = usePrivacyMoney();
     const [detailTab, setDetailTab] = useState<DetailTab>('fills');
+    const [tableSort, setTableSort] = useState<SortState | null>(null);
     const [showTables, setShowTables] = useState(true);
     const [showDetails, setShowDetails] = useState(false);
     const [showHistory, setShowHistory] = useState(false);
@@ -494,6 +554,32 @@ export function TradeReviewView({
     const availableAlternatives = (providersResp?.providers ?? []).filter(
         (p) => p.available && p.id !== failedProvider,
     );
+    const toggleSort = useCallback((key: string, overrideDir?: SortDir) => {
+        const defaultDir = overrideDir ?? REVIEW_DEFAULT_SORT_DIR[key] ?? 'asc';
+        setTableSort((prev) => nextSortState(prev, key, defaultDir));
+    }, []);
+
+    const effectiveTableSort = tableSort && !(privMoney && REVIEW_MONEY_SORT_KEYS.has(tableSort.key))
+        ? tableSort
+        : null;
+
+    const sortedFills = useMemo(
+        () => sortRows(snapshot?.fills ?? [], effectiveTableSort, (row, key) => row[key as keyof typeof row]),
+        [snapshot?.fills, effectiveTableSort],
+    );
+    const sortedRoundTrips = useMemo(
+        () => sortRows(snapshot?.round_trips ?? [], effectiveTableSort, (row, key) => row[key as keyof typeof row]),
+        [snapshot?.round_trips, effectiveTableSort],
+    );
+    const sortedOrders = useMemo(
+        () => sortRows(snapshot?.orders ?? [], effectiveTableSort, (row, key) => row[key as keyof typeof row]),
+        [snapshot?.orders, effectiveTableSort],
+    );
+    const sortedPositions = useMemo(
+        () => sortRows(snapshot?.positions ?? [], effectiveTableSort, (row, key) => row[key as keyof typeof row]),
+        [snapshot?.positions, effectiveTableSort],
+    );
+
     const activeEngineLabel = resolvedProviderInfo?.label
         ?? (prefs.provider === 'auto' ? '自動選擇' : prefs.provider);
 
@@ -882,7 +968,7 @@ export function TradeReviewView({
                                     variant="outline"
                                     aria-pressed={detailTab === 'fills'}
                                     className={dialogStyles.focusBtn[detailTab === 'fills' ? 'active' : 'normal']}
-                                    onClick={() => { setDetailTab('fills'); setShowTables(true); }}
+                                    onClick={() => { setDetailTab('fills'); setTableSort(null); setShowTables(true); }}
                                 >
                                     成交明細 ({snapshot.fills.length})
                                 </Button>
@@ -891,7 +977,7 @@ export function TradeReviewView({
                                     variant="outline"
                                     aria-pressed={detailTab === 'round_trips'}
                                     className={dialogStyles.focusBtn[detailTab === 'round_trips' ? 'active' : 'normal']}
-                                    onClick={() => { setDetailTab('round_trips'); setShowTables(true); }}
+                                    onClick={() => { setDetailTab('round_trips'); setTableSort(null); setShowTables(true); }}
                                 >
                                     配對交易段 ({snapshot.round_trips.length})
                                 </Button>
@@ -900,7 +986,7 @@ export function TradeReviewView({
                                     variant="outline"
                                     aria-pressed={detailTab === 'orders'}
                                     className={dialogStyles.focusBtn[detailTab === 'orders' ? 'active' : 'normal']}
-                                    onClick={() => { setDetailTab('orders'); setShowTables(true); }}
+                                    onClick={() => { setDetailTab('orders'); setTableSort(null); setShowTables(true); }}
                                 >
                                     當日委託 ({snapshot.orders.length})
                                 </Button>
@@ -909,7 +995,7 @@ export function TradeReviewView({
                                     variant="outline"
                                     aria-pressed={detailTab === 'positions'}
                                     className={dialogStyles.focusBtn[detailTab === 'positions' ? 'active' : 'normal']}
-                                    onClick={() => { setDetailTab('positions'); setShowTables(true); }}
+                                    onClick={() => { setDetailTab('positions'); setTableSort(null); setShowTables(true); }}
                                 >
                                     目前持倉 ({snapshot.positions.length})
                                 </Button>
@@ -920,25 +1006,53 @@ export function TradeReviewView({
                             </Button>
                         </div>
 
+                        {showTables && detailTab === 'round_trips' && snapshot.round_trips.length > 1 && (
+                            <div className={styles.sortBar} role="group" aria-label="配對交易段快速排序">
+                                <span className={styles.sortLabel}>快速排序：</span>
+                                {ROUND_TRIP_QUICK_SORTS
+                                    .filter((opt) => !(privMoney && REVIEW_MONEY_SORT_KEYS.has(opt.key)))
+                                    .map((opt) => {
+                                        const active = effectiveTableSort?.key === opt.key;
+                                        return (
+                                            <Button
+                                                key={opt.key}
+                                                size="compact"
+                                                variant={active ? 'secondary' : 'outline'}
+                                                aria-pressed={active}
+                                                onClick={() => toggleSort(opt.key, opt.defaultDir)}
+                                            >
+                                                {opt.label}
+                                                {active ? (effectiveTableSort.dir === 'desc' ? ' ↓' : ' ↑') : ''}
+                                            </Button>
+                                        );
+                                    })}
+                                {effectiveTableSort && (
+                                    <Button size="compact" variant="ghost" onClick={() => setTableSort(null)}>
+                                        恢復預設
+                                    </Button>
+                                )}
+                            </div>
+                        )}
+
                         {showTables && (
                             <div className={styles.tableWrap}>
                                 {detailTab === 'fills' && (
                                     <table className={styles.table}>
                                         <thead>
                                             <tr>
-                                                <th className={styles.th}>時間</th>
-                                                <th className={styles.th}>商品</th>
-                                                <th className={styles.th}>買賣</th>
-                                                <th className={styles.th}>成交價</th>
-                                                <th className={styles.th}>數量</th>
-                                                <th className={styles.th}>15m / 30m 後</th>
-                                                <th className={styles.th}>帳戶</th>
+                                                <SortableTh colKey="time" label="時間" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="code" label="商品" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="side" label="買賣" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="price" label="成交價" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="quantity" label="數量" sort={effectiveTableSort} disabled={privMoney} onToggle={toggleSort} />
+                                                <SortableTh colKey="after_15m_move" label="15m / 30m 後" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="anonymized_account" label="帳戶" sort={effectiveTableSort} onToggle={toggleSort} />
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {snapshot.fills.length === 0 ? (
+                                            {sortedFills.length === 0 ? (
                                                 <tr><td className={styles.td} colSpan={7}>當日無成交明細</td></tr>
-                                            ) : snapshot.fills.map((f) => (
+                                            ) : sortedFills.map((f) => (
                                                 <tr key={f.id}>
                                                     <td className={styles.td}>{f.time || '—'}</td>
                                                     <td className={styles.td}>{f.code}</td>
@@ -963,20 +1077,20 @@ export function TradeReviewView({
                                     <table className={styles.table}>
                                         <thead>
                                             <tr>
-                                                <th className={styles.th}>商品</th>
-                                                <th className={styles.th}>方向</th>
-                                                <th className={styles.th}>數量</th>
-                                                <th className={styles.th}>進場</th>
-                                                <th className={styles.th}>出場</th>
-                                                <th className={styles.th}>持有</th>
-                                                <th className={styles.th}>毛利估</th>
+                                                <SortableTh colKey="code" label="商品" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="direction" label="方向" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="quantity" label="數量" sort={effectiveTableSort} disabled={privMoney} onToggle={toggleSort} />
+                                                <SortableTh colKey="entry_time" label="進場" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="exit_time" label="出場" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="holding_minutes" label="持有" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="estimated_gross_pnl" label="毛利估" sort={effectiveTableSort} disabled={privMoney} onToggle={toggleSort} />
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {snapshot.round_trips.length === 0 ? (
+                                            {sortedRoundTrips.length === 0 ? (
                                                 <tr><td className={styles.td} colSpan={7}>無當日同向配對交易段（可能為隔夜留倉或單邊部位）</td></tr>
-                                            ) : snapshot.round_trips.map((rt, idx) => (
-                                                <tr key={`${rt.code}-${idx}`}>
+                                            ) : sortedRoundTrips.map((rt, idx) => (
+                                                <tr key={`${rt.code}-${rt.entry_time}-${rt.exit_time}-${idx}`}>
                                                     <td className={styles.td}>{rt.code}</td>
                                                     <td className={styles.tdDir[rt.direction === 'long' ? 'up' : 'down']}>
                                                         {rt.direction === 'long' ? '做多' : '做空'}
@@ -1000,19 +1114,19 @@ export function TradeReviewView({
                                     <table className={styles.table}>
                                         <thead>
                                             <tr>
-                                                <th className={styles.th}>時間</th>
-                                                <th className={styles.th}>商品</th>
-                                                <th className={styles.th}>買賣</th>
-                                                <th className={styles.th}>價格</th>
-                                                <th className={styles.th}>委託/成交</th>
-                                                <th className={styles.th}>狀態</th>
-                                                <th className={styles.th}>訊息</th>
+                                                <SortableTh colKey="time" label="時間" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="code" label="商品" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="side" label="買賣" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="price" label="價格" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="filled_quantity" label="委託/成交" sort={effectiveTableSort} disabled={privMoney} onToggle={toggleSort} />
+                                                <SortableTh colKey="status" label="狀態" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="message" label="訊息" sort={effectiveTableSort} onToggle={toggleSort} />
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {snapshot.orders.length === 0 ? (
+                                            {sortedOrders.length === 0 ? (
                                                 <tr><td className={styles.td} colSpan={7}>當日無委託紀錄</td></tr>
-                                            ) : snapshot.orders.map((o) => (
+                                            ) : sortedOrders.map((o) => (
                                                 <tr key={o.id}>
                                                     <td className={styles.td}>{o.time || '—'}</td>
                                                     <td className={styles.td}>{o.code}</td>
@@ -1033,19 +1147,19 @@ export function TradeReviewView({
                                     <table className={styles.table}>
                                         <thead>
                                             <tr>
-                                                <th className={styles.th}>商品</th>
-                                                <th className={styles.th}>方向</th>
-                                                <th className={styles.th}>數量</th>
-                                                <th className={styles.th}>成本價</th>
-                                                <th className={styles.th}>現價</th>
-                                                <th className={styles.th}>未實現損益</th>
-                                                <th className={styles.th}>帳戶</th>
+                                                <SortableTh colKey="code" label="商品" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="direction" label="方向" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="quantity" label="數量" sort={effectiveTableSort} disabled={privMoney} onToggle={toggleSort} />
+                                                <SortableTh colKey="cost_price" label="成本價" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="market_price" label="現價" sort={effectiveTableSort} onToggle={toggleSort} />
+                                                <SortableTh colKey="unrealized_pnl" label="未實現損益" sort={effectiveTableSort} disabled={privMoney} onToggle={toggleSort} />
+                                                <SortableTh colKey="anonymized_account" label="帳戶" sort={effectiveTableSort} onToggle={toggleSort} />
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {snapshot.positions.length === 0 ? (
+                                            {sortedPositions.length === 0 ? (
                                                 <tr><td className={styles.td} colSpan={7}>目前無未平倉部位</td></tr>
-                                            ) : snapshot.positions.map((p, idx) => (
+                                            ) : sortedPositions.map((p, idx) => (
                                                 <tr key={`${p.account_key}-${p.code}-${idx}`}>
                                                     <td className={styles.td}>{p.code}</td>
                                                     <td className={styles.tdDir[p.direction === 'Buy' ? 'up' : 'down']}>

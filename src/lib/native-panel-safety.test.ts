@@ -16,7 +16,7 @@ import {
     type NativeAccount, type NativeResult,
 } from './native-panels';
 import { forgetNativeAttempt, rememberNativeAttempt, useNativeAttempt } from './native-attempts';
-import { nativeDisplay, nativeValueTone } from './native-display';
+import { isSensitiveMoneyKey, nativeDisplay, nativeValueTone } from './native-display';
 import { setRiskSettings } from './risk';
 
 const account: NativeAccount = {
@@ -374,5 +374,14 @@ describe('native payload and final review privacy', () => {
         expect(nativeValueTone(120, 'realized_loss', true)).toBe('neutral');
         expect(nativeValueTone('Buy', 'buy_sell', true)).toBe('up');
         expect(nativeValueTone('做空', 'direction', true)).toBe('down');
+    });
+
+    it('identifies sensitive money/quantity keys cleanly for sorting privacy guards', () => {
+        for (const k of ['estimated_gross_pnl', 'matched_gross_pnl', 'estimated_net_pnl', 'today_equity', 'price', 'quantity', 'transaction_fee', 'tax']) {
+            expect(isSensitiveMoneyKey(k)).toBe(true);
+        }
+        for (const k of ['date', 'code', 'direction', 'entry_at', 'exit_at', 'symbol']) {
+            expect(isSensitiveMoneyKey(k)).toBe(false);
+        }
     });
 });

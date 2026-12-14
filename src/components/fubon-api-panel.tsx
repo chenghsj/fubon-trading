@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Radio, ExternalLink } from 'lucide-react';
 import { Button } from './ui/button';
 import { FUBON_API_PANELS, type FubonApiPanelType } from '../lib/fubon-api-panels';
@@ -8,7 +8,8 @@ import { useServerInfo } from '../lib/server-info-store';
 import { onStreamEvent } from '../lib/stream';
 import { todayStr } from '../lib/utils/date';
 import { usePrivacyMode, usePrivacyMoney, maskAccountId, revealText } from '../lib/privacy';
-import { isSignedPnlKey, nativeDisplay, nativeValueTone } from '../lib/native-display';
+import { isSensitiveMoneyKey, isSignedPnlKey, nativeDisplay, nativeValueTone } from '../lib/native-display';
+import { nextSortState, sortRows, type SortDir, type SortState } from '../lib/table-sort';
 import { useNativeAttempt, forgetNativeAttempt } from '../lib/native-attempts';
 import { InstitutionalChart } from './institutional-chart';
 
@@ -116,8 +117,72 @@ function text(value:unknown,key='',op=''):string {
 function QueryField({field,value,onChange}:{field:Field;value:string;onChange:(value:string)=>void}){
  return <label className={s.label}>{field.label}{field.options?<select className={s.input} value={value} onChange={e=>onChange(e.target.value)}>{field.options.map(item=><option key={item}>{item}</option>)}</select>:<input className={s.input} value={value} type={field.type??'text'} step={field.type==='number'?'any':undefined} placeholder={field.placeholder} onChange={e=>onChange(e.target.value)}/>}</label>;
 }
+const QUICK_SORT_KEYS: Record<string, { key: string; label?: string; defaultDir: SortDir }[]> = {
+ futopt_matched_pnl: [
+  { key: 'estimated_gross_pnl', defaultDir: 'desc' },
+  { key: 'exit_at', defaultDir: 'desc' },
+  { key: 'entry_at', defaultDir: 'desc' },
+  { key: 'quantity', defaultDir: 'desc' },
+  { key: 'code', defaultDir: 'asc' },
+  { key: 'direction', defaultDir: 'asc' },
+ ],
+ close_records: [
+  { key: 'date', defaultDir: 'desc' },
+  { key: 'symbol', defaultDir: 'asc' },
+  { key: 'orig_lots', defaultDir: 'desc' },
+  { key: 'price', defaultDir: 'desc' },
+  { key: 'transaction_fee', defaultDir: 'desc' },
+  { key: 'tax', defaultDir: 'desc' },
+ ],
+ realized: [
+  { key: 'date', defaultDir: 'desc' },
+  { key: 'stock_no', defaultDir: 'asc' },
+  { key: 'realized_profit', defaultDir: 'desc' },
+  { key: 'realized_loss', defaultDir: 'desc' },
+  { key: 'filled_qty', defaultDir: 'desc' },
+ ],
+ broker_positions: [
+  { key: 'profit_or_loss', defaultDir: 'desc' },
+  { key: 'tradable_lot', defaultDir: 'desc' },
+  { key: 'price', defaultDir: 'desc' },
+  { key: 'symbol', defaultDir: 'asc' },
+ ],
+ today_orders: [
+  { key: 'date', defaultDir: 'desc' },
+  { key: 'price', defaultDir: 'desc' },
+  { key: 'symbol', defaultDir: 'asc' },
+  { key: 'stock_no', defaultDir: 'asc' },
+ ],
+ order_history: [
+  { key: 'date', defaultDir: 'desc' },
+  { key: 'price', defaultDir: 'desc' },
+  { key: 'symbol', defaultDir: 'asc' },
+  { key: 'stock_no', defaultDir: 'asc' },
+ ],
+ filled_history: [
+  { key: 'date', defaultDir: 'desc' },
+  { key: 'filled_time', defaultDir: 'desc' },
+  { key: 'filled_price', defaultDir: 'desc' },
+  { key: 'filled_lots', defaultDir: 'desc' },
+  { key: 'filled_qty', defaultDir: 'desc' },
+  { key: 'symbol', defaultDir: 'asc' },
+  { key: 'stock_no', defaultDir: 'asc' },
+ ],
+};
+
+function defaultDirForColumn(key: string): SortDir {
+ return /(date|time|_at|pnl|profit|loss|price|qty|quantity|lot|fee|tax|amount|value|volume|equity|margin|ratio|change|multiplier|balance)/i.test(key) ? 'desc' : 'asc';
+}
+
 function Results({data,onIndex,accountScoped}:{data:NativeResult;onIndex?:(symbol:string)=>void;accountScoped:boolean}){
  const priv=usePrivacyMode(),money=usePrivacyMoney(),maskedMoney=money&&accountScoped;
+ const [sort,setSort]=useState<SortState|null>(null);
+ useEffect(()=>{setSort(null);},[data.operation]);
+ const isKeySortBlocked=(key:string)=>maskedMoney&&isSensitiveMoneyKey(key);
+ const effectiveSort=sort&&data.columns.some(c=>c.key===sort.key)&&!isKeySortBlocked(sort.key)?sort:null;
+ const sortedRows=useMemo(()=>sortRows(data.rows,effectiveSort,(row,key)=>row[key]),[data.rows,effectiveSort]);
+ const colLabels=useMemo(()=>new Map(data.columns.map(c=>[c.key,c.label])),[data.columns]);
+ const quickSorts=(QUICK_SORT_KEYS[data.operation]??[]).filter(item=>colLabels.has(item.key)&&!isKeySortBlocked(item.key));
  const display=(value:unknown,key:string)=>text(nativeDisplay(value,key,priv,money,accountScoped),key,data.operation);
  if(data.operation==='institutional')return <section className={s.section} aria-label='富邦查詢結果'><div className={s.muted}>富邦 · 擷取 {data.fetched_at}</div><InstitutionalChart data={data}/></section>;
  const seriesKeys=['sma','rsi','macdLine','signalLine','k','d','j','upper','middle','lower','close'].filter(key=>data.rows.some(row=>typeof row[key]==='number'));
@@ -126,7 +191,8 @@ function Results({data,onIndex,accountScoped}:{data:NativeResult;onIndex?:(symbo
  return <section className={s.section} aria-label='富邦查詢結果'><div className={s.muted}>富邦 · 擷取 {data.fetched_at} · {data.rows.length} 筆</div>{data.note&&<p className={s.muted}>{data.note}</p>}
  {Object.keys(data.summary).length>0&&<div className={s.metrics}>{Object.entries(data.summary).map(([key,value])=><div className={s.metric} key={key}><span>{data.summary_labels?.[key]??data.columns.find(c=>c.key===key)?.label??key}</span><strong className={s.tone[nativeValueTone(value,key,maskedMoney)]}>{display(value,key)}</strong></div>)}</div>}
  {seriesKeys.length>0&&<figure><figcaption className={s.muted}>來源走勢 · 最近 {points.length} 筆 · {seriesKeys.join(' / ')} · {text(min)}～{text(max)}</figcaption><svg viewBox='0 0 600 130' role='img' aria-label='富邦來源資料走勢' style={{width:'100%',minHeight:100}}>{seriesKeys.map((key,n)=><polyline key={key} fill='none' stroke={colors[n%colors.length]} strokeWidth={1.5} points={points.flatMap((row,i)=>typeof row[key]==='number'?[`${5+i/Math.max(1,points.length-1)*590},${120-((row[key] as number)-min)/(max-min||1)*110}`]:[]).join(' ')}/>)}</svg></figure>}
- <div className={s.tableWrap}><table className={s.table}><thead><tr>{data.columns.map(col=><th key={col.key} scope='col'>{col.label}</th>)}{data.detail_keys.length>0&&<th>父子／詳細紀錄</th>}{onIndex&&<th>查看</th>}</tr></thead><tbody>{data.rows.length?data.rows.map((row,i)=><tr key={i}>{data.columns.map(col=><td key={col.key} className={s.tone[nativeValueTone(row[col.key],col.key,maskedMoney)]}>{display(row[col.key],col.key)}</td>)}{data.detail_keys.length>0&&<td>{data.detail_keys.map(key=><details key={key}><summary>{key}</summary><pre>{JSON.stringify(nativeDisplay(row[key],key,priv,money,accountScoped),null,2)}</pre></details>)}</td>}{onIndex&&<td><Button size='compact' variant='outline' onClick={()=>onIndex(String(row.symbol))}>查看指數</Button></td>}</tr>):<tr><td colSpan={Math.max(1,data.columns.length)}>來源未回傳符合條件的資料</td></tr>}</tbody></table></div></section>;
+ {data.rows.length>1&&quickSorts.length>0&&<div className={s.sortBar} role='group' aria-label='快速排序'><span className={s.sortLabel}>快速排序：</span>{quickSorts.map(item=>{const active=effectiveSort?.key===item.key;const label=item.label??colLabels.get(item.key)??item.key;return <Button key={item.key} size='compact' variant={active?'secondary':'outline'} aria-pressed={active} onClick={()=>setSort(prev=>nextSortState(prev,item.key,item.defaultDir))}>{label}{active?(effectiveSort.dir==='desc'?' ↓':' ↑'):''}</Button>;})}{effectiveSort&&<Button size='compact' variant='ghost' onClick={()=>setSort(null)}>恢復預設</Button>}</div>}
+ <div className={s.tableWrap}><table className={s.table}><thead><tr>{data.columns.map(col=>{const active=effectiveSort?.key===col.key;const blocked=isKeySortBlocked(col.key);return <th key={col.key} scope='col' aria-sort={active?(effectiveSort.dir==='asc'?'ascending':'descending'):'none'}><button type='button' className={s.thBtn} disabled={blocked} title={blocked?'金額遮罩啟用時停用此欄排序':`依${col.label}排序`} onClick={()=>setSort(prev=>nextSortState(prev,col.key,defaultDirForColumn(col.key)))}><span>{col.label}</span>{active&&<span className={s.sortArrow} aria-hidden>{effectiveSort.dir==='desc'?'▼':'▲'}</span>}</button></th>;})}{data.detail_keys.length>0&&<th>父子／詳細紀錄</th>}{onIndex&&<th>查看</th>}</tr></thead><tbody>{sortedRows.length?sortedRows.map((row,i)=><tr key={i}>{data.columns.map(col=><td key={col.key} className={s.tone[nativeValueTone(row[col.key],col.key,maskedMoney)]}>{display(row[col.key],col.key)}</td>)}{data.detail_keys.length>0&&<td>{data.detail_keys.map(key=><details key={key}><summary>{key}</summary><pre>{JSON.stringify(nativeDisplay(row[key],key,priv,money,accountScoped),null,2)}</pre></details>)}</td>}{onIndex&&<td><Button size='compact' variant='outline' onClick={()=>onIndex(String(row.symbol))}>查看指數</Button></td>}</tr>):<tr><td colSpan={Math.max(1,data.columns.length)}>來源未回傳符合條件的資料</td></tr>}</tbody></table></div></section>;
 }
 function Calendar({data}:{data:NativeResult|null}){
  const [month,setMonth]=useState(()=>new Date(todayStr()+'T12:00:00')),year=month.getFullYear(),m=month.getMonth();
