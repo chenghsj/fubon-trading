@@ -29,10 +29,15 @@ MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 90
 MIN_TIMEOUT_SECONDS = 15
 MAX_TIMEOUT_SECONDS = 180
-DEFAULT_GEMINI_API_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_API_MODEL = "gemini-3-flash-preview"
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_MODELS_CACHE_TTL_SECONDS = 300.0
 _DISABLE_LIVE_MODEL_DISCOVERY = False
+_GEMINI_25_THINKING_BUDGETS: dict[str, int] = {
+    "low": 1024,
+    "medium": 4096,
+    "high": 16384,
+}
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PNG_DATA_URL_PREFIX = "data:image/png;base64,"
 MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
@@ -65,11 +70,9 @@ DEFAULT_CODEX_MODEL = "gpt-6.3-astra"
 CODEX_UNAVAILABLE = "找不到 codex 指令，請安裝 Codex CLI 並執行 codex login"
 
 GEMINI_API_MODELS: list[dict[str, Any]] = [
-    {"id": "gemini-3.1-pro-preview", "label": "Gemini 3.1 Pro Preview", "efforts": []},
-    {"id": "gemini-3-flash-preview", "label": "Gemini 3 Flash Preview", "efforts": []},
-    {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro", "efforts": []},
-    {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash", "efforts": []},
-    {"id": "gemini-2.5-flash-lite", "label": "Gemini 2.5 Flash-Lite", "efforts": []},
+    {"id": "gemini-3.1-pro-preview", "label": "Gemini 3.1 Pro Preview", "efforts": ["low", "medium", "high"]},
+    {"id": "gemini-3-flash-preview", "label": "Gemini 3 Flash Preview", "efforts": ["low", "medium", "high"]},
+    {"id": "gemini-3.1-flash-lite-preview", "label": "Gemini 3.1 Flash-Lite Preview", "efforts": ["low", "medium", "high"]},
 ]
 
 FOCUS_GUIDES: dict[str, tuple[str, str]] = {
@@ -1236,30 +1239,94 @@ _GEMINI_DATED_OR_PINNED_RE = re.compile(
 _GEMINI_VERSION_RE = re.compile(r"^gemini-(\d+)(?:\.(\d+))?(?:-|$)")
 
 
-def _gemini_model_sort_key(model_id: str) -> tuple[int, int, int, int, int, str]:
-    lower_id = model_id.lower()
-    version_match = _GEMINI_VERSION_RE.match(lower_id)
-    if version_match:
-        has_version = 1
-        major = int(version_match.group(1))
-        minor = int(version_match.group(2) or 0)
-    else:
-        has_version = 0
-        major = 0
-        minor = 0
+def _gemini_model_version(model_id: str) -> tuple[int, int] | None:
+    version_match = _GEMINI_VERSION_RE.match(model_id.lower())
+    if not version_match:
+        return None
+    return int(version_match.group(1)), int(version_match.group(2) or 0)
 
+
+def _gemini_model_tier(model_id: str) -> tuple[str, int]:
+    lower_id = model_id.lower()
     tokens = set(lower_id.split("-"))
     if "pro" in tokens and "flash" not in tokens:
-        tier_rank = 0
-    elif "flash" in tokens and "lite" not in tokens:
-        tier_rank = 1
-    elif "flash" in tokens or "lite" in tokens:
-        tier_rank = 2
-    else:
-        tier_rank = 3
+        return "pro", 0
+    if "flash" in tokens and "lite" not in tokens:
+        return "flash", 1
+    if "flash" in tokens or "lite" in tokens:
+        return "flash-lite", 2
+    ver = _gemini_model_version(lower_id)
+    suffix_parts = [
+        tok
+        for tok in lower_id.split("-")
+        if tok not in {"gemini", "preview", "latest"} and not re.fullmatch(r"\d+(?:\.\d+)?", tok)
+    ]
+    suffix = "-".join(suffix_parts) or lower_id
+    return f"other:{suffix}", (0 if (ver and ver[0] >= 4) else 3)
 
+
+def _gemini_api_model_efforts(
+    model_id: str, *, thinking_hint: bool | None = None
+) -> list[str]:
+    if thinking_hint is False:
+        return []
+    ver = _gemini_model_version(model_id)
+    if ver is None:
+        return []
+    major, minor = ver
+    tokens = set(model_id.lower().split("-"))
+    if major >= 4:
+        return ["low", "medium", "high", "xhigh"]
+    if major == 3:
+        if minor == 0 and "pro" in tokens and "flash" not in tokens:
+            return ["low", "high"]
+        return ["low", "medium", "high"]
+    if major == 2 and minor >= 5:
+        return ["low", "medium", "high"]
+    return []
+
+
+def _build_gemini_thinking_config(model: str, effort: str) -> dict[str, Any] | None:
+    eff = (effort or "").strip().lower()
+    if not eff:
+        return None
+    supported = _gemini_api_model_efforts(model)
+    if not supported:
+        return None
+    if eff in supported:
+        chosen = eff
+    elif eff == "xhigh" and "high" in supported:
+        chosen = "high"
+    elif eff == "medium" and "low" in supported:
+        chosen = "low"
+    else:
+        chosen = supported[0]
+
+    ver = _gemini_model_version(model)
+    if ver is None:
+        return None
+    if ver[0] >= 3:
+        return {"thinkingLevel": chosen}
+    if ver[0] == 2 and ver[1] >= 5:
+        budget = _GEMINI_25_THINKING_BUDGETS.get(chosen)
+        return {"thinkingBudget": budget} if budget is not None else None
+    return None
+
+
+def _gemini_model_sort_key(model_id: str) -> tuple[int, int, int, int, int, str]:
+    lower_id = model_id.lower()
+    ver = _gemini_model_version(lower_id)
+    if ver is not None:
+        has_version = 1
+        major, minor = ver
+    else:
+        has_version = 0
+        major, minor = 0, 0
+
+    _, tier_rank = _gemini_model_tier(lower_id)
+    tokens = set(lower_id.split("-"))
     is_preview = 1 if "preview" in tokens else 0
-    return (-has_version, -major, -minor, tier_rank, is_preview, lower_id)
+    return (-has_version, -major, tier_rank, -minor, is_preview, lower_id)
 
 
 def _parse_gemini_api_models(payload: Any) -> list[dict[str, Any]]:
@@ -1269,7 +1336,7 @@ def _parse_gemini_api_models(payload: Any) -> list[dict[str, Any]]:
     if not isinstance(raw_models, list):
         return []
 
-    candidates: list[tuple[str, str]] = []
+    candidates: list[tuple[str, str, bool | None]] = []
     seen_ids: set[str] = set()
     for item in raw_models:
         if not isinstance(item, dict):
@@ -1287,8 +1354,8 @@ def _parse_gemini_api_models(payload: Any) -> list[dict[str, Any]]:
         if not lower_id.startswith("gemini-") or lower_id in _GEMINI_LEGACY_IDS:
             continue
 
-        version_match = _GEMINI_VERSION_RE.match(lower_id)
-        if version_match and int(version_match.group(1)) < 2:
+        ver = _gemini_model_version(lower_id)
+        if ver is not None and ver[0] < 2:
             continue
 
         tokens = set(lower_id.split("-"))
@@ -1301,23 +1368,58 @@ def _parse_gemini_api_models(payload: Any) -> list[dict[str, Any]]:
         seen_ids.add(model_id)
 
         display_name = str(item.get("displayName") or "").strip() or model_id
-        candidates.append((model_id, display_name))
+        raw_thinking = item.get("thinking")
+        thinking_hint = raw_thinking if isinstance(raw_thinking, bool) else None
+        candidates.append((model_id, display_name, thinking_hint))
 
     if not candidates:
         return []
 
+    versioned = [c for c in candidates if _gemini_model_version(c[0]) is not None]
+    unversioned = [c for c in candidates if _gemini_model_version(c[0]) is None]
+
+    if versioned:
+        def _recency_key(item: tuple[str, str, bool | None]) -> tuple[int, int, int, str]:
+            mid = item[0]
+            ver = _gemini_model_version(mid)
+            assert ver is not None
+            tokens = set(mid.lower().split("-"))
+            is_preview = 1 if "preview" in tokens else 0
+            return (-ver[0], -ver[1], is_preview, mid.lower())
+
+        by_tier: list[tuple[str, str, bool | None]] = []
+        seen_tiers: set[str] = set()
+        for entry in sorted(versioned, key=_recency_key):
+            tier_key, _ = _gemini_model_tier(entry[0])
+            if tier_key in seen_tiers:
+                continue
+            seen_tiers.add(tier_key)
+            by_tier.append(entry)
+
+        max_major = max(_gemini_model_version(c[0])[0] for c in by_tier)  # type: ignore[index]
+        top_major_candidates = [
+            c for c in by_tier if _gemini_model_version(c[0])[0] == max_major  # type: ignore[index]
+        ]
+        selected = top_major_candidates if len(top_major_candidates) >= 2 else by_tier
+    else:
+        selected = unversioned
+
     label_counts: dict[str, int] = {}
-    for _mid, raw_label in candidates:
+    for _mid, raw_label, _hint in selected:
         key = raw_label.lower()
         label_counts[key] = label_counts.get(key, 0) + 1
 
     models: list[dict[str, Any]] = []
-    for model_id, raw_label in candidates:
+    for model_id, raw_label, thinking_hint in selected:
         if label_counts.get(raw_label.lower(), 0) > 1 and model_id.lower() not in raw_label.lower():
             label = f"{raw_label} ({model_id})"
         else:
             label = raw_label
-        models.append({"id": model_id, "label": label, "efforts": []})
+        models.append({
+            "id": model_id,
+            "label": label,
+            "efforts": _gemini_api_model_efforts(model_id, thinking_hint=thinking_hint),
+        })
 
     models.sort(key=lambda m: _gemini_model_sort_key(m["id"]))
     return models
@@ -1376,11 +1478,41 @@ class ChartAnalyzer:
         result = _copy_models(models)
         if validated_env:
             if all(m["id"] != validated_env for m in result):
-                result.insert(0, {"id": validated_env, "label": validated_env, "efforts": []})
+                result.insert(0, {
+                    "id": validated_env,
+                    "label": validated_env,
+                    "efforts": _gemini_api_model_efforts(validated_env),
+                })
             return validated_env, result
         if any(m["id"] == DEFAULT_GEMINI_API_MODEL for m in result):
             return DEFAULT_GEMINI_API_MODEL, result
+        flash_default = next(
+            (m["id"] for m in result if _gemini_model_tier(m["id"])[0] == "flash"),
+            None,
+        )
+        if flash_default:
+            return flash_default, result
         return (result[0]["id"] if result else DEFAULT_GEMINI_API_MODEL), result
+
+    def _resolve_gemini_model_for_run(self, requested_model: str, api_key: str) -> str:
+        if requested_model:
+            return validate_model_name(requested_model)
+        env_model = os.getenv("FUBON_GEMINI_API_MODEL", "").strip()
+        if env_model:
+            try:
+                return validate_model_name(env_model)
+            except ValueError:
+                pass
+        if api_key and self._gemini_models_cache:
+            cached_at, cached_hash, cached_models = self._gemini_models_cache
+            key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+            if (
+                cached_hash == key_hash
+                and time.monotonic() - cached_at < GEMINI_MODELS_CACHE_TTL_SECONDS
+            ):
+                resolved, _ = self._apply_default_gemini_model(cached_models)
+                return resolved
+        return DEFAULT_GEMINI_API_MODEL
 
     async def _fetch_gemini_api_models(self, api_key: str) -> list[dict[str, Any]]:
         if not api_key or (_DISABLE_LIVE_MODEL_DISCOVERY and self._http_client_factory is None):
@@ -1544,7 +1676,7 @@ class ChartAnalyzer:
                 "label": "Gemini API",
                 "available": bool(api_key),
                 "supports_vision": True,
-                "supports_effort": False,
+                "supports_effort": True,
                 "default_model": gemini_api_default,
                 "models": gemini_models,
                 "reason": "" if api_key else "未設定 Gemini API Key；可於「設定 → Agent」安全存入 macOS Keychain 或設定 GEMINI_API_KEY 環境變數",
@@ -1597,7 +1729,7 @@ class ChartAnalyzer:
                     "provider_label": "AGY (Antigravity CLI)",
                     **result,
                 }
-            resolved_model = validated_model or self._default_gemini_api_model()
+            resolved_model = self._resolve_gemini_model_for_run(validated_model, api_key)
             result = await self._invoke_gemini_raw(
                 system_prompt=system_prompt,
                 parts=[{"text": user_prompt}],
@@ -1605,6 +1737,7 @@ class ChartAnalyzer:
                 api_key=api_key,
                 timeout=timeout,
                 temperature=temperature,
+                effort=effort,
             )
             return {
                 "provider": "gemini_api",
@@ -1836,12 +1969,17 @@ class ChartAnalyzer:
         api_key: str,
         timeout: int,
         temperature: float = 0.2,
+        effort: str = "",
     ) -> dict[str, Any]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        generation_config: dict[str, Any] = {"temperature": temperature}
+        thinking_config = _build_gemini_thinking_config(model, effort)
+        if thinking_config is not None:
+            generation_config["thinkingConfig"] = thinking_config
         body = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"temperature": temperature},
+            "generationConfig": generation_config,
         }
         started = time.monotonic()
         client = (
@@ -1898,7 +2036,11 @@ class ChartAnalyzer:
         first_parts = content.get("parts", [])
         if isinstance(first_parts, list):
             for part in first_parts:
-                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                if (
+                    isinstance(part, dict)
+                    and not part.get("thought")
+                    and isinstance(part.get("text"), str)
+                ):
                     text_parts.append(part["text"])
         raw_text = "\n".join(t.strip() for t in text_parts if t.strip()).strip()
         if not raw_text:
@@ -1919,7 +2061,7 @@ class ChartAnalyzer:
         screenshot: tuple[bytes, str] | None,
         timeout: int,
     ) -> dict[str, Any]:
-        model = validate_model_name(req.model) if req.model else self._default_gemini_api_model()
+        model = self._resolve_gemini_model_for_run(req.model, api_key)
         system_prompt, user_prompt = build_chart_prompt(req, has_inline_image=screenshot is not None)
         parts: list[dict[str, Any]] = [{"text": user_prompt}]
         if screenshot is not None:
@@ -1933,6 +2075,7 @@ class ChartAnalyzer:
             api_key=api_key,
             timeout=timeout,
             temperature=0.2,
+            effort=req.effort,
         )
         summary, fib_retracement, analysis = _extract_structured_for_request(raw_result["raw_text"], req)
         if not summary and not fib_retracement and not analysis:

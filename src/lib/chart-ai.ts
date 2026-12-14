@@ -296,13 +296,17 @@ export function resolveModelAndEffort(
             }
         }
     }
+    if (models.length > 0 && model && !models.some((m) => m.id === model)) {
+        model = '';
+    }
 
     let availableEfforts: ChartAiEffort[] = [];
     if (providerInfo?.supports_effort) {
-        if (!model) {
+        const lookupId = model || providerInfo.default_model || '';
+        if (!lookupId) {
             availableEfforts = ['low', 'medium', 'high', 'xhigh'];
         } else {
-            const matched = models.find((m) => m.id === model);
+            const matched = models.find((m) => m.id === lookupId);
             availableEfforts = matched?.efforts ? [...matched.efforts] : [];
         }
     }
