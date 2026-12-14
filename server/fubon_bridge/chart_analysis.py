@@ -29,6 +29,8 @@ MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 90
 MIN_TIMEOUT_SECONDS = 15
 MAX_TIMEOUT_SECONDS = 180
+DEFAULT_AGY_MODEL = "gemini-4-hydrogen"
+PREFERRED_GEMINI_API_MODEL = "gemini-4-hydrogen"
 DEFAULT_GEMINI_API_MODEL = "gemini-3-flash-preview"
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_MODELS_CACHE_TTL_SECONDS = 300.0
@@ -50,8 +52,8 @@ EFFORT_LABEL_SUFFIX_RE = re.compile(r"\s*\((Low|Medium|High|XHigh)\)\s*$", re.IG
 FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n?([\s\S]*?)\n?\s*```", re.IGNORECASE)
 
 AGY_FALLBACK_MODELS: list[dict[str, Any]] = [
-    {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"]},
     {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "efforts": ["low", "medium", "high", "xhigh"]},
+    {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"]},
     {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "efforts": ["low", "medium", "high"]},
 ]
 
@@ -1484,6 +1486,8 @@ class ChartAnalyzer:
                     "efforts": _gemini_api_model_efforts(validated_env),
                 })
             return validated_env, result
+        if any(m["id"] == PREFERRED_GEMINI_API_MODEL for m in result):
+            return PREFERRED_GEMINI_API_MODEL, result
         if any(m["id"] == DEFAULT_GEMINI_API_MODEL for m in result):
             return DEFAULT_GEMINI_API_MODEL, result
         flash_default = next(
@@ -1592,14 +1596,26 @@ class ChartAnalyzer:
                     pass
             return _copy_fallback_models()
 
+    def _default_agy_model(self, agy_models: list[dict[str, Any]]) -> str:
+        env_model = os.getenv("FUBON_AGY_MODEL", "").strip()
+        if env_model:
+            try:
+                return validate_model_name(env_model)
+            except ValueError:
+                pass
+        if any(m["id"] == DEFAULT_AGY_MODEL for m in agy_models):
+            return DEFAULT_AGY_MODEL
+        return ""
+
     async def _resolve_agy_model_and_effort_args(
         self, model: str, effort: str, agy_bin: str
     ) -> tuple[str | None, str | None]:
         """Resolve concrete AGY model ID and avoid sending conflicting --effort when model encodes it."""
-        if not model:
-            return None, effort
         models = await self._fetch_agy_models(agy_bin)
-        matched = next((m for m in models if m["id"] == model), None)
+        effective_model = model or self._default_agy_model(models)
+        if not effective_model:
+            return None, effort
+        matched = next((m for m in models if m["id"] == effective_model), None)
         efforts = matched.get("efforts") if matched else None
         if efforts:
             if effort in efforts:
@@ -1608,8 +1624,8 @@ class ChartAnalyzer:
                 chosen = "high"
             else:
                 chosen = efforts[0]
-            return f"{model}-{chosen}", None
-        return model, None
+            return f"{effective_model}-{chosen}", None
+        return effective_model, None
 
     async def _resolve_agy_model_and_effort(
         self, req: ChartAnalysisRequest, agy_bin: str
@@ -1667,7 +1683,7 @@ class ChartAnalyzer:
                 "available": bool(agy_bin),
                 "supports_vision": True,
                 "supports_effort": True,
-                "default_model": "",
+                "default_model": self._default_agy_model(agy_models),
                 "models": agy_models,
                 "reason": "" if agy_bin else "找不到 agy 指令；請先安裝並登入 Antigravity CLI",
             },

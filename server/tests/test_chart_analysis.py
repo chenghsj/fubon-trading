@@ -1693,5 +1693,105 @@ def test_gemini_api_thinking_config_and_thought_part_filtering(monkeypatch):
     assert "偏多防守" in review_res["raw_text"]
 
 
+def test_default_model_prefers_gemini_4_hydrogen_for_agy_and_live_gemini_api(monkeypatch):
+    monkeypatch.delenv("FUBON_AGY_MODEL", raising=False)
+    monkeypatch.delenv("FUBON_GEMINI_API_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    seen_cmds: list[list[str]] = []
+
+    class _FakeProc:
+        def __init__(self, stdout: bytes):
+            self.returncode = 0
+            self._stdout = stdout
+
+        async def communicate(self):
+            return self._stdout, b""
+
+        def kill(self):
+            pass
+
+        async def wait(self):
+            return 0
+
+    async def fake_exec(*cmd, **_kwargs):
+        seen_cmds.append(list(cmd))
+        if len(cmd) >= 2 and cmd[1] == "models":
+            return _FakeProc(
+                (
+                    "gemini-4-neon-low\tGemini 4 Neon (Low)\n"
+                    "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+                    "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"
+                    "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
+                    "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
+                    "gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n"
+                ).encode("utf-8")
+            )
+        return _FakeProc(
+            json.dumps({
+                "status": "SUCCESS",
+                "response": "### 結論\n以 gemini-4-hydrogen 完成分析",
+                "duration_seconds": 1.2,
+            }).encode("utf-8")
+        )
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    def gemini_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {"name": "models/gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-4-neon", "displayName": "Gemini 4 Neon", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen", "supportedGenerationMethods": ["generateContent"]},
+                ]
+            },
+        )
+
+    analyzer = ChartAnalyzer(
+        binary_finder=lambda name, _e: "/usr/local/bin/agy" if name == "agy" else None,
+        gemini_key_reader=lambda: "AIzaHydrogenPrefKey12345",
+        http_client_factory=lambda timeout: httpx.AsyncClient(
+            transport=httpx.MockTransport(gemini_handler),
+            timeout=timeout,
+        ),
+    )
+
+    providers = asyncio.run(analyzer.list_providers())
+    agy_info = next(p for p in providers["providers"] if p["id"] == "agy")
+    gemini_info = next(p for p in providers["providers"] if p["id"] == "gemini_api")
+    assert agy_info["default_model"] == "gemini-4-hydrogen"
+    assert gemini_info["default_model"] == "gemini-4-hydrogen"
+
+    chart_res = asyncio.run(
+        analyzer.analyze(
+            ChartAnalysisRequest.model_validate(_sample_payload(provider="agy", model="", effort="medium"))
+        )
+    )
+    assert seen_cmds[-1][seen_cmds[-1].index("--model") + 1] == "gemini-4-hydrogen-medium"
+    assert "--effort" not in seen_cmds[-1]
+    assert chart_res["model"] == "gemini-4-hydrogen-medium"
+
+    review_res = asyncio.run(
+        analyzer.run_text_prompt(
+            provider="agy",
+            model="",
+            effort="high",
+            system_prompt="檢討",
+            user_prompt="檢討內容",
+        )
+    )
+    assert seen_cmds[-1][seen_cmds[-1].index("--model") + 1] == "gemini-4-hydrogen-high"
+    assert "--effort" not in seen_cmds[-1]
+    assert review_res["model"] == "gemini-4-hydrogen-high"
+
+    monkeypatch.setenv("FUBON_AGY_MODEL", "gemini-4-neon")
+    providers_override = asyncio.run(analyzer.list_providers())
+    agy_override = next(p for p in providers_override["providers"] if p["id"] == "agy")
+    assert agy_override["default_model"] == "gemini-4-neon"
+
+
+
 
 
