@@ -17,6 +17,7 @@ import {
     addDrawing,
     applyDrawingHistory,
     anchorCount,
+    clampObjectListWidth,
     clearDrawings,
     defaultStyleFor,
     drawingSymbolKey,
@@ -29,10 +30,12 @@ import {
     withDrawingWriter,
     subscribeDrawingRemoteChanges,
     noteDrawingHistoryConflict,
+    MAX_DRAWINGS_PER_SYMBOL,
     MAX_NAME_LENGTH,
     MAX_TEXT_LENGTH,
     MEASURE_COLORS,
     moveDrawing,
+    OBJECT_LIST_DEFAULT_WIDTH,
     removeDrawings,
     replaceDrawings,
     setDrawingSettings as saveDrawingSettings,
@@ -56,6 +59,7 @@ import {
     type DrawingToolId,
 } from '../lib/chart-drawings';
 import {
+    applyHorizontalConstraint,
     dragPoints,
     formatSpan,
     drawingCrosshairTarget,
@@ -71,7 +75,7 @@ import {
     type Projector,
 } from '../lib/chart-drawing-geometry';
 import { DrawingHistory, type HistoryStep } from '../lib/chart-drawing-history';
-import { sanitizeFibOptions, type FibOptions } from '../lib/chart-drawing-fib';
+import { AI_FIB_NAME_PREFIX, defaultFibOptions, isAiFibDrawing, sanitizeFibOptions, type FibOptions } from '../lib/chart-drawing-fib';
 import { DrawingLayer, type DrawingDraft, type MeasureOverlay } from '../lib/chart-drawing-layer';
 import { escStackDepth } from './use-esc-close';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
@@ -98,13 +102,13 @@ function claimKeyboard(token: object) {
 // 優先：武裝畫圖工具時，使用者要的是在那個價位畫線，按住稍微移動就
 // 送出改價會直接動到真實委託。
 //
-// 瀏覽模式下畫圖物件與委託線重疊時，使用者以為在拖畫圖、放開卻送出
-// 改價 — 所以：
+// 瀏覽模式下畫圖物件與委託線重疊時：
 // - 游標下是「選取中」的畫圖物件：委託線絕不接手
-// - 游標下有畫圖物件，或有物件選取中／量測顯示中：委託線只能從它自己
-//   的價格標籤（價格軸上的「買1 47,000」標籤）拖；繪圖區裡的任何一段都
-//   交給畫圖 — 繪圖區內不設把手帶，畫圖物件延伸到那裡時一樣不會被搶走
-// - 游標下什麼畫圖都沒有、也沒選取：照舊整條線都能拖
+// - 有物件選取中／量測顯示中／畫圖拖曳或文字編輯中（drawingBusy）：繪圖區
+//   屬於畫圖，委託線只能從價格軸上的標籤（「買1 47,000」且未壓到水平線標籤）拖
+// - 沒有物件選取也沒在畫圖時（僅背景有未選取的費波那契色帶、方框、通道或畫線）：
+//   未鎖定的委託線（±6px，含「買2 ⠿」把手與整條委託線）優先接手拖曳改價；
+//   點在委託線以外的色帶／線段則正常選取畫圖物件（選取後該物件即取得優先權）
 export type DrawingHit = 'selected' | 'other' | null;
 
 export function orderLineMayTakePointer(opts: {
@@ -120,7 +124,7 @@ export function orderLineMayTakePointer(opts: {
     if (opts.drawingArmed || opts.defaultPrevented) return false;
     if (opts.drawingHit === 'selected') return false;
     if (opts.inGrip) return !opts.drawingLabelAtPointer;
-    return !opts.drawingHit && !opts.drawingBusy;
+    return !opts.drawingBusy;
 }
 
 // 游標是否在委託線價格標籤所在的價格軸區（host 內 x 座標）。只有價格軸
@@ -218,6 +222,10 @@ export interface ChartDrawingsApi {
     setAnchor: (id: string, index: number, anchor: Partial<DrawingAnchor>) => void;
     // 斐波那契選項（比例、色帶、標籤、延伸、反轉…）
     setFib: (id: string, patch: Partial<FibOptions>) => void;
+    // AI 自動畫出／清除費波那契回撤（保留手動畫線與已鎖定物件）
+    hasAiFib: boolean;
+    applyAiFib: (anchors: [DrawingAnchor, DrawingAnchor], opts?: { name?: string }) => Drawing | null;
+    clearAiFib: () => number;
     // 文字註記
     editingTextId: string | null;
     editText: (id: string) => void;
@@ -237,6 +245,8 @@ export interface ChartDrawingsApi {
     groupLast: DrawingSettings['groupLast'];
     objectListOpen: boolean;
     setObjectListOpen: (v: boolean) => void;
+    objectListWidth: number;
+    setObjectListWidth: (width: number) => void;
     // 價差量測是否顯示中（Esc 或點一下清除）
     measuring: boolean;
     // 浮動工具列、文字輸入框的定位：選取物件在 host 內的外框
@@ -734,6 +744,19 @@ export function useChartDrawings(opts: {
                 snapPrice: (price) => snapPrice(t, price),
             });
 
+        const constrainDraftAnchor = (
+            anchor: DrawingAnchor,
+            draft: DrawingDraft,
+            shiftKey: boolean,
+        ): DrawingAnchor =>
+            applyHorizontalConstraint(
+                anchor,
+                draft.tool,
+                draft.anchors,
+                draft.anchors.length - 1,
+                shiftKey,
+            );
+
         const pick = (projector: Projector, pt: Point) => {
             const layer = layerOf();
             if (!layer) return null;
@@ -786,6 +809,9 @@ export function useChartDrawings(opts: {
         // 拖曳中的 mousemove 合併到下一個 animation frame 才寫進 store —
         // 每寫一次所有訂閱的圖都要重繪，滑鼠事件頻率遠高於畫面更新率
         let pendingPt: Point | null = null;
+        let pendingShift = false;
+        let lastDragPt: Point | null = null;
+        let lastHoverPt: Point | null = null;
         let frame: number | null = null;
         const raf =
             typeof requestAnimationFrame === 'function'
@@ -832,7 +858,7 @@ export function useChartDrawings(opts: {
             return drag.moved;
         };
 
-        const commitDrag = (pt: Point) => {
+        const commitDrag = (pt: Point, shiftKey = false) => {
             if (!drag) return;
             // 寫回前再核對物件商品與投影 context，攔下 context effect 前的遲到事件。
             if (drag.key !== stateRef.current.symbolKey || drag.context !== stateRef.current.contextKey || stateRef.current.tradeArmed) {
@@ -856,15 +882,16 @@ export function useChartDrawings(opts: {
                         anchors.push(item.startAnchors[i]!);
                         continue;
                     }
-                    // 整體平移不磁吸（會把形狀扭掉）
-                    const a =
+                    // 整體平移不磁吸（會把形狀扭掉）；單點拖曳在按住 Shift 時強制與基準端點水平
+                    const raw =
                         hit.kind === 'anchor'
                             ? anchorAt(projector, moved[i]!, item.tool, item.id)
                             : unprojectPoint(projector, moved[i]!);
-                    if (!a) return; // 投影不出來就整筆放棄，不寫半套座標
-                    anchors.push(
-                        hit.kind === 'anchor' ? a : { time: a.time, price: snapPrice(item.tool, a.price) },
-                    );
+                    if (!raw) return; // 投影不出來就整筆放棄，不寫半套座標
+                    const a = hit.kind === 'anchor'
+                        ? applyHorizontalConstraint(raw, item.tool, item.startAnchors, hit.index, shiftKey)
+                        : { time: raw.time, price: snapPrice(item.tool, raw.price) };
+                    anchors.push(a);
                 }
                 changed.set(item.id, anchors);
             }
@@ -908,6 +935,9 @@ export function useChartDrawings(opts: {
             finishTextRef.current();
             // 圖表本體取得鍵盤焦點 — Delete 只在焦點還在這張圖時作用
             focusHost();
+            // 交易模式（點價買／賣、停損／停利、警示）武裝中：這一下屬於點價下單，
+            // 畫布上的畫圖物件（含費波那契色帶／方框／通道）不可攔截或搶走選取。
+            if (stateRef.current.tradeArmed) return;
             // 委託線拖曳（同一個 host 上先註冊的 handler）已經吃掉這一下
             if (e.defaultPrevented) return;
             const armed = stateRef.current.tool;
@@ -928,8 +958,10 @@ export function useChartDrawings(opts: {
                 enterDrawingMode();
                 e.preventDefault();
                 e.stopPropagation(); // 這一下屬於畫圖，不要變成平移或點價
-                const anchor = anchorAt(projector, pt, armed);
-                if (!anchor) return;
+                const rawAnchor = anchorAt(projector, pt, armed);
+                if (!rawAnchor) return;
+                const draft = draftRef.current;
+                const anchor = draft ? constrainDraftAnchor(rawAnchor, draft, e.shiftKey) : rawAnchor;
                 const key = stateRef.current.symbolKey;
 
                 if (armed === 'measure') {
@@ -958,9 +990,9 @@ export function useChartDrawings(opts: {
                     finishCreate(withDrawingWriter(writer, () => addDrawing(key, armed, [anchor], style)), before);
                     return;
                 }
-                const draft = draftRef.current;
                 if (!draft) {
                     // 第一點：下一點先跟第一點重合，之後跟著游標跑
+                    lastHoverPt = pt;
                     draftRef.current = { tool: armed, anchors: [anchor, { ...anchor }], style };
                     pushState();
                     return;
@@ -968,10 +1000,12 @@ export function useChartDrawings(opts: {
                 const fixed = [...draft.anchors.slice(0, -1), anchor];
                 if (fixed.length < need) {
                     // 平行通道：第二點定了，第三點（通道寬度）跟著游標
+                    lastHoverPt = pt;
                     draftRef.current = { ...draft, anchors: [...fixed, { ...anchor }] };
                     pushState();
                     return;
                 }
+                lastHoverPt = null;
                 finishCreate(withDrawingWriter(writer, () => addDrawing(key, draft.tool, fixed, draft.style)), before);
                 return;
             }
@@ -985,8 +1019,13 @@ export function useChartDrawings(opts: {
             }
             const id = picked.drawing.id;
             enterDrawingMode();
+            const keepSingleAnchor =
+                e.shiftKey &&
+                cur.length === 1 &&
+                cur[0] === id &&
+                picked.hit.kind === 'anchor';
             let nextSel: readonly string[];
-            if (e.shiftKey) {
+            if (e.shiftKey && !keepSingleAnchor) {
                 // Shift：加入／移出多選
                 nextSel = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
                 stateRef.current.selectedIds = nextSel;
@@ -1033,6 +1072,7 @@ export function useChartDrawings(opts: {
             const key = stateRef.current.symbolKey;
             historyRef.current.begin(key, getDrawingHistoryStart());
             drag = { items, before: getDrawings(key), key, context: stateRef.current.contextKey, startAt: pt, moved: false };
+            lastDragPt = pt;
             dragIdsRef.current = items.map((item) => item.id);
             syncCrosshairMode();
 
@@ -1040,13 +1080,16 @@ export function useChartDrawings(opts: {
                 if (!drag) return;
                 const p = layerOf()?.pointOf(ev);
                 if (!p) return;
+                lastDragPt = p;
                 if (!noteDragMove(p)) return;
                 pendingPt = p;
+                pendingShift = ev.shiftKey;
                 frame ??= raf(() => {
                     frame = null;
                     const at = pendingPt;
+                    const shift = pendingShift;
                     pendingPt = null;
-                    if (at) commitDrag(at);
+                    if (at) commitDrag(at, shift);
                 });
             };
             const up = (ev: MouseEvent) => {
@@ -1059,7 +1102,7 @@ export function useChartDrawings(opts: {
                 frame = null;
                 pendingPt = null;
                 const p = layerOf()?.pointOf(ev);
-                if (p) commitDrag(p);
+                if (p) commitDrag(p, ev.shiftKey);
                 if (drag) {
                     const after = getDrawings(drag.key);
                     if (after !== drag.before) {
@@ -1077,6 +1120,8 @@ export function useChartDrawings(opts: {
                 }
                 drag = null;
                 dragIdsRef.current = [];
+                lastDragPt = null;
+                pendingShift = false;
                 cancelDragRef.current = null;
                 setChartInteractive(true);
                 syncCrosshairMode();
@@ -1089,6 +1134,8 @@ export function useChartDrawings(opts: {
                 const session = drag;
                 drag = null;
                 dragIdsRef.current = [];
+                lastDragPt = null;
+                pendingShift = false;
                 cancelDragRef.current = null;
                 document.removeEventListener('mousemove', move, true);
                 document.removeEventListener('mouseup', up, true);
@@ -1114,7 +1161,7 @@ export function useChartDrawings(opts: {
 
         // 雙擊文字註記 = 編輯文字
         const dbl = (e: MouseEvent) => {
-            if (stateRef.current.tool || onOverlay(e)) return;
+            if (stateRef.current.tradeArmed || stateRef.current.tool || onOverlay(e)) return;
             const layer = layerOf();
             const pt = layer?.pointOf(e);
             const projector = layer?.projector();
@@ -1160,7 +1207,12 @@ export function useChartDrawings(opts: {
             const pt = layer?.pointOf(e);
             const projector = layer?.projector();
             if (!layer || !pt || !projector) return;
-            if (!insidePane(layer, pt)) { resetHoverCursor(); return; }
+            if (!insidePane(layer, pt)) {
+                lastHoverPt = null;
+                resetHoverCursor();
+                return;
+            }
+            lastHoverPt = pt;
             if (measureLive && m) {
                 const b = anchorAt(projector, pt, 'measure');
                 if (b) setMeasure(m.a, b);
@@ -1168,9 +1220,10 @@ export function useChartDrawings(opts: {
                 return;
             }
             if (draft) {
-                // 繪製中：最後一點跟著游標
-                const anchor = anchorAt(projector, pt, draft.tool);
-                if (anchor) {
+                // 繪製中：最後一點跟著游標，按住 Shift 強制與基準點水平
+                const rawAnchor = anchorAt(projector, pt, draft.tool);
+                if (rawAnchor) {
+                    const anchor = constrainDraftAnchor(rawAnchor, draft, e.shiftKey);
                     draftRef.current = {
                         ...draft,
                         anchors: [...draft.anchors.slice(0, -1), anchor],
@@ -1205,33 +1258,45 @@ export function useChartDrawings(opts: {
         // anchorAt，磁吸開＝吸附後的開高低收／既有端點，關＝游標價位（水平
         // 線、量測取整到跳動價位）。掛在冒泡階段，排在圖表自己的 mousemove
         // （它會把十字線設回游標處）之後。
-        const crosshairAnchorAt = (projector: Projector, pt: Point): DrawingAnchor | null => {
+        const crosshairAnchorAt = (
+            projector: Projector,
+            pt: Point,
+            shiftKey: boolean,
+        ): DrawingAnchor | null => {
             if (drag) {
                 const item = drag.items.length === 1 ? drag.items[0]! : null;
                 const hit = item?.plan.hit;
                 if (!item || hit?.kind !== 'anchor' || !drag.moved) return null;
                 const moved = dragPoints(item.plan, pt)[hit.index];
-                return moved ? anchorAt(projector, moved, item.tool, item.id) : null;
+                const raw = moved ? anchorAt(projector, moved, item.tool, item.id) : null;
+                return raw
+                    ? applyHorizontalConstraint(raw, item.tool, item.startAnchors, hit.index, shiftKey)
+                    : null;
             }
             const m = measureRef.current;
             if (m && !measureDoneRef.current) return anchorAt(projector, pt, 'measure');
             const draft = draftRef.current;
-            if (draft) return anchorAt(projector, pt, draft.tool);
+            if (draft) {
+                const raw = anchorAt(projector, pt, draft.tool);
+                return raw ? constrainDraftAnchor(raw, draft, shiftKey) : null;
+            }
             const armed = stateRef.current.tool;
             return armed ? anchorAt(projector, pt, armed) : null;
         };
-        const placeCrosshair = (e: MouseEvent) => {
-            if (!crosshairSavedRef.current || stateRef.current.tradeArmed || onOverlay(e)) return;
+        const placeCrosshairAt = (pt: Point, shiftKey: boolean) => {
+            if (!crosshairSavedRef.current || stateRef.current.tradeArmed) return;
             const chart = chartRef.current;
             const series = seriesRef.current;
             const layer = layerOf();
-            const pt = layer?.pointOf(e);
             const projector = layer?.projector();
-            if (!chart || !series || !layer || !pt || !projector) return;
+            if (!chart || !series || !layer || !projector) return;
             // 只管 K 線 pane：指標 pane、價格／時間軸上的十字線維持原生行為
             const { width, height } = layer.paneSize;
             if (pt.x < 0 || pt.y < 0 || pt.x >= width || pt.y >= height) return;
-            const target = drawingCrosshairTarget(crosshairAnchorAt(projector, pt), getBarsRef.current?.());
+            const target = drawingCrosshairTarget(
+                crosshairAnchorAt(projector, pt, shiftKey),
+                getBarsRef.current?.(),
+            );
             if (!target) return;
             try {
                 chart.setCrosshairPosition(target.price, target.time as UTCTimestamp, series);
@@ -1239,18 +1304,73 @@ export function useChartDrawings(opts: {
                 // 資料替換中、時間軸還沒有點
             }
         };
+        const placeCrosshair = (e: MouseEvent) => {
+            if (!crosshairSavedRef.current || stateRef.current.tradeArmed || onOverlay(e)) return;
+            const pt = layerOf()?.pointOf(e);
+            if (pt) placeCrosshairAt(pt, e.shiftKey);
+        };
+
+        const onShiftToggle = (shiftActive: boolean) => (e: KeyboardEvent) => {
+            if (e.key !== 'Shift' || e.repeat) return;
+            const layer = layerOf();
+            const projector = layer?.projector();
+            if (!layer || !projector) return;
+            if (drag && drag.moved && lastDragPt) {
+                if (frame !== null) {
+                    cancelRaf(frame);
+                    frame = null;
+                }
+                pendingPt = null;
+                pendingShift = shiftActive;
+                commitDrag(lastDragPt, shiftActive);
+                placeCrosshairAt(lastDragPt, shiftActive);
+                return;
+            }
+            const draft = draftRef.current;
+            if (draft && lastHoverPt && insidePane(layer, lastHoverPt)) {
+                const rawAnchor = anchorAt(projector, lastHoverPt, draft.tool);
+                if (rawAnchor) {
+                    const anchor = constrainDraftAnchor(rawAnchor, draft, shiftActive);
+                    draftRef.current = {
+                        ...draft,
+                        anchors: [...draft.anchors.slice(0, -1), anchor],
+                    };
+                    pushState();
+                    placeCrosshairAt(lastHoverPt, shiftActive);
+                }
+            }
+        };
+        const onShiftDown = onShiftToggle(true);
+        const onShiftUp = onShiftToggle(false);
+        const onMouseLeave = () => {
+            lastHoverPt = null;
+            resetHoverCursor();
+        };
 
         host.addEventListener('mousedown', down, true);
         host.addEventListener('mousemove', hover, true);
         host.addEventListener('mousemove', placeCrosshair);
+        host.addEventListener('mouseleave', onMouseLeave);
         host.addEventListener('dblclick', dbl, true);
+        if (typeof window !== 'undefined') {
+            window.addEventListener('keydown', onShiftDown);
+            window.addEventListener('keyup', onShiftUp);
+        }
         return () => {
             cancelInteractionsRef.current();
             cancelDragRef.current = null;
+            lastDragPt = null;
+            lastHoverPt = null;
+            pendingShift = false;
             host.removeEventListener('mousedown', down, true);
             host.removeEventListener('mousemove', hover, true);
             host.removeEventListener('mousemove', placeCrosshair);
+            host.removeEventListener('mouseleave', onMouseLeave);
             host.removeEventListener('dblclick', dbl, true);
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('keydown', onShiftDown);
+                window.removeEventListener('keyup', onShiftUp);
+            }
             if (activeMove) document.removeEventListener('mousemove', activeMove, true);
             if (activeUp) document.removeEventListener('mouseup', activeUp, true);
             if (frame !== null) cancelRaf(frame);
@@ -1617,6 +1737,69 @@ export function useChartDrawings(opts: {
         [patchOne],
     );
 
+    const hasAiFib = drawings.some(isAiFibDrawing);
+
+    const applyAiFib = useCallback(
+        (anchors: [DrawingAnchor, DrawingAnchor], opts?: { name?: string }): Drawing | null => {
+            const [a, b] = anchors;
+            if (
+                !a || !b ||
+                !Number.isFinite(a.time) || !Number.isFinite(a.price) ||
+                !Number.isFinite(b.time) || !Number.isFinite(b.price) ||
+                a.time === b.time || a.price === b.price
+            ) {
+                return null;
+            }
+            let created: Drawing | null = null;
+            let removedIds: string[] = [];
+            tx(() => {
+                const { symbolKey: key, settings: curSettings, themeMode: mode } = stateRef.current;
+                const current = getDrawings(key);
+                const candidateRemovedIds = current
+                    .filter((d) => isAiFibDrawing(d) && !d.locked)
+                    .map((d) => d.id);
+                if (current.length - candidateRemovedIds.length >= MAX_DRAWINGS_PER_SYMBOL) return;
+                if (candidateRemovedIds.length) {
+                    removeDrawings(key, candidateRemovedIds);
+                    removedIds = candidateRemovedIds;
+                }
+                const style = defaultStyleFor(curSettings, 'fib', mode);
+                const name = (opts?.name?.trim() || AI_FIB_NAME_PREFIX).slice(0, MAX_NAME_LENGTH);
+                created = addDrawing(
+                    key,
+                    'fib',
+                    [
+                        { time: a.time, price: a.price },
+                        { time: b.time, price: b.price },
+                    ],
+                    style,
+                    {
+                        name,
+                        fib: { ...defaultFibOptions(), extendRight: true },
+                    },
+                );
+            });
+            if (removedIds.length) {
+                const removedSet = new Set(removedIds);
+                setSelectedIds((cur) => (cur.some((id) => removedSet.has(id)) ? cur.filter((id) => !removedSet.has(id)) : cur));
+            }
+            return created;
+        },
+        [tx],
+    );
+
+    const clearAiFib = useCallback(() => {
+        const key = stateRef.current.symbolKey;
+        const ids = getDrawings(key)
+            .filter((d) => isAiFibDrawing(d) && !d.locked)
+            .map((d) => d.id);
+        if (!ids.length) return 0;
+        tx(() => removeDrawings(key, ids));
+        const removedSet = new Set(ids);
+        setSelectedIds((cur) => (cur.some((id) => removedSet.has(id)) ? cur.filter((id) => !removedSet.has(id)) : cur));
+        return ids.length;
+    }, [tx]);
+
     const editText = useCallback((id: string) => {
         const d = stateRef.current.drawings.find((x) => x.id === id);
         if (!d || d.tool !== 'text' || d.locked) return;
@@ -1721,7 +1904,11 @@ export function useChartDrawings(opts: {
     const setMagnet = useCallback((v: boolean) => setDrawingSettings({ magnet: v }), []);
     const setObjectListOpen = useCallback(
         (v: boolean) => setDrawingSettings({ objectListOpen: v }),
-        [],
+        [setDrawingSettings],
+    );
+    const setObjectListWidth = useCallback(
+        (width: number) => setDrawingSettings({ objectListWidth: clampObjectListWidth(width) }),
+        [setDrawingSettings],
     );
     const toggleFavorite = useCallback((t: DrawingToolId) => {
         const favs = stateRef.current.settings.favorites;
@@ -1804,6 +1991,9 @@ export function useChartDrawings(opts: {
         setSelectedPrice,
         setAnchor,
         setFib,
+        hasAiFib,
+        applyAiFib,
+        clearAiFib,
         editingTextId,
         updateTextDraft,
         editText,
@@ -1820,6 +2010,8 @@ export function useChartDrawings(opts: {
         groupLast: settings.groupLast,
         objectListOpen: settings.objectListOpen,
         setObjectListOpen,
+        objectListWidth: settings.objectListWidth ?? OBJECT_LIST_DEFAULT_WIDTH,
+        setObjectListWidth,
         measuring,
         selectionBox,
         editBox,

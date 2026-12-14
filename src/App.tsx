@@ -63,6 +63,8 @@ import { QuoteBoard } from './components/quote-board';
 import { ReplayPanel } from './components/replay-panel';
 import { IntradayResearchPanel } from './components/intraday-research-panel';
 import { AutoTradingPanel } from './components/auto-trading-panel';
+import { ChartAiPanel } from './components/chart-ai-panel';
+import { OPEN_ASSISTANT_PANEL_EVENT } from './lib/chart-ai-registry';
 import { ScannerPanel } from './components/scanner-panel';
 import { SectorHeatmap } from './components/sector-heatmap';
 import { StockFuturesPanel } from './components/stock-futures-panel';
@@ -589,9 +591,10 @@ function BlockBody({
             return <OptPayoff positions={dockProps.positions} />;
         case 'assistant': {
             const Panel = agentModule?.Panel;
+            if (!Panel) return <ChartAiPanel />;
             return (
                 <FeatureGate feature='agent'>
-                    {Panel ? <Panel /> : null}
+                    <Panel />
                 </FeatureGate>
             );
         }
@@ -1345,6 +1348,21 @@ function MainApp() {
         return () => window.removeEventListener(OPEN_CONDITIONAL_PANEL_EVENT, open);
     }, []);
 
+    const openAssistantRef = useRef<() => void>(() => undefined);
+    openAssistantRef.current = () => {
+        const existing = workspace.blocks.find((b) => b.type === 'assistant');
+        if (existing) locateBlock(existing.id);
+        else {
+            const id = addBlock('assistant');
+            if (id) locateBlock(id);
+        }
+    };
+    useEffect(() => {
+        const open = () => openAssistantRef.current();
+        window.addEventListener(OPEN_ASSISTANT_PANEL_EVENT, open);
+        return () => window.removeEventListener(OPEN_ASSISTANT_PANEL_EVENT, open);
+    }, []);
+
     // Persistent research links are owned by the backtest panel. The App
     // only ensures that the panel exists and is visible on load or navigation.
     const addBacktestRef = useRef(addBlock);
@@ -1703,6 +1721,20 @@ function MainApp() {
         [profiles],
     );
 
+    const handleImportApplied = useCallback(
+        (applied: { workspace?: Workspace; profiles?: Profile[] }) => {
+            if (applied.workspace) {
+                replaceWorkspace(structuredClone(applied.workspace));
+                trackActivity('匯入版面', `${applied.workspace.blocks.length} 個面板`);
+            }
+            if (applied.profiles) {
+                setProfiles(applied.profiles);
+                saveProfiles(applied.profiles);
+            }
+        },
+        [replaceWorkspace],
+    );
+
     const [paletteOpen, setPaletteOpen] = useState(false);
     const openPalette = useCallback(() => setPaletteOpen(true), []);
     useHotkeys({
@@ -1770,6 +1802,7 @@ function MainApp() {
                 onRenameProfile={renameProfile}
                 onResetWorkspace={resetWorkspace}
                 onLoadPreset={loadPreset}
+                onImportApplied={handleImportApplied}
                 workspaceUndo={workspaceUndo}
                 onUndoWorkspace={undoWorkspaceChange}
                 flashCodes={items

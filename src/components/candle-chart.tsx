@@ -42,16 +42,19 @@ import {
     Crosshair,
     Eye,
     EyeOff,
+    Grid2x2,
+    Grid2x2X,
     Lock,
     LockOpen,
     Maximize2,
     MoreHorizontal,
     OctagonX,
+    Rows3,
     Settings2,
     Star,
     X,
 } from 'lucide-react';
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
     CHART_INTERVALS,
     DEFAULT_CHART_INTERVAL,
@@ -114,7 +117,17 @@ import { setHoverPickedPrice, setPickedPrice } from '../lib/price-sync';
 import { cancelOrder, updateOrderPrice } from '../lib/shioaji';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
-import { baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
+import { activeCustom, baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
+import { chartGridOptions, nextChartGridStyle, setChartGridStyle, useChartGridStyle } from '../lib/chart-grid-prefs';
+import { THEME_PALETTES } from '../lib/theme-palette';
+import { buildChartAnalysisPayload, captureChartScreenshot } from '../lib/chart-ai-snapshot';
+import type { ChartAiFibProposal } from '../lib/chart-ai';
+import { AI_FIB_NAME_PREFIX } from '../lib/chart-drawing-fib';
+import {
+    registerChartAiSource,
+    type ChartAiCaptureResult,
+} from '../lib/chart-ai-registry';
+import type { ChartAiCaptureOptions } from './chart-ai-dialog';
 import {
     bandColors,
     bandRangeIn,
@@ -374,6 +387,9 @@ export function CandleChart({
     }, []);
     const colors = getChartColors(themeSettings);
     const themeKey = themeKeyOf(themeSettings);
+    const gridStyle = useChartGridStyle();
+    const gridStyleRef = useRef(gridStyle);
+    gridStyleRef.current = gridStyle;
     const [mode, setMode] = useState<TradeMode>('observe');
     // 圖表下單設定（#204）：每張圖自己一組（每市場一份），缺省取「設為預設」
     const orderMarket: ChartOrderMarket | null = contractMarket(contract.security_type);
@@ -697,12 +713,9 @@ export function CandleChart({
                 fontFamily: "'JetBrains Mono', monospace",
                 fontSize: 10,
                 attributionLogo: false,
-                panes: { enableResize: true, separatorColor: c.border, separatorHoverColor: c.grid },
+                panes: { enableResize: true, separatorColor: c.border, separatorHoverColor: c.refLine },
             },
-            grid: {
-                vertLines: { color: c.grid },
-                horzLines: { color: c.grid },
-            },
+            grid: chartGridOptions(gridStyleRef.current, c.grid),
             crosshair: {
                 vertLine: {
                     color: c.crosshair,
@@ -912,11 +925,8 @@ export function CandleChart({
         const chart = chartRef.current;
         if (!chart) return;
         chart.applyOptions({
-            layout: { textColor: colors.text, panes: { separatorColor: colors.border, separatorHoverColor: colors.grid } },
-            grid: {
-                vertLines: { color: colors.grid },
-                horzLines: { color: colors.grid },
-            },
+            layout: { textColor: colors.text, panes: { separatorColor: colors.border, separatorHoverColor: colors.refLine } },
+            grid: chartGridOptions(gridStyle, colors.grid),
             crosshair: {
                 vertLine: {
                     color: colors.crosshair,
@@ -938,7 +948,7 @@ export function CandleChart({
             wickUpColor: colors.up,
             wickDownColor: colors.down,
         });
-    }, [themeKey]);
+    }, [themeKey, gridStyle]);
 
     // K 棒讀值：歷史載入／換商品／換週期後重算
     useEffect(() => {
@@ -1656,7 +1666,7 @@ export function CandleChart({
                 for (const lv of def.levels) {
                     firstSeries.createPriceLine({
                         price: lv,
-                        color: colors.grid,
+                        color: colors.refLine,
                         lineWidth: 1,
                         lineStyle: LineStyle.Dotted,
                         axisLabelVisible: false,
@@ -1965,12 +1975,14 @@ export function CandleChart({
             const rect = host.getBoundingClientRect();
             const axis = chartRef.current?.priceScale('right').width() ?? 60;
             const onLabel = inOrderLabelArea(e.clientX - rect.left, rect.width, axis);
+            // 交易模式武裝中，畫布上的畫圖物件讓出滑鼠給點價下單與鎖定委託線防呆
+            const tradeArmed = modeRef.current !== 'observe';
             return orderLineMayTakePointer({
-                drawingLabelAtPointer: onLabel && (d?.drawingLabelAt(e.clientY) ?? false),
+                drawingLabelAtPointer: !tradeArmed && onLabel && (d?.drawingLabelAt(e.clientY) ?? false),
                 drawingArmed: drawingArmedRef.current,
                 defaultPrevented: e.defaultPrevented,
                 // 價格軸上沒有畫圖物件（只畫在繪圖區）；線端的命中容差不算
-                drawingHit: onLabel ? null : (d?.drawingAt(e) ?? null),
+                drawingHit: tradeArmed || onLabel ? null : (d?.drawingAt(e) ?? null),
                 drawingBusy: d?.drawingBusy() ?? false,
                 inGrip: onLabel,
             });
@@ -2244,6 +2256,89 @@ export function CandleChart({
             </div>
         </div>
     ) : null;
+
+    const fallbackChartId = useId();
+    const chartSourceId = panelId ?? fallbackChartId;
+    const chartContextKey = `${contract.code}|${interval}|${dayOnly ? 'day' : 'all'}`;
+    const hasChartBars = barsRef.current.length > 0;
+    const captureAiSnapshotRef = useRef<(options: ChartAiCaptureOptions) => ChartAiCaptureResult | null>(() => null);
+    captureAiSnapshotRef.current = (options: ChartAiCaptureOptions) => {
+        const bars = barsRef.current;
+        if (bars.length === 0) return null;
+        const bgColor = activeCustom(themeSettings)?.panel
+            ?? THEME_PALETTES[baseMode(themeSettings)].panel;
+        const screenshotUrl = options.includeScreenshot
+            ? captureChartScreenshot(chartRef.current, bgColor)
+            : null;
+        const payload = buildChartAnalysisPayload({
+            contract: contract as ContractBase & { name?: string },
+            interval,
+            sessionMode: dayOnly ? 'day' : 'all',
+            bars,
+            chart: chartRef.current,
+            instances,
+            tfMinutes: tf.minutes,
+            drawings: drawings.drawings,
+            historyCache: historyRef.current.cache,
+            sessionType,
+            quote,
+            provider: options.provider,
+            model: options.model,
+            effort: options.effort,
+            focus: options.focus,
+            customPrompt: options.customPrompt,
+            screenshotDataUrl: screenshotUrl,
+        });
+        return { payload, screenshotUrl };
+    };
+
+    const applyAiFibRef = useRef<(fib: ChartAiFibProposal) => boolean>(() => false);
+    applyAiFibRef.current = (fib: ChartAiFibProposal) => {
+        const name = `${AI_FIB_NAME_PREFIX}（${interval} ${fib.trend === 'up' ? '上升' : '下跌'}）`;
+        return drawings.applyAiFib(
+            [
+                { time: fib.start.time, price: fib.start.price },
+                { time: fib.end.time, price: fib.end.price },
+            ],
+            { name },
+        ) !== null;
+    };
+    const clearAiFibRef = useRef<() => number>(() => 0);
+    clearAiFibRef.current = () => drawings.clearAiFib();
+    const unregisterChartAiRef = useRef<(() => void) | null>(null);
+    const contractCode = contract.code;
+    const contractName = (contract as { name?: string }).name;
+
+    useEffect(() => {
+        unregisterChartAiRef.current = registerChartAiSource({
+            id: chartSourceId,
+            contextKey: chartContextKey,
+            symbol: contractCode,
+            name: contractName,
+            interval,
+            sessionMode: dayOnly ? 'day' : 'all',
+            hasBars: hasChartBars,
+            hasAiFib: drawings.hasAiFib,
+            captureSnapshot: (options) => captureAiSnapshotRef.current(options),
+            applyFib: (fib) => applyAiFibRef.current(fib),
+            clearAiFib: () => clearAiFibRef.current(),
+        });
+    }, [
+        chartSourceId,
+        chartContextKey,
+        contractCode,
+        contractName,
+        interval,
+        dayOnly,
+        hasChartBars,
+        drawings.hasAiFib,
+    ]);
+
+    useEffect(() => () => {
+        unregisterChartAiRef.current?.();
+        unregisterChartAiRef.current = null;
+    }, [chartSourceId]);
+
     return (
         <div className={styles.wrap}
             onPointerDownCapture={() => { if (panelService && panelId) panelService.focus(panelId); }}
@@ -2302,6 +2397,23 @@ export function CandleChart({
                     aria-pressed={showHighLow}
                 >
                     <ArrowUpDown size={12} />
+                </Button>
+                <Button size="compact" variant="ghost"
+                    className={styles.iconBtnToggle[gridStyle === 'none' ? 'off' : 'on']}
+                    onClick={() => setChartGridStyle(nextChartGridStyle(gridStyle))}
+                    title={gridStyle === 'horz'
+                        ? '背景格線：僅橫線 — 點擊切換淡方格'
+                        : gridStyle === 'both'
+                            ? '背景格線：淡方格 — 點擊關閉'
+                            : '背景格線：已關閉 — 點擊顯示僅橫線'}
+                    aria-label='背景格線'
+                    aria-pressed={gridStyle !== 'none'}
+                >
+                    {gridStyle === 'both'
+                        ? <Grid2x2 size={12} />
+                        : gridStyle === 'none'
+                            ? <Grid2x2X size={12} />
+                            : <Rows3 size={12} />}
                 </Button>
                 <span className={styles.toolbarDivider} />
                 <Button size="compact" variant="outline"
@@ -2598,10 +2710,10 @@ export function CandleChart({
 const DRAW_HINT: Record<string, string> = {
     horizontal: '點擊價位放置水平線',
     vertical: '點擊時間放置垂直線',
-    trend: '點兩下決定起點與終點',
-    ray: '點兩下決定起點與方向',
-    extended: '點兩下決定斜率',
-    channel: '點兩下畫基準線，第三下決定通道寬度',
+    trend: '點兩下決定起點與終點（按住 Shift 水平）',
+    ray: '點兩下決定起點與方向（按住 Shift 水平）',
+    extended: '點兩下決定斜率（按住 Shift 水平）',
+    channel: '點兩下畫基準線（按住 Shift 水平），第三下決定通道寬度',
     box: '點兩下決定方框的兩個對角',
     fib: '點兩下：起點（1）到終點（0）',
     text: '點一下放置文字，輸入後按 Enter',

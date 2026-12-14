@@ -1110,30 +1110,30 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
         expect(TOOL_DEFAULT_COLORS.light.trend).not.toBe(TOOL_DEFAULT_COLORS.dark.trend);
     });
 
-    it('委託線與畫圖物件重疊：選取中的物件絕不讓；有畫圖時只能從右側把手區拖委託線', () => {
+    it('委託線與畫圖物件重疊：選取中或畫圖忙碌時不讓（僅價格軸標籤可拖）；未選取畫圖不阻擋瀏覽模式拖曳委託線', () => {
         const base = { drawingArmed: false, defaultPrevented: false };
         expect(orderLineMayTakePointer({ ...base })).toBe(true);
         expect(orderLineMayTakePointer({ ...base, drawingArmed: true, inGrip: true })).toBe(false);
         expect(orderLineMayTakePointer({ ...base, drawingHit: 'selected', inGrip: true })).toBe(false);
-        expect(orderLineMayTakePointer({ ...base, drawingHit: 'other' })).toBe(false);
+        expect(orderLineMayTakePointer({ ...base, drawingHit: 'other' })).toBe(true);
         expect(orderLineMayTakePointer({ ...base, drawingHit: 'other', inGrip: true })).toBe(true);
         expect(orderLineMayTakePointer({ ...base, drawingBusy: true })).toBe(false);
         expect(orderLineMayTakePointer({ ...base, drawingBusy: true, inGrip: true })).toBe(true);
     });
 
-    it('未選取的畫圖物件延伸到價格軸前的繪圖區、與委託線重疊：委託線不接手；只有價格軸上的委託標籤可以拖', () => {
+    it('選取中／畫圖忙碌時延伸到價格軸前的繪圖區只有價格軸標籤可拖；未選取背景畫圖不阻擋瀏覽模式拖曳委託線', () => {
         const hostWidth = 1000;
         const axis = 70;
-        const base = { drawingArmed: false, defaultPrevented: false, drawingHit: 'other' as const };
-        // 舊版的 90px 把手帶（價格軸左邊）現在屬於繪圖區
+        const busyBase = { drawingArmed: false, defaultPrevented: false, drawingHit: 'other' as const, drawingBusy: true };
         for (const x of [hostWidth - axis - 89, hostWidth - axis - 30, hostWidth - axis - 1]) {
             expect(inOrderLabelArea(x, hostWidth, axis)).toBe(false);
-            expect(orderLineMayTakePointer({ ...base, inGrip: inOrderLabelArea(x, hostWidth, axis) })).toBe(false);
+            expect(orderLineMayTakePointer({ ...busyBase, inGrip: inOrderLabelArea(x, hostWidth, axis) })).toBe(false);
         }
         // 價格軸上的委託標籤
         expect(inOrderLabelArea(hostWidth - axis + 5, hostWidth, axis)).toBe(true);
-        expect(orderLineMayTakePointer({ ...base, inGrip: true })).toBe(true);
-        // 沒有畫圖時照舊整條線都能拖
+        expect(orderLineMayTakePointer({ ...busyBase, inGrip: true })).toBe(true);
+        // 未選取背景畫圖且非畫圖忙碌時，整個繪圖區仍可拖曳未鎖定委託線
+        expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: 'other', drawingBusy: false })).toBe(true);
         expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: null })).toBe(true);
     });
 
@@ -1229,15 +1229,15 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
         expect(api().selected?.tool).toBe('horizontal');
     });
 
-    it('武裝點價買賣時，按在畫圖物件上解除武裝並選取', async () => {
+    it('武裝點價買賣時，按在畫圖物件上不攔截 — 這一下要變成下單', async () => {
         const api = await setup(true);
         let e!: ReturnType<typeof pressOnLine>;
         await act(async () => {
             e = pressOnLine();
         });
-        expect(e.preventDefault).toHaveBeenCalled();
-        expect(e.stopPropagation).toHaveBeenCalled();
-        expect(api().selected?.tool).toBe('horizontal');
+        expect(e.preventDefault).not.toHaveBeenCalled();
+        expect(e.stopPropagation).not.toHaveBeenCalled();
+        expect(api().selected).toBeNull();
     });
 
     it('委託線已接手的一下（defaultPrevented），畫圖物件不跟著拖', async () => {
@@ -1254,6 +1254,7 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
 describe('第一期：多選、平行通道、量測、文字、復原、快捷鍵', () => {
     type L = (e: unknown) => void;
     const hostL = new Map<string, L>();
+    const hostMultiL = new Map<string, Set<L>>();
     const docL = new Map<string, L>();
     const keyL = new Set<L>();
     const windowL = new Map<string, Set<L>>();
@@ -1271,8 +1272,28 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         style: { cursor: '' },
         dataset: {},
         parentElement: scope,
-        addEventListener: (t: string, l: L) => hostL.set(t, l),
-        removeEventListener: (t: string) => hostL.delete(t),
+        addEventListener: (t: string, l: L) => {
+            let set = hostMultiL.get(t);
+            if (!set) {
+                set = new Set<L>();
+                hostMultiL.set(t, set);
+            }
+            set.add(l);
+            hostL.set(t, (e: unknown) => {
+                for (const fn of [...(hostMultiL.get(t) ?? [])]) fn(e);
+            });
+        },
+        removeEventListener: (t: string, l?: L) => {
+            if (!l) {
+                hostMultiL.delete(t);
+                hostL.delete(t);
+                return;
+            }
+            const set = hostMultiL.get(t);
+            if (!set) return;
+            set.delete(l);
+            if (set.size === 0) hostL.delete(t);
+        },
     };
     let layer: { state: { draft: unknown; measure: unknown } } | null = null;
     const series = {
@@ -1332,6 +1353,7 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
 
     beforeEach(() => {
         hostL.clear();
+        hostMultiL.clear();
         docL.clear();
         keyL.clear();
         windowL.clear();
@@ -1365,16 +1387,14 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         return () => api;
     }
 
-    it.each(['body', 'anchor', 'shift', 'locked', 'text', 'double-text', 'shortcut', 'list-multi'] as const)(
-        '武裝交易後進入畫圖 %s，先解除交易且同步擋住圖表 click', async (entry) => {
+    it.each(['text', 'shortcut', 'list-multi'] as const)(
+        '武裝交易後由畫圖入口 %s 進入畫圖，先解除交易且同步擋住圖表 click', async (entry) => {
             const api = await setup();
             let drawing!: Drawing;
             await act(async () => {
-                drawing = addDrawing('TXF', entry.includes('text') ? 'text' : 'trend',
-                    entry.includes('text') ? [{ time: 1000, price: 25000 }] : [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
-                if (entry === 'locked') api().select(drawing.id);
+                drawing = addDrawing('TXF', entry === 'text' ? 'text' : 'trend',
+                    entry === 'text' ? [{ time: 1000, price: 25000 }] : [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
             });
-            if (entry === 'locked') await act(async () => api().toggleLock());
             await down(300, 300); // 取得鍵盤，但不選物件
             tradeArmed = true;
             await act(async () => roots.at(-1)!.update(createElement(V2Probe, { receive: receiveApi })));
@@ -1384,14 +1404,48 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
                 if (entry === 'shortcut') {
                     keyL.forEach((l) => l({ key: 't', code: 'KeyT', altKey: true, preventDefault: vi.fn() }));
                 } else if (entry === 'text') api().editText(drawing.id);
-                else if (entry === 'list-multi') api().select(drawing.id, true);
-                else if (entry === 'double-text') hostL.get('dblclick')!(ev(0, 200));
-                else hostL.get('mousedown')!(ev(entry === 'body' || entry === 'locked' ? 10 : 0, entry === 'body' || entry === 'locked' ? 150 : 200, { shiftKey: entry === 'shift' }));
+                else api().select(drawing.id, true);
                 expect(enterMode).toHaveBeenCalled();
                 expect(api().drawingBusy()).toBe(true);
             });
             if (entry === 'shortcut') expect(api().tool).toBe('trend');
             else expect(api().selectedIds).toContain(drawing.id);
+        },
+    );
+
+    it.each(['body', 'anchor', 'shift', 'locked', 'double-text', 'fib-band'] as const)(
+        '武裝交易後點在畫布上的畫圖物件（%s），不攔截也不解除武裝，讓點擊走點價下單', async (entry) => {
+            const api = await setup();
+            let drawing!: Drawing;
+            await act(async () => {
+                if (entry === 'fib-band') {
+                    drawing = api().applyAiFib([{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }])!;
+                } else {
+                    drawing = addDrawing('TXF', entry === 'double-text' ? 'text' : 'trend',
+                        entry === 'double-text' ? [{ time: 1000, price: 25000 }] : [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
+                }
+                if (entry === 'locked') api().select(drawing.id);
+            });
+            if (entry === 'locked') await act(async () => api().toggleLock());
+            await down(300, 300); // 取得鍵盤，但不選物件
+            tradeArmed = true;
+            await act(async () => roots.at(-1)!.update(createElement(V2Probe, { receive: receiveApi })));
+            expect(api().selectedIds).toEqual([]);
+            enterMode.mockClear();
+            const event = entry === 'fib-band'
+                ? ev(200, 150)
+                : entry === 'body' || entry === 'locked'
+                    ? ev(10, 150)
+                    : ev(0, 200, { shiftKey: entry === 'shift' });
+            await act(async () => {
+                if (entry === 'double-text') hostL.get('dblclick')!(event);
+                else hostL.get('mousedown')!(event);
+            });
+            expect(event.preventDefault).not.toHaveBeenCalled();
+            expect(event.stopPropagation).not.toHaveBeenCalled();
+            expect(enterMode).not.toHaveBeenCalled();
+            expect(api().selectedIds).toEqual([]);
+            expect(api().drawingBusy()).toBe(false);
         },
     );
 
@@ -1410,8 +1464,8 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         await act(async () => hostL.get('mousedown')!(e));
         return e;
     };
-    const up = async (x: number, y: number) => {
-        await act(async () => docL.get('mouseup')?.(ev(x, y)));
+    const up = async (x: number, y: number, extra: Record<string, unknown> = {}) => {
+        await act(async () => docL.get('mouseup')?.(ev(x, y, extra)));
     };
 
     it.each(['horizontal', 'text', 'measure'] as const)('副圖點擊不啟動畫圖 %s，工具仍可在主圖使用', async tool => {
@@ -2206,7 +2260,7 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         ['channel', 70, 210], // 通道色帶
         ['text', 70, 209], // 文字框
         ['vertical', 50, 350], // 全高度線段
-    ] as const)('未選取 %s 可見區域（%s,%s）阻止委託線接手', async (tool, x, y) => {
+    ] as const)('畫圖物件（%s）可見區域（%s,%s）：未選取時不阻擋委託線拖曳，選取後才由畫圖優先', async (tool, x, y) => {
         vi.useFakeTimers();
         vi.setSystemTime(10000);
         try {
@@ -2219,9 +2273,11 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
             // fib 的標籤在錨點 x=200 左邊；其餘工具依各自幾何取點。
             const px = tool === 'fib' && x === 70 ? 260 : tool === 'channel' ? 260 : x;
             expect(api().drawingAt({ clientX: px, clientY: y })).toBe('other');
-            expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: api().drawingAt({ clientX: px, clientY: y }), drawingBusy: api().drawingBusy() })).toBe(false);
+            expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: api().drawingAt({ clientX: px, clientY: y }), drawingBusy: api().drawingBusy() })).toBe(true);
             await down(px, y);
             expect(api().selectedIds).toEqual([d.id]);
+            expect(api().drawingAt({ clientX: px, clientY: y })).toBe('selected');
+            expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: api().drawingAt({ clientX: px, clientY: y }), drawingBusy: api().drawingBusy() })).toBe(false);
         } finally { vi.useRealTimers(); }
     });
 
@@ -2415,6 +2471,199 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         expect(api().drawings.map((d) => d.id)).toEqual([a.id, b.id]);
         expect(api().drawings[0]).toMatchObject({ hidden: false, locked: false });
         expect(api().drawings[0]!.name).toBeUndefined();
+    });
+
+    it.each(['extended', 'trend', 'ray'] as const)(
+        '按住 Shift 繪製 %s（含磁吸開啟）時，第二點強制與起點水平對齊',
+        async (tool) => {
+            const api = await setup();
+            await act(async () => api().setMagnet(true));
+            await act(async () => api().setTool(tool));
+
+            // 第一點（x=0 靠近 bar 1000 的收盤 25005）
+            await down(0, 195);
+            const startPrice = (layer!.state.draft as { anchors: { price: number }[] }).anchors[0]!.price;
+
+            // 第二點往上方移動（若沒按住 Shift，磁吸會吸往 25100／25080）
+            await act(async () => hostL.get('mousemove')!(ev(20, 140, { shiftKey: true })));
+            const draft = layer!.state.draft as { anchors: { price: number; time: number }[] };
+            expect(draft.anchors[1]!.price).toBe(startPrice);
+
+            await down(20, 140, { shiftKey: true });
+            expect(api().drawings).toHaveLength(1);
+            expect(api().drawings[0]!.anchors[1]!.price).toBe(startPrice);
+            expect(api().drawings[0]!.anchors[1]!.time).toBe(1120);
+        },
+    );
+
+    it('按住 Shift 繪製平行通道：第二點基準線水平，第三點通道寬度仍可上下自由拉開', async () => {
+        const api = await setup();
+        await act(async () => api().setTool('channel'));
+        await down(0, 200);
+        await down(20, 140, { shiftKey: true });
+
+        const draft = layer!.state.draft as { anchors: { price: number }[] };
+        expect(draft.anchors[0]!.price).toBe(25000);
+        expect(draft.anchors[1]!.price).toBe(25000);
+
+        await down(20, 80, { shiftKey: true });
+        expect(api().drawings).toHaveLength(1);
+        expect(api().drawings[0]!.anchors.map((a) => a.price)).toEqual([25000, 25000, 25120]);
+    });
+
+    it('拖曳既有趨勢／延伸線端點時按住 Shift（含先按住 Shift 再抓把手）保持水平', async () => {
+        const api = await setup();
+        let d!: Drawing;
+        await act(async () => {
+            d = addDrawing('TXF', 'extended', [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
+            flushDrawingWrites();
+        });
+
+        // 1) 拖曳右端點途中按住 Shift -> 鎖定到左端點 25000
+        await down(20, 100);
+        await act(async () => docL.get('mousemove')?.(ev(30, 150, { shiftKey: true })));
+        await up(30, 150, { shiftKey: true });
+        expect(getDrawings('TXF').find((x) => x.id === d.id)!.anchors.map((a) => a.price)).toEqual([25000, 25000]);
+
+        // 復原右端點回到 25100 並單選此線，測試「先按住 Shift 再抓左端點把手」不會取消選取
+        await act(async () => api().undo());
+        await act(async () => api().select(d.id));
+        expect(api().selectedIds).toEqual([d.id]);
+        expect(getDrawings('TXF').find((x) => x.id === d.id)!.anchors.map((a) => a.price)).toEqual([25000, 25100]);
+
+        await down(0, 200, { shiftKey: true });
+        expect(api().selectedIds).toEqual([d.id]);
+        await act(async () => docL.get('mousemove')?.(ev(10, 160, { shiftKey: true })));
+        await up(10, 160, { shiftKey: true });
+        expect(getDrawings('TXF').find((x) => x.id === d.id)!.anchors.map((a) => a.price)).toEqual([25100, 25100]);
+    });
+
+    it('滑鼠停在畫面上時按下／放開 Shift，預覽線即時切換水平與自由角度', async () => {
+        const api = await setup();
+        await act(async () => api().setTool('trend'));
+        await down(0, 200);
+        await act(async () => hostL.get('mousemove')!(ev(20, 140, { shiftKey: false })));
+        expect((layer!.state.draft as { anchors: { price: number }[] }).anchors[1]!.price).toBe(25060);
+
+        await key({ key: 'Shift', shiftKey: true });
+        expect((layer!.state.draft as { anchors: { price: number }[] }).anchors[1]!.price).toBe(25000);
+
+        await act(async () => {
+            for (const l of [...(windowL.get('keyup') ?? [])]) l({ key: 'Shift', shiftKey: false });
+        });
+        expect((layer!.state.draft as { anchors: { price: number }[] }).anchors[1]!.price).toBe(25060);
+    });
+
+    it('Shift keydown repeat 不重觸發，且切換 Shift 會取消排隊中的拖曳 RAF 避免過期狀態回彈', async () => {
+        const queued: FrameRequestCallback[] = [];
+        const origRaf = globalThis.requestAnimationFrame;
+        const origCancelRaf = globalThis.cancelAnimationFrame;
+        const cancelSpy = vi.fn();
+        globalThis.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+            queued.push(cb);
+            return queued.length;
+        });
+        globalThis.cancelAnimationFrame = cancelSpy;
+        try {
+            const api = await setup();
+            let d!: Drawing;
+            await act(async () => {
+                d = addDrawing('TXF', 'trend', [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
+            });
+
+            // 1. OS key-repeat on Shift during hover draft is ignored
+            await act(async () => api().setTool('trend'));
+            await down(0, 200);
+            await act(async () => hostL.get('mousemove')!(ev(20, 140, { shiftKey: false })));
+            await key({ key: 'Shift', shiftKey: true, repeat: true });
+            expect((layer!.state.draft as { anchors: { price: number }[] }).anchors[1]!.price).toBe(25060);
+            await act(async () => api().setTool(null));
+
+            // 2. Dragging anchor queues RAF with shiftKey=false; pressing Shift before RAF fires cancels it cleanly
+            await down(10, 100);
+            await act(async () => docL.get('mousemove')?.(ev(30, 150, { shiftKey: false })));
+            expect(queued).toHaveLength(1);
+
+            await key({ key: 'Shift', shiftKey: true, repeat: false });
+            expect(cancelSpy).toHaveBeenCalledTimes(1);
+            expect(getDrawings('TXF').find((x) => x.id === d.id)!.anchors.map((a) => a.price)).toEqual([25000, 25000]);
+
+            await up(30, 150, { shiftKey: true });
+            expect(getDrawings('TXF').find((x) => x.id === d.id)!.anchors.map((a) => a.price)).toEqual([25000, 25000]);
+        } finally {
+            globalThis.requestAnimationFrame = origRaf;
+            globalThis.cancelAnimationFrame = origCancelRaf;
+        }
+    });
+
+    it('applyAiFib／clearAiFib：套用 AI 費波那契、僅替換未鎖定 AI 費波那契並支援單步復原與清除', async () => {
+        const api = await setup();
+        // 使用者手動畫的趨勢線與手動費波那契不可被 AI 動作動到
+        let manualTrend!: Drawing;
+        let manualFib!: Drawing;
+        await act(async () => {
+            manualTrend = addDrawing('TXF', 'trend', [{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }], DEFAULT_DRAWING_STYLE)!;
+            manualFib = addDrawing('TXF', 'fib', [{ time: 1000, price: 24900 }, { time: 1120, price: 25050 }], DEFAULT_DRAWING_STYLE, { name: '手動支撐費波' })!;
+        });
+        expect(api().hasAiFib).toBe(false);
+
+        // 無效／同點位錨點不建立任何畫線
+        let invalidResult: Drawing | null = null;
+        await act(async () => {
+            invalidResult = api().applyAiFib([{ time: 1000, price: 25000 }, { time: 1000, price: 25100 }]);
+        });
+        expect(invalidResult).toBeNull();
+        expect(api().drawings).toHaveLength(2);
+
+        // 第一次 AI 畫費波那契
+        let ai1: Drawing | null = null;
+        await act(async () => {
+            ai1 = api().applyAiFib([{ time: 1000, price: 24950 }, { time: 1120, price: 25180 }], { name: 'AI 費波那契（5m 上升）' });
+        });
+        expect(ai1).not.toBeNull();
+        expect(ai1!.tool).toBe('fib');
+        expect(ai1!.name).toBe('AI 費波那契（5m 上升）');
+        expect(ai1!.fib?.extendRight).toBe(true);
+        expect(api().hasAiFib).toBe(true);
+        expect(api().drawings).toHaveLength(3);
+
+        // 第二次 AI 畫費波那契：取代前一次未鎖定的 AI 費波那契，且保留手動線條
+        let ai2: Drawing | null = null;
+        await act(async () => {
+            ai2 = api().applyAiFib([{ time: 1060, price: 25200 }, { time: 1180, price: 24880 }], { name: 'AI 費波那契（5m 下跌）' });
+        });
+        expect(ai2).not.toBeNull();
+        expect(api().drawings).toHaveLength(3);
+        expect(api().drawings.some((d) => d.id === manualTrend.id)).toBe(true);
+        expect(api().drawings.some((d) => d.id === manualFib.id)).toBe(true);
+        expect(api().drawings.some((d) => d.id === ai1!.id)).toBe(false);
+        expect(api().drawings.some((d) => d.id === ai2!.id)).toBe(true);
+
+        // 單步 Undo/Redo 還原／重做替換操作
+        await act(async () => api().undo());
+        expect(api().drawings.some((d) => d.id === ai1!.id)).toBe(true);
+        expect(api().drawings.some((d) => d.id === ai2!.id)).toBe(false);
+        await act(async () => api().redo());
+        expect(api().drawings.some((d) => d.id === ai2!.id)).toBe(true);
+
+        // 鎖定的 AI 費波那契不被 clearAiFib／新套用刪掉
+        await act(async () => api().setLocked(ai2!.id, true));
+        let clearedLocked = -1;
+        await act(async () => {
+            clearedLocked = api().clearAiFib();
+        });
+        expect(clearedLocked).toBe(0);
+        expect(api().drawings.some((d) => d.id === ai2!.id)).toBe(true);
+
+        // 解鎖後 clearAiFib 只清除 AI 費波那契，並更新 hasAiFib === false
+        await act(async () => api().setLocked(ai2!.id, false));
+        let clearedUnlocked = -1;
+        await act(async () => {
+            clearedUnlocked = api().clearAiFib();
+        });
+        expect(clearedUnlocked).toBe(1);
+        expect(api().hasAiFib).toBe(false);
+        expect(api().drawings.map((d) => d.id)).toEqual([manualTrend.id, manualFib.id]);
     });
 });
 

@@ -39,6 +39,8 @@ from .mode_settings import ModeChange, ModeSettings, ensure_idle
 from .watchlist_store import WatchlistStore
 from .credential_settings import CredentialChange, CredentialSettings
 from .keychain import KeychainError
+from .chart_analysis import ChartAnalysisError, ChartAnalysisRequest, ChartAnalyzer
+from .chart_analysis_store import ChartAnalysisRecordCreate, ChartAnalysisRecordUpdate, ChartAnalysisStore
 from pydantic import BaseModel, ValidationError
 from typing import Literal
 
@@ -56,7 +58,7 @@ class AutoHeartbeat(BaseModel):
     execution_allowed: bool
 
 
-def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=None, passkey_store=None, public_origin=None, research_store=None, automation_factory=None, mode_store=None, on_restart=None, credential_store=None, watchlist_store=None):
+def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=None, passkey_store=None, public_origin=None, research_store=None, automation_factory=None, mode_store=None, on_restart=None, credential_store=None, watchlist_store=None, chart_analyzer=None, chart_analysis_store=None):
     cfg = config or Config.from_env()
     session = Session(launch_token)
     public_origin = localhost_ui_origin(public_origin or "http://localhost:5179")
@@ -91,6 +93,8 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     gateway = PaperGateway(broker) if cfg.mode=='paper' else SandboxGateway(broker)
     automation = automation_factory(broker, research, session.authorize) if automation_factory else SandboxAutoTrader(gateway,AutoStore(research,cfg.mode),session.authorize)
     learning = LearningService(broker,LearningStore(research),automation)
+    analyzer = chart_analyzer or ChartAnalyzer()
+    analysis_store = chart_analysis_store or ChartAnalysisStore(research)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -131,6 +135,8 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     app.state.session = session
     app.state.automation = automation
     app.state.learning = learning
+    app.state.chart_analyzer = analyzer
+    app.state.chart_analysis_store = analysis_store
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -234,6 +240,10 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     @app.exception_handler(FeatureUnavailable)
     async def unsupported_feature(_, error):
         return JSONResponse({'detail': str(error)}, status_code=501)
+
+    @app.exception_handler(ChartAnalysisError)
+    async def chart_analysis_failed(_, error):
+        return JSONResponse({'detail': error.detail}, status_code=error.status_code)
 
     @app.exception_handler(Exception)
     async def unavailable(_, error):
@@ -538,6 +548,75 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     @app.get('/api/v1/research/learning/models/{ident}')
     def learning_model(ident: str):
         return dict(format='lightgbm-text',model=learning.store.model(ident))
+
+    @app.get('/api/v1/ai/providers')
+    async def ai_providers():
+        return await analyzer.list_providers()
+
+    @app.post('/api/v1/ai/chart-analysis')
+    async def ai_chart_analysis(body: ChartAnalysisRequest):
+        result = await analyzer.analyze(body)
+        if body.save:
+            try:
+                saved = await asyncio.to_thread(analysis_store.save_from_exchange, body, result)
+                result["record_id"] = saved["id"]
+                result["saved_at"] = saved["created_at"]
+            except Exception:
+                warnings = list(result.get("warnings") or [])
+                warnings.append("分析已完成，但寫入本機記錄失敗")
+                result["warnings"] = warnings
+                result["record_id"] = None
+        else:
+            result["record_id"] = None
+        return result
+
+    @app.get('/api/v1/ai/chart-analyses')
+    async def list_ai_chart_analyses(
+        symbol: str | None = None,
+        interval: str | None = None,
+        context_key: str | None = None,
+        bias: str | None = None,
+        pinned_only: bool = False,
+        q: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ):
+        return await asyncio.to_thread(
+            analysis_store.list_records,
+            symbol=symbol,
+            interval=interval,
+            context_key=context_key,
+            bias=bias,
+            pinned_only=pinned_only,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.post('/api/v1/ai/chart-analyses')
+    async def create_ai_chart_analysis(body: ChartAnalysisRecordCreate):
+        return await asyncio.to_thread(analysis_store.save_manual, body)
+
+    @app.get('/api/v1/ai/chart-analyses/{record_id}')
+    async def get_ai_chart_analysis(record_id: str):
+        record = await asyncio.to_thread(analysis_store.get, record_id)
+        if not record:
+            raise HTTPException(404, "找不到該筆分析記錄")
+        return record
+
+    @app.put('/api/v1/ai/chart-analyses/{record_id}')
+    async def update_ai_chart_analysis(record_id: str, body: ChartAnalysisRecordUpdate):
+        updated = await asyncio.to_thread(analysis_store.update, record_id, body)
+        if not updated:
+            raise HTTPException(404, "找不到該筆分析記錄")
+        return updated
+
+    @app.delete('/api/v1/ai/chart-analyses/{record_id}')
+    async def delete_ai_chart_analysis(record_id: str):
+        deleted = await asyncio.to_thread(analysis_store.delete, record_id)
+        if not deleted:
+            raise HTTPException(404, "找不到該筆分析記錄")
+        return {"deleted": True, "id": record_id}
 
     @app.post("/api/v1/data/ticks")
     def ticks(body: TicksRequest):
