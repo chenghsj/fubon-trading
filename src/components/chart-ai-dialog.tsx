@@ -195,7 +195,7 @@ export function ChartAiWorkspace({
         const ok = onApplyFibRef.current?.(fib) ?? false;
         setFibStatus(
             ok
-                ? { kind: 'applied', text: '已於圖表畫出 AI 費波那契（可拖曳微調或按 Cmd/Ctrl+Z 復原）' }
+                ? { kind: 'applied', text: '已於圖表畫出 AI 費波那契（已自動鎖定，可解鎖微調或按 Cmd/Ctrl+Z 復原）' }
                 : { kind: 'warn', text: '畫圖物件已達上限，請先刪除部分畫線後再套用。' },
         );
     }, []);

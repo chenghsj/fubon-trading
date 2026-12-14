@@ -530,7 +530,7 @@ export function ChartAiHistory({
                                                 ok
                                                     ? {
                                                         kind: 'applied',
-                                                        text: '已於圖表畫出 AI 費波那契（可拖曳微調或按 Cmd/Ctrl+Z 復原）',
+                                                        text: '已於圖表畫出 AI 費波那契（已自動鎖定，可解鎖微調或按 Cmd/Ctrl+Z 復原）',
                                                     }
                                                     : {
                                                         kind: 'warn',

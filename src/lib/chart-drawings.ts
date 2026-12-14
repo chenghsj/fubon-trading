@@ -1475,7 +1475,7 @@ export function addDrawing(
     tool: DrawingTool,
     anchors: DrawingAnchor[],
     style: DrawingStyle,
-    extra?: Pick<Drawing, 'text' | 'fib' | 'name' | 'behind'>,
+    extra?: Pick<Drawing, 'text' | 'fib' | 'name' | 'behind'> & { locked?: boolean },
 ): Drawing | null {
     if ((store[key]?.length ?? 0) >= MAX_DRAWINGS_PER_SYMBOL) return null;
     const now = stamp();
@@ -1484,7 +1484,7 @@ export function addDrawing(
         tool,
         anchors,
         style: { ...style },
-        locked: false,
+        locked: extra?.locked === true,
         hidden: false,
         createdAt: now,
         updatedAt: now,
@@ -1582,12 +1582,12 @@ export function setDrawingsLocked(key: string, locked: boolean, ids?: readonly s
     );
 }
 
-// 一次刪多個（多選刪除）；鎖定的保留
-export function removeDrawings(key: string, ids: readonly string[]) {
+// 一次刪多個（多選刪除）；鎖定的預設保留，AI 費波那契更新／清除可指定 includeLocked
+export function removeDrawings(key: string, ids: readonly string[], opts?: { includeLocked?: boolean }) {
     const list = store[key];
     if (!list) return;
     const drop = new Set(ids);
-    const next = list.filter((d) => !drop.has(d.id) || d.locked);
+    const next = list.filter((d) => !drop.has(d.id) || (!opts?.includeLocked && d.locked));
     if (next.length !== list.length) commit(key, next);
 }
 

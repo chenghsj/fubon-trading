@@ -1756,11 +1756,11 @@ export function useChartDrawings(opts: {
                 const { symbolKey: key, settings: curSettings, themeMode: mode } = stateRef.current;
                 const current = getDrawings(key);
                 const candidateRemovedIds = current
-                    .filter((d) => isAiFibDrawing(d) && !d.locked)
+                    .filter((d) => isAiFibDrawing(d))
                     .map((d) => d.id);
                 if (current.length - candidateRemovedIds.length >= MAX_DRAWINGS_PER_SYMBOL) return;
                 if (candidateRemovedIds.length) {
-                    removeDrawings(key, candidateRemovedIds);
+                    removeDrawings(key, candidateRemovedIds, { includeLocked: true });
                     removedIds = candidateRemovedIds;
                 }
                 const style = defaultStyleFor(curSettings, 'fib', mode);
@@ -1775,6 +1775,7 @@ export function useChartDrawings(opts: {
                     style,
                     {
                         name,
+                        locked: true,
                         fib: { ...defaultFibOptions(), extendRight: true },
                     },
                 );
@@ -1791,10 +1792,10 @@ export function useChartDrawings(opts: {
     const clearAiFib = useCallback(() => {
         const key = stateRef.current.symbolKey;
         const ids = getDrawings(key)
-            .filter((d) => isAiFibDrawing(d) && !d.locked)
+            .filter((d) => isAiFibDrawing(d))
             .map((d) => d.id);
         if (!ids.length) return 0;
-        tx(() => removeDrawings(key, ids));
+        tx(() => removeDrawings(key, ids, { includeLocked: true }));
         const removedSet = new Set(ids);
         setSelectedIds((cur) => (cur.some((id) => removedSet.has(id)) ? cur.filter((id) => !removedSet.has(id)) : cur));
         return ids.length;

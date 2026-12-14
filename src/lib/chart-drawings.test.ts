@@ -838,6 +838,22 @@ describe('第一期：新物件類型、舊資料相容、圖層順序', () => {
         expect(saved().TXF!.map((d) => d.id)).toEqual([b.id, 'c']);
     });
 
+    it('addDrawing 支援初始 locked，複製保持未鎖定，removeDrawings 僅於 includeLocked 時移除鎖定物件', () => {
+        const lockedFib = addDrawing('TXF', 'fib', anchors, DEFAULT_DRAWING_STYLE, {
+            name: 'AI 費波那契',
+            locked: true,
+        })!;
+        expect(lockedFib.locked).toBe(true);
+        const dup = duplicateDrawing('TXF', lockedFib.id, (a) => a)!;
+        expect(dup.locked).toBe(false);
+
+        removeDrawings('TXF', [lockedFib.id, dup.id]);
+        expect(getDrawings('TXF').map((d) => d.id)).toEqual([lockedFib.id]);
+
+        removeDrawings('TXF', [lockedFib.id], { includeLocked: true });
+        expect(getDrawings('TXF')).toEqual([]);
+    });
+
     it('複製保留文字與斐波那契比例', () => {
         const t = addDrawing('TXF', 'text', [anchors[0]!], DEFAULT_DRAWING_STYLE, { text: '支撐' })!;
         const f = addDrawing('TXF', 'fib', anchors, DEFAULT_DRAWING_STYLE, {
