@@ -12,21 +12,26 @@ const TAIFEX_AT_RE =
     /^(\d{4})[-/](\d{2})[-/](\d{2})\s+(夜盤|日盤)\s+(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/;
 
 /**
- * Parse `"YYYY-MM-DD 夜盤/日盤 HH:MM:SS(.fff)"` into a chronologically sortable key.
- * In Fubon futopt filled_history, `date` is the session start date `D`:
- * day session (`日盤`, bucket 0: 08:45–13:45) precedes night evening
- * (`夜盤 13:00–23:59`, bucket 1), which precedes post-midnight early morning
- * (`夜盤 00:00–12:59`, bucket 2, physically on `D + 1`).
+ * Parse `"YYYY-MM-DD 夜盤/日盤 HH:MM:SS(.fff)"` into a pure wall-clock
+ * chronologically sortable key (`YYYY-MM-DD|HH:MM:SS.ffffff`).
  */
 export function parseTaifexTimestampKey(value: unknown): string | null {
     if (typeof value !== 'string') return null;
     const match = TAIFEX_AT_RE.exec(value.trim());
     if (!match) return null;
-    const [, yyyy, mm, dd, sessionLabel, hh, min, sec = '00', rawFrac = ''] = match;
-    const hourNum = Number(hh);
-    const bucket = sessionLabel === '日盤' ? '0' : (hourNum >= 13 ? '1' : '2');
+    const [, yyyy, mm, dd, , hh, min, sec = '00', rawFrac = ''] = match;
     const frac = rawFrac.padEnd(6, '0').slice(0, 6);
-    return `${yyyy}-${mm}-${dd}|${bucket}|${hh}:${min}:${sec}.${frac}`;
+    return `${yyyy}-${mm}-${dd}|${hh}:${min}:${sec}.${frac}`;
+}
+
+function rollAfterMidnightDate(isoDate: string): string {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+    if (!match) return isoDate;
+    const dt = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+    const dow = dt.getUTCDay();
+    if (dow < 1 || dow > 5) return isoDate;
+    dt.setUTCDate(dt.getUTCDate() + 1);
+    return dt.toISOString().slice(0, 10);
 }
 
 /**
@@ -36,6 +41,7 @@ export function taifexTimeSortKey(
     time: string | null | undefined,
     session?: string | null,
     date?: string | null,
+    opts?: { rollAfterMidnight?: boolean },
 ): string {
     const trimmedTime = (time ?? '').trim();
     if (!trimmedTime) return '';
@@ -44,7 +50,10 @@ export function taifexTimeSortKey(
     if (!timeMatch) {
         return trimmedDate ? `${trimmedDate} ${trimmedTime}` : trimmedTime;
     }
-    const baseDate = /^\d{4}-\d{2}-\d{2}$/.test(trimmedDate) ? trimmedDate : '1970-01-01';
+    let baseDate = /^\d{4}-\d{2}-\d{2}$/.test(trimmedDate) ? trimmedDate : '1970-01-01';
+    if (opts?.rollAfterMidnight && session === 'afterhours' && Number(timeMatch[1]) < 13) {
+        baseDate = rollAfterMidnightDate(baseDate);
+    }
     const sessionLabel = session === 'afterhours' ? '夜盤' : '日盤';
     return `${baseDate} ${sessionLabel} ${trimmedTime}`;
 }

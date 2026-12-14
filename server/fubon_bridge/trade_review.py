@@ -157,6 +157,16 @@ def _active_taifex_trading_date(at: datetime) -> Date:
     return d
 
 
+def _actual_futopt_fill_date(rec_date: Date | None, session: str, time_str: str) -> Date | None:
+    """Convert Fubon night-session post-midnight dates (`00:00–05:00` stamped as `D`) to actual Taipei calendar date `D + 1`."""
+    if rec_date is None or session != "afterhours" or rec_date.weekday() >= 5:
+        return rec_date
+    hour = _safe_int(str(time_str or "")[:2])
+    if hour is not None and hour < 13:
+        return rec_date + timedelta(days=1)
+    return rec_date
+
+
 def _parse_date_opt(value: Any) -> Date | None:
     if value is None:
         return None
@@ -345,13 +355,13 @@ def _infer_multiplier(
 
 
 def _session_bucket(fill: dict[str, Any]) -> int:
-    """Order fills within the same Fubon session date D: regular (0) -> night evening >=13:00 (1) -> night post-midnight <13:00 (2)."""
+    """Order fills within a calendar date: afterhours early morning <13:00 (0) -> regular (1) -> afterhours evening >=13:00 (2)."""
     time_str = str(fill.get("time") or "")
     session = str(fill.get("session") or "regular")
     if session == "afterhours":
         hour = _safe_int(time_str[:2])
-        return 1 if (hour is not None and hour >= 13) else 2
-    return 0
+        return 2 if (hour is not None and hour >= 13) else 0
+    return 1
 
 
 def _session_sort_key(fill: dict[str, Any]) -> tuple[int, str, str]:
@@ -397,6 +407,9 @@ def _virtual_minutes(fill: dict[str, Any]) -> float | None:
     if not match:
         return None
     hh, mm, ss = int(match.group(1)), int(match.group(2)), int(match.group(3) or 0)
+    parsed_date = _parse_date_opt(fill.get("date"))
+    if parsed_date is not None:
+        return parsed_date.toordinal() * 1440.0 + hh * 60.0 + mm + ss / 60.0
     session = str(fill.get("session") or "regular")
     day_offset = 0
     if session == "afterhours" and hh < 13:
@@ -1497,12 +1510,14 @@ class TradeReviewService:
                 cancel_qty = max(0.0, qty - filled)
             order_no = str(raw.get("order_no") or "")
             seq_no = str(raw.get("seq_no") or "")
+            order_time = _extract_hms(raw.get("last_time") or raw.get("modified_time") or "")
+            actual_date = _actual_futopt_fill_date(rec_date, session, order_time)
             out.append(
                 {
                     "id": f"{acct['account_key']}:{seq_no or order_no or idx}",
                     "account_key": acct["account_key"],
                     "anonymized_account": acct["anonymized_label"],
-                    "date": rec_date.isoformat() if rec_date else target_date.isoformat(),
+                    "date": actual_date.isoformat() if actual_date else target_date.isoformat(),
                     "code": code,
                     "security_type": sec_type,
                     "side": str(raw.get("buy_sell") or ""),
@@ -1517,7 +1532,7 @@ class TradeReviewService:
                     "octype": _octype_label(str(raw.get("order_type") or "")),
                     "market_type": mkt,
                     "session": session,
-                    "time": _extract_hms(raw.get("last_time") or raw.get("modified_time") or ""),
+                    "time": order_time,
                     "message": str(raw.get("error_message") or ""),
                 }
             )
@@ -1565,6 +1580,7 @@ class TradeReviewService:
             filled_no = str(raw.get("filled_no") or "")
             order_no = str(raw.get("order_no") or "")
             time_str = _extract_hms(raw.get("filled_time") or raw.get("time") or "")
+            actual_date = _actual_futopt_fill_date(rec_date, session, time_str)
             out.append(
                 {
                     "id": f"{acct['account_key']}:{market_type_name or 'STK'}:{filled_no or order_no or idx}:{idx}",
@@ -1580,7 +1596,7 @@ class TradeReviewService:
                     ),
                     "account_key": acct["account_key"],
                     "anonymized_account": acct["anonymized_label"],
-                    "date": rec_date.isoformat() if rec_date else target_date.isoformat(),
+                    "date": actual_date.isoformat() if actual_date else target_date.isoformat(),
                     "code": code,
                     "security_type": sec_type,
                     "side": str(raw.get("buy_sell") or ""),

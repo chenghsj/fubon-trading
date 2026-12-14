@@ -53,44 +53,66 @@ describe('table-sort', () => {
     });
 
     it('sorts TAIFEX night/day timestamps and applies date tie-breakers chronologically without gaps', () => {
-        // Within Fubon session date D: day (0) -> night 15:00–23:59 (1) -> night 00:00–05:00 (2)
-        expect(parseTaifexTimestampKey('2026-12-11 日盤 13:45:00')).toBe('2026-12-11|0|13:45:00.000000');
-        expect(parseTaifexTimestampKey('2026-12-11 夜盤 15:02:54.430')).toBe('2026-12-11|1|15:02:54.430000');
-        expect(parseTaifexTimestampKey('2026-12-11 夜盤 02:01:36.130')).toBe('2026-12-11|2|02:01:36.130000');
+        // Actual wall-clock timestamps sort directly as YYYY-MM-DD|HH:MM:SS.ffffff
+        expect(parseTaifexTimestampKey('2026-12-11 日盤 13:45:00')).toBe('2026-12-11|13:45:00.000000');
+        expect(parseTaifexTimestampKey('2026-12-11 夜盤 15:02:54.430')).toBe('2026-12-11|15:02:54.430000');
+        expect(parseTaifexTimestampKey('2026-12-12 夜盤 02:01:36.130')).toBe('2026-12-12|02:01:36.130000');
+        expect(parseTaifexTimestampKey('2026-12-15 夜盤 01:17:44.950')).toBe('2026-12-15|01:17:44.950000');
+        expect(parseTaifexTimestampKey('2026-12-15 日盤 09:00:00.000')).toBe('2026-12-15|09:00:00.000000');
 
         expect(
-            compareSortValues('2026-12-14 夜盤 01:17:44.950', '2026-12-14 日盤 11:59:19.960', 'desc'),
+            compareSortValues('2026-12-15 夜盤 01:17:44.950', '2026-12-14 日盤 11:59:19.960', 'desc'),
         ).toBeLessThan(0);
         expect(
-            compareSortValues('2026-12-14 夜盤 16:58:51.690', '2026-12-14 日盤 13:45:00.000', 'desc'),
+            compareSortValues('2026-12-15 日盤 09:00:00.000', '2026-12-15 夜盤 01:17:44.950', 'desc'),
         ).toBeLessThan(0);
         expect(
-            compareSortValues('2026-12-14 夜盤 01:17:44.950', '2026-12-14 夜盤 16:58:51.690', 'desc'),
+            compareSortValues('2026-12-15 夜盤 00:26:19.260', '2026-12-14 夜盤 22:56:12.830', 'desc'),
         ).toBeLessThan(0);
 
+        // Pre-rolled backend dates (trade-review-workspace) must NOT be double-rolled
         expect(taifexTimeSortKey('15:02:54.430', 'afterhours', '2026-12-11')).toBe('2026-12-11 夜盤 15:02:54.430');
+        expect(taifexTimeSortKey('00:46:38.070', 'afterhours', '2026-12-15')).toBe('2026-12-15 夜盤 00:46:38.070');
         expect(taifexTimeSortKey('09:00:05', 'regular')).toBe('1970-01-01 日盤 09:00:05');
         expect(taifexTimeSortKey('')).toBe('');
 
-        // Reproduce screenshot sequence across 2026-12-11, 2026-12-14 day -> night -> post-midnight, and 2026-12-15 day
+        // Raw Fubon filled_history night rows (rollAfterMidnight) advance Mon–Fri 00:00–05:00 to D+1, without double-rolling Sat/Sun
+        expect(
+            taifexTimeSortKey('00:46:38.070', 'afterhours', '2026/12/14', { rollAfterMidnight: true }),
+        ).toBe('2026-12-15 夜盤 00:46:38.070');
+        expect(
+            taifexTimeSortKey('02:01:36.130', 'afterhours', '2026/12/11', { rollAfterMidnight: true }),
+        ).toBe('2026-12-12 夜盤 02:01:36.130');
+        expect(
+            taifexTimeSortKey('02:01:36.130', 'afterhours', '2026/12/12', { rollAfterMidnight: true }),
+        ).toBe('2026-12-12 夜盤 02:01:36.130');
+        expect(
+            taifexTimeSortKey('23:55:00.000', 'afterhours', '2026/12/14', { rollAfterMidnight: true }),
+        ).toBe('2026-12-14 夜盤 23:55:00.000');
+
+        // Reproduce screenshot sequence across 2026-12-11..12, 2026-12-14, 2026-12-15 post-midnight -> day -> evening
         const rowsInFifoAsc = [
             { id: 'fri-day-13', date: '2026-12-11', exit_at: '2026-12-11 日盤 13:45:00.000' },
             { id: 'fri-night-15', date: '2026-12-11', exit_at: '2026-12-11 夜盤 15:07:14.500' },
             { id: 'fri-night-16', date: '2026-12-11', exit_at: '2026-12-11 夜盤 16:58:51.690' },
-            { id: 'sat-am-02', date: '2026-12-11', exit_at: '2026-12-11 夜盤 02:01:36.130' },
+            { id: 'sat-am-02', date: '2026-12-12', exit_at: '2026-12-12 夜盤 02:01:36.130' },
             { id: 'mon-day-09', date: '2026-12-14', exit_at: '2026-12-14 日盤 09:48:37.600' },
             { id: 'mon-day-11', date: '2026-12-14', exit_at: '2026-12-14 日盤 11:59:19.960' },
-            { id: 'mon-night-20', date: '2026-12-14', exit_at: '2026-12-14 夜盤 20:30:00.000' },
-            { id: 'tue-am-0042', date: '2026-12-14', exit_at: '2026-12-14 夜盤 00:42:19.130' },
-            { id: 'tue-am-0044', date: '2026-12-14', exit_at: '2026-12-14 夜盤 00:44:31.920' },
-            { id: 'tue-am-0117', date: '2026-12-14', exit_at: '2026-12-14 夜盤 01:17:44.950' },
+            { id: 'mon-night-20', date: '2026-12-14', exit_at: '2026-12-14 夜盤 20:24:45.120' },
+            { id: 'tue-am-0026', date: '2026-12-15', exit_at: '2026-12-15 夜盤 00:26:19.260' },
+            { id: 'tue-am-0042', date: '2026-12-15', exit_at: '2026-12-15 夜盤 00:42:19.130' },
+            { id: 'tue-am-0044', date: '2026-12-15', exit_at: '2026-12-15 夜盤 00:44:31.920' },
+            { id: 'tue-am-0117', date: '2026-12-15', exit_at: '2026-12-15 夜盤 01:17:44.950' },
             { id: 'tue-day-09', date: '2026-12-15', exit_at: '2026-12-15 日盤 09:00:00.000' },
+            { id: 'tue-night-20', date: '2026-12-15', exit_at: '2026-12-15 夜盤 20:00:00.000' },
         ];
         const expectedDesc = [
+            'tue-night-20',
             'tue-day-09',
             'tue-am-0117',
             'tue-am-0044',
             'tue-am-0042',
+            'tue-am-0026',
             'mon-night-20',
             'mon-day-11',
             'mon-day-09',
@@ -108,14 +130,16 @@ describe('table-sort', () => {
             ),
         ).toEqual(expectedDesc);
 
-        // Night-session filled_history bare times sorted across midnight on the same Fubon date
+        // Raw night-session filled_history bare times sorted across midnight on the same Fubon date
         const nightFills = [
             { id: 'pm23', date: '2026/12/14', filled_time: '23:55:00.000' },
             { id: 'am00', date: '2026/12/14', filled_time: '00:46:38.070' },
         ];
         expect(
             sortRows(nightFills, { key: 'filled_time', dir: 'desc' }, (r, k) =>
-                k === 'filled_time' ? taifexTimeSortKey(r.filled_time, 'afterhours', r.date) : r[k as keyof typeof r],
+                k === 'filled_time'
+                    ? taifexTimeSortKey(r.filled_time, 'afterhours', r.date, { rollAfterMidnight: true })
+                    : r[k as keyof typeof r],
             ).map((r) => r.id),
         ).toEqual(['am00', 'pm23']);
     });

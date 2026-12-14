@@ -741,3 +741,65 @@ def test_futopt_matched_pnl_bisects_capped_batches_backfills_gaps_and_skips_spre
     assert view['metadata']['day_fills'] == 4
     assert view['metadata']['skipped_spread'] == 1
     assert '已略過 1 筆價差成交' in view['note']
+
+
+def test_futopt_matched_pnl_rolls_post_midnight_night_fills_to_actual_calendar_date(monkeypatch, native):
+    import fubon_bridge.native_panels as module
+    monkeypatch.setattr(module, 'now', lambda: datetime(2026, 12, 15, 2, 14, tzinfo=TAIPEI))
+    native.adapter._pacing_seconds = 0
+    native.futopt.convert_symbol = Mock(return_value='TMFL6')
+    native.fut_accounting.close_position_record.return_value = ok([])
+
+    night_rows = [
+        NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Buy',
+           filled_no='n1', order_no='on1', filled_lots=1, filled_price=37155.0,
+           order_type='New', filled_time='20:08:57.280'),
+        NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Sell',
+           filled_no='n2', order_no='on2', filled_lots=1, filled_price=37150.0,
+           order_type='Close', filled_time='20:24:45.120'),
+        NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Buy',
+           filled_no='n3', order_no='on3', filled_lots=2, filled_price=37550.0,
+           order_type='New', filled_time='22:56:12.830'),
+        NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Sell',
+           filled_no='n4', order_no='on4', filled_lots=2, filled_price=37320.0,
+           order_type='Close', filled_time='00:26:19.260'),
+        NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Sell',
+           filled_no='n5', order_no='on5', filled_lots=2, filled_price=37040.0,
+           order_type='New', filled_time='00:46:38.070'),
+        NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Buy',
+           filled_no='n6', order_no='on6', filled_lots=2, filled_price=36660.0,
+           order_type='Close', filled_time='01:17:44.950'),
+    ]
+
+    def fake_filled(_raw, mkt, _s, _e):
+        if mkt == 'FutOptMarketType.FutureNight':
+            return ok(night_rows)
+        return ok([])
+
+    native.futopt.filled_history.side_effect = fake_filled
+    view = native.adapter.query(
+        query('futopt_matched_pnl', FUTURE, start=date(2026, 12, 8), end=date(2026, 12, 15))
+    )
+    rows = view['rows']
+    assert len(rows) == 3
+    assert rows[0]['date'] == '2026-12-14'
+    assert rows[0]['entry_at'] == '2026-12-14 夜盤 20:08:57.280'
+    assert rows[0]['exit_at'] == '2026-12-14 夜盤 20:24:45.120'
+    assert rows[0]['estimated_gross_pnl'] == -50.0
+
+    assert rows[1]['date'] == '2026-12-15'
+    assert rows[1]['entry_at'] == '2026-12-14 夜盤 22:56:12.830'
+    assert rows[1]['exit_at'] == '2026-12-15 夜盤 00:26:19.260'
+    assert rows[1]['estimated_gross_pnl'] == -4600.0
+
+    assert rows[2]['date'] == '2026-12-15'
+    assert rows[2]['entry_at'] == '2026-12-15 夜盤 00:46:38.070'
+    assert rows[2]['exit_at'] == '2026-12-15 夜盤 01:17:44.950'
+    assert rows[2]['estimated_gross_pnl'] == 7600.0
+
+    # Filtering with end=2026-12-14 must still retain post-midnight fills stamped 2026/12/14 and display them as 2026-12-15.
+    view_end_14 = native.adapter.query(
+        query('futopt_matched_pnl', FUTURE, start=date(2026, 12, 14), end=date(2026, 12, 14))
+    )
+    assert [r['date'] for r in view_end_14['rows']] == ['2026-12-14', '2026-12-15', '2026-12-15']
+    assert view_end_14['rows'][2]['exit_at'] == '2026-12-15 夜盤 01:17:44.950'

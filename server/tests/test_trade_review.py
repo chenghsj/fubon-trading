@@ -27,9 +27,12 @@ from fubon_bridge.trade_review import (
     TradeReviewService,
     TradeReviewStore,
     _active_taifex_trading_date,
+    _actual_futopt_fill_date,
+    _compute_round_trips,
     _format_fill_at,
     _infer_multiplier,
     _load_future_products,
+    _multi_day_sort_key,
     build_trade_review_prompt,
     extract_trade_review_response,
     match_futopt_range_pnl,
@@ -1063,13 +1066,24 @@ def test_trade_review_service_includes_active_night_session_orders_and_fills(mon
     assert snap_fallback["fills"][0]["date"] == "2026-12-14"
 
 
-def test_match_futopt_range_pnl_orders_day_before_night_and_post_midnight_within_same_fubon_date():
-    # In Fubon futopt filled_history, same date D holds day (08:45–13:45) -> night evening (>=13:00) -> night post-midnight (<13:00).
+def test_match_futopt_range_pnl_orders_day_before_night_and_post_midnight_within_same_fubon_date(monkeypatch, tmp_path):
+    # _actual_futopt_fill_date converts Mon-Fri Fubon afterhours post-midnight fills (<13:00) to D+1.
+    assert _actual_futopt_fill_date(date(2026, 12, 14), "afterhours", "00:46:38.070") == date(2026, 12, 15)
+    assert _actual_futopt_fill_date(date(2026, 12, 11), "afterhours", "02:01:36.130") == date(2026, 12, 12)
+    assert _actual_futopt_fill_date(date(2026, 12, 14), "afterhours", "20:08:57.280") == date(2026, 12, 14)
+    assert _actual_futopt_fill_date(date(2026, 12, 14), "regular", "09:00:00.000") == date(2026, 12, 14)
+    assert _actual_futopt_fill_date(date(2026, 12, 12), "afterhours", "02:01:36.130") == date(2026, 12, 12)
+    assert _actual_futopt_fill_date(date(2026, 12, 13), "afterhours", "02:00:00.000") == date(2026, 12, 13)
+    assert _actual_futopt_fill_date(date(2026, 12, 14), "afterhours", "") == date(2026, 12, 14)
+    assert _actual_futopt_fill_date(None, "afterhours", "00:46:38.070") is None
+
+    # After rolling post-midnight night fills to their actual calendar date, fills order as:
+    # 2026-12-14 day -> 2026-12-14 night evening -> 2026-12-15 night post-midnight -> 2026-12-15 day.
     fills = [
         {
             "id": "am-open",
             "account_key": "F:15000:611886",
-            "date": "2026-12-14",
+            "date": "2026-12-15",
             "code": "TMFL6",
             "security_type": "FUT",
             "side": "Sell",
@@ -1083,7 +1097,7 @@ def test_match_futopt_range_pnl_orders_day_before_night_and_post_midnight_within
         {
             "id": "am-close",
             "account_key": "F:15000:611886",
-            "date": "2026-12-14",
+            "date": "2026-12-15",
             "code": "TMFL6",
             "security_type": "FUT",
             "side": "Buy",
@@ -1128,44 +1142,161 @@ def test_match_futopt_range_pnl_orders_day_before_night_and_post_midnight_within
             "date": "2026-12-14",
             "code": "TMFL6",
             "security_type": "FUT",
-            "side": "Sell",
-            "price": 37300.0,
-            "quantity": 1.0,
+            "side": "Buy",
+            "price": 37550.0,
+            "quantity": 2.0,
             "unit": "口",
             "octype": "New",
             "session": "afterhours",
-            "time": "23:50:00.000",
+            "time": "22:56:12.830",
         },
         {
             "id": "pm-close-am",
             "account_key": "F:15000:611886",
-            "date": "2026-12-14",
+            "date": "2026-12-15",
             "code": "TMFL6",
             "security_type": "FUT",
-            "side": "Buy",
-            "price": 37140.0,
-            "quantity": 1.0,
+            "side": "Sell",
+            "price": 37320.0,
+            "quantity": 2.0,
             "unit": "口",
             "octype": "Cover",
             "session": "afterhours",
-            "time": "00:42:19.130",
+            "time": "00:26:19.260",
+        },
+        {
+            "id": "tue-day-open",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-15",
+            "code": "TMFL6",
+            "security_type": "FUT",
+            "side": "Buy",
+            "price": 36700.0,
+            "quantity": 1.0,
+            "unit": "口",
+            "octype": "New",
+            "session": "regular",
+            "time": "09:00:00.000",
+        },
+        {
+            "id": "tue-day-close",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-15",
+            "code": "TMFL6",
+            "security_type": "FUT",
+            "side": "Sell",
+            "price": 36750.0,
+            "quantity": 1.0,
+            "unit": "口",
+            "octype": "Cover",
+            "session": "regular",
+            "time": "09:15:00.000",
         },
     ]
     summary, rows = match_futopt_range_pnl(fills, [], {})
-    assert summary["round_trip_count"] == 3
+    assert summary["round_trip_count"] == 4
     assert summary["unmatched_close_lots"] == 0
     assert summary["unmatched_open_lots"] == 0
-    assert [r["direction"] for r in rows] == ["做多", "做空", "做空"]
+    assert [r["date"] for r in rows] == ["2026-12-14", "2026-12-15", "2026-12-15", "2026-12-15"]
+    assert [r["direction"] for r in rows] == ["做多", "做多", "做空", "做多"]
     assert [r["entry_at"] for r in rows] == [
         "2026-12-14 日盤 11:57:21.000",
-        "2026-12-14 夜盤 23:50:00.000",
-        "2026-12-14 夜盤 00:46:38.070",
+        "2026-12-14 夜盤 22:56:12.830",
+        "2026-12-15 夜盤 00:46:38.070",
+        "2026-12-15 日盤 09:00:00.000",
     ]
     assert [r["exit_at"] for r in rows] == [
         "2026-12-14 夜盤 20:30:00.000",
-        "2026-12-14 夜盤 00:42:19.130",
-        "2026-12-14 夜盤 01:17:44.950",
+        "2026-12-15 夜盤 00:26:19.260",
+        "2026-12-15 夜盤 01:17:44.950",
+        "2026-12-15 日盤 09:15:00.000",
     ]
-    # +1000 + 1600 + 7600 = 10200
-    assert [r["estimated_gross_pnl"] for r in rows] == [1000.0, 1600.0, 7600.0]
-    assert summary["matched_gross_pnl"] == 10200.0
+    # Crossing midnight 22:56:12 -> 00:26:19 = 90.1 min; 00:46:38 -> 01:17:44 = 31.1 min
+    rts, unmatched = _compute_round_trips(
+        fills, {}, pnl_basis="intraday_fifo_estimate", sort_key=_multi_day_sort_key
+    )
+    assert unmatched == 0
+    assert rts[1]["holding_minutes"] == 90.1
+    assert rts[2]["holding_minutes"] == 31.1
+    # +1000 - 4600 + 7600 + 500 = 4500
+    assert [r["estimated_gross_pnl"] for r in rows] == [1000.0, -4600.0, 7600.0, 500.0]
+    assert summary["matched_gross_pnl"] == 4500.0
+
+    # Normalization helpers also keep raw date D filtering while rolling post-midnight rows to D+1.
+    broker, _ = _build_paper_broker_with_readonly_sdk(monkeypatch)
+    service = TradeReviewService(
+        broker,
+        ChartAnalyzer(binary_finder=lambda _n, _e: None),
+        TradeReviewStore(ResearchStore(tmp_path / "r_norm.db")),
+    )
+    acct = {"account_type": "F", "account_key": "F:9800:SECRET_FUT_991122", "anonymized_label": "期權帳戶 #1"}
+    norm_fills = service._normalize_broker_fills(
+        [
+            {
+                "date": "2026/12/14",
+                "symbol": "TMF",
+                "expiry_date": "202612",
+                "buy_sell": "Buy",
+                "filled_no": "f-pm",
+                "order_no": "o-pm",
+                "filled_lots": 1,
+                "filled_price": 37155,
+                "order_type": "New",
+                "filled_time": "20:08:57.280",
+            },
+            {
+                "date": "2026/12/14",
+                "symbol": "TMF",
+                "expiry_date": "202612",
+                "buy_sell": "Sell",
+                "filled_no": "f-am",
+                "order_no": "o-am",
+                "filled_lots": 2,
+                "filled_price": 37040,
+                "order_type": "New",
+                "filled_time": "00:46:38.070",
+            },
+        ],
+        acct,
+        date(2026, 12, 14),
+        market_type_name="FutureNight",
+        allowed_dates={date(2026, 12, 14)},
+    )
+    assert [f["date"] for f in norm_fills] == ["2026-12-14", "2026-12-15"]
+
+    norm_orders = service._normalize_broker_orders(
+        [
+            {
+                "date": "2026/12/14",
+                "seq_no": "s-pm",
+                "order_no": "o-pm",
+                "symbol": "TMF",
+                "expiry_date": "202612",
+                "buy_sell": "Buy",
+                "price": 37155,
+                "lot": 1,
+                "filled_lot": 1,
+                "status": 50,
+                "market_type": "FutureNight",
+                "last_time": "20:08:57.280",
+            },
+            {
+                "date": "2026/12/14",
+                "seq_no": "s-am",
+                "order_no": "o-am",
+                "symbol": "TMF",
+                "expiry_date": "202612",
+                "buy_sell": "Sell",
+                "price": 37040,
+                "lot": 2,
+                "filled_lot": 2,
+                "status": 50,
+                "market_type": "FutureNight",
+                "last_time": "00:46:38.070",
+            },
+        ],
+        acct,
+        date(2026, 12, 14),
+        allowed_dates={date(2026, 12, 14)},
+    )
+    assert [o["date"] for o in norm_orders] == ["2026-12-14", "2026-12-15"]

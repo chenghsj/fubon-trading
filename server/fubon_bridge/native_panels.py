@@ -480,6 +480,7 @@ class NativePanels:
 
         from .trade_review import (
             _active_taifex_trading_date,
+            _actual_futopt_fill_date,
             _extract_hms,
             _load_future_products,
             _octype_label,
@@ -686,7 +687,8 @@ class NativePanels:
                 filled_no = '' if not raw_filled_no or not raw_filled_no.strip('0') else raw_filled_no
                 order_no = str(row.get('order_no') or '').strip()
                 time_str = _extract_hms(row.get('filled_time') or row.get('time') or '')
-                date_iso = rec_date.isoformat() if rec_date else q.start.isoformat()
+                actual_date = _actual_futopt_fill_date(rec_date, session_name, time_str)
+                date_iso = actual_date.isoformat() if actual_date else q.start.isoformat()
                 side = str(row.get('buy_sell') or '')
                 dkey = (
                     (code, session_name, filled_no, order_no, date_iso, time_str, side, qty, price)
@@ -740,7 +742,7 @@ class NativePanels:
         night_tag = f'（已納入進行中夜盤帳務日 {effective_end.isoformat()}）' if include_active_night else ''
         note = (
             '富邦期權 API 未提供歷史區間逐筆已實現損益；此表以區間內成交明細 FIFO 配對與官方契約乘數估算毛利，'
-            f'費稅取自平倉紀錄（通常僅含平倉單邊費稅）。同日依日盤（08:45～13:45）→ 夜盤（15:00～次日 05:00，富邦成交明細日期標示為夜盤開盤日）時序配對與排序{night_tag}。'
+            f'費稅取自平倉紀錄（通常僅含平倉單邊費稅）。夜盤跨午夜成交（00:00～05:00）已自動換算為實際台北日期（開盤日 +1 日）並依實際時間配對與排序{night_tag}。'
             f'來源：{"、".join(source_parts)}。今日官方正確總損益請查「期權當日損益／權益」。'
         )
         if skipped_spread_count > 0:

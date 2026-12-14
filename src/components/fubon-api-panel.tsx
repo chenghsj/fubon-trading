@@ -192,7 +192,7 @@ function Results({data,onIndex,accountScoped,querySession}:{data:NativeResult;on
  const sortedRows=useMemo(()=>{
   const getSortValue=(row:Record<string,unknown>,key:string)=>{
    if(data.operation==='filled_history'&&key==='filled_time'&&querySession==='afterhours'){
-    return taifexTimeSortKey(String(row.filled_time??''),'afterhours',String(row.date??''));
+    return taifexTimeSortKey(String(row.filled_time??''),'afterhours',String(row.date??''),{rollAfterMidnight:true});
    }
    return row[key];
   };
