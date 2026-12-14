@@ -274,3 +274,13 @@ export const aiKeySuccess = style({
     color: vars.color.accent,
     lineHeight: 1.5,
 });
+
+export const acctOption = componentLayout({
+    padding: '6px 10px',
+});
+
+export const aiKeyInput = componentLayout({
+    padding: '6px 10px',
+    minHeight: '32px',
+    boxSizing: 'border-box',
+});

@@ -217,6 +217,7 @@ export function GeminiKeySettings() {
                             spellCheck={false}
                             autoCapitalize="none"
                             maxLength={4096}
+                            className={styles.aiKeyInput}
                             placeholder={status.keychain_configured ? '輸入新金鑰以覆蓋已儲存項目' : '輸入 Google Gemini API Key'}
                             disabled={!status.available || busy || phase === 'unknown'}
                             aria-describedby="ai-gemini-api-key-help"

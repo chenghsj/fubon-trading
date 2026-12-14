@@ -342,6 +342,7 @@ export function AccountsSection() {
                                         hud.opt[
                                             g.selected === key ? 'on' : 'off'
                                         ],
+                                        styles.acctOption,
                                         !canTrade(a) && styles.acctUnsigned,
                                         'w-full min-w-0 flex-col items-start justify-start whitespace-normal text-left',
                                     )}
