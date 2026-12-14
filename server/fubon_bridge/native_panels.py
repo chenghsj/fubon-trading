@@ -5,7 +5,7 @@ the terminal's LOCAL trading account or grant permission to submit orders.
 """
 from collections import defaultdict, deque
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
 from functools import lru_cache
@@ -15,6 +15,7 @@ import math
 import re
 import threading
 import time
+from typing import Any
 
 import httpx
 from fastapi import HTTPException
@@ -402,58 +403,83 @@ class NativePanels:
             payload, note = self.account_query(q)
         return result_view(payload, op, note=note)
 
-    def _call_sdk_optional(self, fn, *args):
-        with self.broker.lock:
-            result = fn(*args)
-        if field(result, 'is_success', False):
-            data = field(result, 'data')
-            return native_json(data) if data is not None else []
-        msg = str(field(result, 'message', '富邦 API 請求失敗') or '富邦 API 請求失敗')
-        if any(marker in msg for marker in _OPTIONAL_EMPTY_MARKERS):
-            return []
-        raise ValueError(msg)
+    def _call_sdk_optional(self, fn, *args, deadline: float | None = None):
+        for attempt in range(2):
+            with self.broker.lock:
+                result = fn(*args)
+            if field(result, 'is_success', False):
+                data = field(result, 'data')
+                return native_json(data) if data is not None else []
+            msg = str(field(result, 'message', '富邦 API 請求失敗') or '富邦 API 請求失敗')
+            if '業務系統流量控管' in msg and attempt == 0 and (deadline is None or time.monotonic() < deadline - 1.5):
+                if self._pacing_seconds > 0:
+                    time.sleep(1.05)
+                continue
+            if any(marker in msg for marker in _OPTIONAL_EMPTY_MARKERS):
+                return []
+            raise ValueError(msg)
+        return []
+
+    def _call_sdk_optional_with_fallback(
+        self,
+        fn,
+        primary_args: tuple,
+        fallback_args: tuple,
+        *,
+        deadline: float | None = None,
+    ) -> tuple[Any, bool]:
+        try:
+            return self._call_sdk_optional(fn, *primary_args, deadline=deadline), True
+        except ValueError:
+            return self._call_sdk_optional(fn, *fallback_args, deadline=deadline), False
+
+    def _fetch_futopt_fills_complete(
+        self,
+        sdk,
+        account,
+        mkt,
+        start_d: date,
+        end_d: date,
+        *,
+        budget: dict[str, Any],
+        bisect_threshold: int = 200,
+    ) -> tuple[list[Any], bool]:
+        deadline = budget.get('deadline')
+        raw_data = self._call_sdk_optional(
+            sdk.futopt.filled_history,
+            account,
+            mkt,
+            start_d.strftime('%Y%m%d'),
+            end_d.strftime('%Y%m%d'),
+            deadline=deadline,
+        )
+        raw = raw_data if isinstance(raw_data, list) else []
+        if start_d >= end_d or len(raw) < bisect_threshold:
+            return raw, False
+        if budget.get('extra_calls', 0) < 2 or (deadline is not None and time.monotonic() >= deadline):
+            return raw, True
+        mid = start_d + timedelta(days=(end_d - start_d).days // 2)
+        budget['extra_calls'] = int(budget['extra_calls']) - 2
+        if self._pacing_seconds > 0:
+            time.sleep(self._pacing_seconds)
+        left, left_warn = self._fetch_futopt_fills_complete(
+            sdk, account, mkt, start_d, mid, budget=budget, bisect_threshold=bisect_threshold
+        )
+        if self._pacing_seconds > 0:
+            time.sleep(self._pacing_seconds)
+        right, right_warn = self._fetch_futopt_fills_complete(
+            sdk, account, mkt, mid + timedelta(days=1), end_d, budget=budget, bisect_threshold=bisect_threshold
+        )
+        # Never merge `raw + left + right`: bisected calls must replace the wide batch to avoid double-counting fills without filled_no.
+        return left + right, left_warn or right_warn
 
     def _query_futopt_matched_pnl(self, q, account):
         self._dates(q, required=True, yearly=False)
         if (q.end - q.start).days > 31:
             raise ValueError('期權配對損益單次查詢最多 31 日')
-        start_ymd = q.start.strftime('%Y%m%d')
-        end_ymd = q.end.strftime('%Y%m%d')
-        sdk = self.broker.sdk
-        day_mkt = self._constant('FutOptMarketType', 'Future')
-        night_mkt = self._constant('FutOptMarketType', 'FutureNight')
-
-        close_raw = self._call_sdk_optional(sdk.futopt_accounting.close_position_record, account, start_ymd, end_ymd)
-        if self._pacing_seconds > 0:
-            time.sleep(self._pacing_seconds)
-        day_raw = self._call_sdk_optional(sdk.futopt.filled_history, account, day_mkt, start_ymd, end_ymd)
-        if self._pacing_seconds > 0:
-            time.sleep(self._pacing_seconds)
-        night_raw = self._call_sdk_optional(sdk.futopt.filled_history, account, night_mkt, start_ymd, end_ymd)
-
-        fill_batches: list[tuple[str, Any]] = [
-            ('regular', day_raw if isinstance(day_raw, list) else []),
-            ('afterhours', night_raw if isinstance(night_raw, list) else []),
-        ]
-        has_opt = any(
-            isinstance(r, dict) and (r.get('position_kind') == 2 or bool(r.get('call_put')))
-            for r in (close_raw if isinstance(close_raw, list) else [])
-        )
-        if has_opt:
-            opt_day_mkt = self._constant('FutOptMarketType', 'Option')
-            opt_night_mkt = self._constant('FutOptMarketType', 'OptionNight')
-            if self._pacing_seconds > 0:
-                time.sleep(self._pacing_seconds)
-            opt_day_raw = self._call_sdk_optional(sdk.futopt.filled_history, account, opt_day_mkt, start_ymd, end_ymd)
-            if self._pacing_seconds > 0:
-                time.sleep(self._pacing_seconds)
-            opt_night_raw = self._call_sdk_optional(sdk.futopt.filled_history, account, opt_night_mkt, start_ymd, end_ymd)
-            fill_batches.extend([
-                ('regular', opt_day_raw if isinstance(opt_day_raw, list) else []),
-                ('afterhours', opt_night_raw if isinstance(opt_night_raw, list) else []),
-            ])
 
         from .trade_review import (
+            _active_taifex_trading_date,
             _extract_hms,
             _load_future_products,
             _octype_label,
@@ -461,6 +487,150 @@ class NativePanels:
             _safe_float,
             match_futopt_range_pnl,
         )
+
+        start_ymd = q.start.strftime('%Y%m%d')
+        end_ymd = q.end.strftime('%Y%m%d')
+        current_dt = now()
+        today = current_dt.date()
+        active_td = _active_taifex_trading_date(current_dt)
+        want_active_night = q.end == today and active_td > today
+
+        budget: dict[str, Any] = {'extra_calls': 14, 'deadline': time.monotonic() + 18.0}
+        incomplete_warning = False
+
+        sdk = self.broker.sdk
+        day_mkt = self._constant('FutOptMarketType', 'Future')
+        night_mkt = self._constant('FutOptMarketType', 'FutureNight')
+
+        if want_active_night:
+            close_raw, extended_ok = self._call_sdk_optional_with_fallback(
+                sdk.futopt_accounting.close_position_record,
+                (account, start_ymd, active_td.strftime('%Y%m%d')),
+                (account, start_ymd, end_ymd),
+                deadline=budget['deadline'],
+            )
+            effective_end = active_td if extended_ok else q.end
+            include_active_night = extended_ok
+        else:
+            close_raw = self._call_sdk_optional(
+                sdk.futopt_accounting.close_position_record,
+                account,
+                start_ymd,
+                end_ymd,
+                deadline=budget['deadline'],
+            )
+            effective_end = q.end
+            include_active_night = False
+
+        if self._pacing_seconds > 0:
+            time.sleep(self._pacing_seconds)
+        day_raw, day_warn = self._fetch_futopt_fills_complete(
+            sdk, account, day_mkt, q.start, q.end, budget=budget
+        )
+        incomplete_warning = incomplete_warning or day_warn
+
+        if self._pacing_seconds > 0:
+            time.sleep(self._pacing_seconds)
+        if include_active_night:
+            try:
+                night_raw, night_warn = self._fetch_futopt_fills_complete(
+                    sdk, account, night_mkt, q.start, effective_end, budget=budget
+                )
+            except ValueError:
+                effective_end = q.end
+                include_active_night = False
+                night_raw, night_warn = self._fetch_futopt_fills_complete(
+                    sdk, account, night_mkt, q.start, q.end, budget=budget
+                )
+        else:
+            night_raw, night_warn = self._fetch_futopt_fills_complete(
+                sdk, account, night_mkt, q.start, q.end, budget=budget
+            )
+        incomplete_warning = incomplete_warning or night_warn
+
+        close_list = close_raw if isinstance(close_raw, list) else []
+        has_opt = any(
+            isinstance(r, dict) and (r.get('position_kind') == 2 or bool(r.get('call_put')))
+            for r in close_list
+        )
+        opt_day_raw: list[Any] = []
+        opt_night_raw: list[Any] = []
+        if has_opt:
+            opt_day_mkt = self._constant('FutOptMarketType', 'Option')
+            opt_night_mkt = self._constant('FutOptMarketType', 'OptionNight')
+            if self._pacing_seconds > 0:
+                time.sleep(self._pacing_seconds)
+            opt_day_raw, opt_day_warn = self._fetch_futopt_fills_complete(
+                sdk, account, opt_day_mkt, q.start, q.end, budget=budget
+            )
+            incomplete_warning = incomplete_warning or opt_day_warn
+            if self._pacing_seconds > 0:
+                time.sleep(self._pacing_seconds)
+            if include_active_night:
+                try:
+                    opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
+                        sdk, account, opt_night_mkt, q.start, effective_end, budget=budget
+                    )
+                except ValueError:
+                    opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
+                        sdk, account, opt_night_mkt, q.start, q.end, budget=budget
+                    )
+            else:
+                opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
+                    sdk, account, opt_night_mkt, q.start, q.end, budget=budget
+                )
+            incomplete_warning = incomplete_warning or opt_night_warn
+
+        # Backfill any trading date present in close_position_record but absent from filled_history results.
+        close_dates = {
+            d
+            for row in close_list
+            if isinstance(row, dict)
+            and (d := _parse_date_opt(row.get('date'))) is not None
+            and q.start <= d <= effective_end
+        }
+        fill_dates = {
+            d
+            for row in (day_raw + night_raw + opt_day_raw + opt_night_raw)
+            if isinstance(row, dict) and (d := _parse_date_opt(row.get('date'))) is not None
+        }
+        for md in sorted(close_dates - fill_dates):
+            if budget['extra_calls'] < 2 or time.monotonic() >= budget['deadline']:
+                incomplete_warning = True
+                break
+            budget['extra_calls'] -= 2
+            md_ymd = md.strftime('%Y%m%d')
+            if md <= q.end:
+                if self._pacing_seconds > 0:
+                    time.sleep(self._pacing_seconds)
+                try:
+                    extra_day = self._call_sdk_optional(
+                        sdk.futopt.filled_history, account, day_mkt, md_ymd, md_ymd, deadline=budget['deadline']
+                    )
+                    if isinstance(extra_day, list):
+                        day_raw.extend(extra_day)
+                except ValueError:
+                    pass
+            if self._pacing_seconds > 0:
+                time.sleep(self._pacing_seconds)
+            try:
+                extra_night = self._call_sdk_optional(
+                    sdk.futopt.filled_history, account, night_mkt, md_ymd, md_ymd, deadline=budget['deadline']
+                )
+                if isinstance(extra_night, list):
+                    night_raw.extend(extra_night)
+            except ValueError:
+                pass
+
+        fill_batches: list[tuple[str, date, list[Any]]] = [
+            ('regular', q.end, day_raw),
+            ('afterhours', effective_end, night_raw),
+        ]
+        if has_opt:
+            fill_batches.extend([
+                ('regular', q.end, opt_day_raw),
+                ('afterhours', effective_end, opt_night_raw),
+            ])
 
         sym_cache: dict[tuple, tuple[str, str]] = {}
 
@@ -491,49 +661,66 @@ class NativePanels:
 
         deduped = {}
         acct_key = self._account_key(q.account)
-        for batch_idx, (session_name, raw_rows) in enumerate(fill_batches):
+        skipped_spread_count = 0
+        skipped_invalid_count = 0
+        counts = {'day': 0, 'night': 0, 'opt': 0}
+
+        for batch_idx, (session_name, batch_end, raw_rows) in enumerate(fill_batches):
             for idx, row in enumerate(raw_rows):
                 if not isinstance(row, dict):
+                    skipped_invalid_count += 1
                     continue
                 rec_date = _parse_date_opt(row.get('date'))
-                if rec_date is not None and (rec_date < q.start or rec_date > q.end):
+                if rec_date is not None and (rec_date < q.start or rec_date > batch_end):
+                    continue
+                if row.get('symbol_leg2'):
+                    skipped_spread_count += 1
                     continue
                 code, sec = resolve_code(row)
                 qty = _safe_float(row.get('filled_lots')) or _safe_float(row.get('filled_lot')) or _safe_float(row.get('lot')) or _safe_float(row.get('quantity')) or 0.0
                 price = _safe_float(row.get('filled_price')) or _safe_float(row.get('filled_avg_price')) or 0.0
                 if not code or qty <= 0 or price <= 0:
+                    skipped_invalid_count += 1
                     continue
-                filled_no = str(row.get('filled_no') or '')
-                order_no = str(row.get('order_no') or '')
+                raw_filled_no = str(row.get('filled_no') or '').strip()
+                filled_no = '' if not raw_filled_no or not raw_filled_no.strip('0') else raw_filled_no
+                order_no = str(row.get('order_no') or '').strip()
                 time_str = _extract_hms(row.get('filled_time') or row.get('time') or '')
                 date_iso = rec_date.isoformat() if rec_date else q.start.isoformat()
                 side = str(row.get('buy_sell') or '')
                 dkey = (
-                    (code, filled_no, order_no, date_iso, time_str, side, qty, price)
+                    (code, session_name, filled_no, order_no, date_iso, time_str, side, qty, price)
                     if filled_no
                     else (code, '', session_name, batch_idx, idx, order_no, date_iso, time_str, side, qty, price)
                 )
-                deduped.setdefault(dkey, {
-                    'id': f'{session_name}:{batch_idx}:{filled_no or order_no or idx}:{idx}',
-                    'account_key': acct_key,
-                    'date': date_iso,
-                    'code': code,
-                    'security_type': sec,
-                    'side': side,
-                    'price': price,
-                    'quantity': qty,
-                    'unit': '口',
-                    'octype': _octype_label(str(row.get('order_type') or '')),
-                    'session': session_name,
-                    'time': time_str,
-                })
+                if dkey not in deduped:
+                    deduped[dkey] = {
+                        'id': f'{session_name}:{batch_idx}:{filled_no or order_no or idx}:{idx}',
+                        'account_key': acct_key,
+                        'date': date_iso,
+                        'code': code,
+                        'security_type': sec,
+                        'side': side,
+                        'price': price,
+                        'quantity': qty,
+                        'unit': '口',
+                        'octype': _octype_label(str(row.get('order_type') or '')),
+                        'session': session_name,
+                        'time': time_str,
+                    }
+                    if sec == 'OPT':
+                        counts['opt'] += 1
+                    elif session_name == 'afterhours':
+                        counts['night'] += 1
+                    else:
+                        counts['day'] += 1
 
         close_records = []
-        for row in (close_raw if isinstance(close_raw, list) else []):
+        for row in close_list:
             if not isinstance(row, dict):
                 continue
             rec_date = _parse_date_opt(row.get('date'))
-            if rec_date is not None and (rec_date < q.start or rec_date > q.end):
+            if rec_date is not None and (rec_date < q.start or rec_date > effective_end):
                 continue
             close_records.append({
                 'fee': _safe_float(row.get('transaction_fee')),
@@ -545,10 +732,37 @@ class NativePanels:
             catalog = deepcopy(self.broker.catalog)
         summary, rows = match_futopt_range_pnl(list(deduped.values()), close_records, catalog, future_products=future_products)
         missing_mult = sum(1 for r in rows if r.get('estimated_gross_pnl') is None)
-        note = '富邦期權 API 未提供歷史區間逐筆已實現損益；此表以區間內成交明細 FIFO 配對與官方契約乘數估算毛利，費稅取自平倉紀錄（通常僅含平倉單邊費稅）。今日官方正確總損益請查「期權當日損益／權益」。'
+
+        source_parts = [f'日盤成交 {counts["day"]} 筆', f'夜盤成交 {counts["night"]} 筆']
+        if counts['opt'] > 0:
+            source_parts.append(f'選擇權成交 {counts["opt"]} 筆')
+        source_parts.append(f'平倉紀錄 {len(close_records)} 筆')
+        night_tag = f'（已納入進行中夜盤帳務日 {effective_end.isoformat()}）' if include_active_night else ''
+        note = (
+            '富邦期權 API 未提供歷史區間逐筆已實現損益；此表以區間內成交明細 FIFO 配對與官方契約乘數估算毛利，'
+            f'費稅取自平倉紀錄（通常僅含平倉單邊費稅）。日期為期交所帳務交易日（夜盤 15:00～次日 05:00 歸屬次一交易日）{night_tag}。'
+            f'來源：{"、".join(source_parts)}。今日官方正確總損益請查「期權當日損益／權益」。'
+        )
+        if skipped_spread_count > 0:
+            note += f' 已略過 {skipped_spread_count} 筆價差成交（未納入單腳配對）。'
+        if skipped_invalid_count > 0:
+            note += f' 另有 {skipped_invalid_count} 筆缺價格或口數明細未計入。'
         if missing_mult > 0:
             note += f' 另有 {missing_mult} 段缺契約乘數未計入毛利總計。'
-        return {'summary': summary, 'data': rows}, note
+        if incomplete_warning:
+            note += ' 部分日期成交明細可能達單次查詢上限且超過補抓預算，建議縮短日期區間查詢。'
+
+        return {
+            'summary': summary,
+            'data': rows,
+            'day_fills': counts['day'],
+            'night_fills': counts['night'],
+            'opt_fills': counts['opt'],
+            'close_records': len(close_records),
+            'effective_end': effective_end.isoformat(),
+            'skipped_spread': skipped_spread_count,
+            'skipped_invalid': skipped_invalid_count,
+        }, note
 
     def account_query(self, q):
         op = q.operation
@@ -620,10 +834,25 @@ class NativePanels:
                     if (q.end - q.start).days >= 30:
                         raise ValueError('股票成交歷史每次最多30日')
                     payload = unwrap(sdk.stock.filled_history(account, q.start.strftime('%Y%m%d'), q.end.strftime('%Y%m%d')))
+                    note = '券商成交明細（唯讀）。'
                 else:
+                    from .trade_review import _active_taifex_trading_date
                     market_type = self._constant('FutOptMarketType', 'FutureNight' if q.session == 'afterhours' else 'Future')
-                    payload = unwrap(sdk.futopt.filled_history(account, market_type, q.start.strftime('%Y%m%d'), q.end.strftime('%Y%m%d')))
-                note = '券商成交明細（唯讀）；期權分日盤／夜盤查詢。'
+                    start_ymd = q.start.strftime('%Y%m%d')
+                    end_ymd = q.end.strftime('%Y%m%d')
+                    current_dt = now()
+                    active_td = _active_taifex_trading_date(current_dt)
+                    include_active = q.session == 'afterhours' and q.end == current_dt.date() and active_td > q.end
+                    if include_active:
+                        try:
+                            payload = unwrap(sdk.futopt.filled_history(account, market_type, start_ymd, active_td.strftime('%Y%m%d')))
+                            note = f'券商成交明細（唯讀）；已納入進行中夜盤帳務日 {active_td.isoformat()}（夜盤 15:00～次日 05:00 歸屬次一交易日）。'
+                        except ValueError:
+                            payload = unwrap(sdk.futopt.filled_history(account, market_type, start_ymd, end_ymd))
+                            note = '券商成交明細（唯讀）；期權分日盤／夜盤查詢。'
+                    else:
+                        payload = unwrap(sdk.futopt.filled_history(account, market_type, start_ymd, end_ymd))
+                        note = '券商成交明細（唯讀）；期權分日盤／夜盤查詢。'
             elif op == 'broker_positions':
                 fn = sdk.accounting.unrealized_gains_and_loses if q.account.account_type == 'S' else sdk.futopt_accounting.query_single_position
                 payload = self._call_sdk_optional(fn, account)

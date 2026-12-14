@@ -33,6 +33,7 @@ const views: Record<FubonApiPanelType, View[]> = {
         { title: '期權配對損益（估算）', path: 'trading-future/library/python/trade/FilledHistory/', fields: [account, ...range], metrics: ['已配對估算毛利', '手續費合計', '稅合計', '扣費稅估算淨利'], columns: ['日期', '契約', '方向', '數量', '進場時間', '進場價', '出場時間', '出場價', '契約乘數', '估算毛利'], note: '依區間內富邦日夜盤成交明細 FIFO 配對與官方契約乘數估算毛利，區間前留倉之平倉不推造開倉價。' },
         { title: '期權當日損益／權益', path: 'trading-future/library/python/accountManagement/QueryEquity/', fields: [account], metrics: ['本日權益', '期貨平倉損益', '期貨未平倉損益', '可動用保證金'], columns: ['幣別', '本日權益', '昨日權益', '期貨平倉損益', '期貨未平倉損益', '選擇權損益', '當日手續費', '當日交易稅', '可動用保證金'], note: '富邦券商官方當日期權權益與已實現／未實現損益（唯讀），與本機 Paper 模擬帳戶分開。' },
         { title: '期權目前持倉', path: 'trading-future/library/python/accountManagement/SinglePosition/', fields: [account], columns: ['契約', '方向', '可平倉口數', '成本價', '市價', '未實現損益'], note: '富邦券商官方目前期權未平倉部位與浮動損益（唯讀），與本機 Paper 模擬持倉分開。' },
+        { title: '期權成交明細', path: 'trading-future/library/python/trade/FilledHistory/', fields: [account, ...range, { label: '盤別', options: ['日盤', '夜盤'] }], columns: ['日期', '成交時間', '商品', '到期日', '方向', '成交口數', '成交價', '委託類型', '成交流水號'], note: '富邦原生期權歷史成交明細（唯讀），區分日盤／夜盤查詢。夜盤（15:00～次日 05:00）於富邦帳務歸屬次一交易日。' },
     ],
     fuboncondition: [
         { title: '單一／多條件', path: 'smart-condition/library/python/MultiCondition/', fields: [account, stock, { label: '條件模式', options: ['多條件（原生規則待核對）'] }, { label: '有效日期', type: 'date' }], columns: ['條件單號', '商品', '觸發條件', '有效期間', '狀態'], note: '此為券商條件單草稿；尚未建立、啟用任何自動保護。', action: '建立條件單' },
@@ -75,7 +76,7 @@ const views: Record<FubonApiPanelType, View[]> = {
 };
 
 const operations: Record<FubonApiPanelType,string[]> = {
- fuboncredit:['credit_margin','credit_daytrade'],fubonaccount:['settlements','realized','close_records','maintenance','futopt_matched_pnl','broker_equity','broker_positions'],
+ fuboncredit:['credit_margin','credit_daytrade'],fubonaccount:['settlements','realized','close_records','maintenance','futopt_matched_pnl','broker_equity','broker_positions','filled_history'],
  fuboncondition:['conditions','conditions','trails','conditions'],fubonownership:['institutional','director','etf','tdcc'],
  fuboncorporate:['dividends','capital','listings'],fubontechnical:['sma','rsi','macd','kdj','bb','stats'],
  fubonhistory:['daily','option_candles'],fubonindices:['indices','index_quote'],fubonadvanced:['order_history','batch_lists','order_history'],
@@ -119,6 +120,7 @@ function QueryField({field,value,onChange}:{field:Field;value:string;onChange:(v
 }
 const QUICK_SORT_KEYS: Record<string, { key: string; label?: string; defaultDir: SortDir }[]> = {
  futopt_matched_pnl: [
+  { key: 'date', defaultDir: 'desc' },
   { key: 'estimated_gross_pnl', defaultDir: 'desc' },
   { key: 'exit_at', defaultDir: 'desc' },
   { key: 'entry_at', defaultDir: 'desc' },
@@ -176,12 +178,18 @@ function defaultDirForColumn(key: string): SortDir {
 
 function Results({data,onIndex,accountScoped}:{data:NativeResult;onIndex?:(symbol:string)=>void;accountScoped:boolean}){
  const priv=usePrivacyMode(),money=usePrivacyMoney(),maskedMoney=money&&accountScoped;
- const [sort,setSort]=useState<SortState|null>(null);
- useEffect(()=>{setSort(null);},[data.operation]);
+ const [sort,setSort]=useState<SortState|null>(()=>data.operation==='futopt_matched_pnl'?{key:'exit_at',dir:'desc'}:null);
+ useEffect(()=>{setSort(data.operation==='futopt_matched_pnl'?{key:'exit_at',dir:'desc'}:null);},[data.operation]);
  const isKeySortBlocked=(key:string)=>maskedMoney&&isSensitiveMoneyKey(key);
  const effectiveSort=sort&&data.columns.some(c=>c.key===sort.key)&&!isKeySortBlocked(sort.key)?sort:null;
- const sortedRows=useMemo(()=>sortRows(data.rows,effectiveSort,(row,key)=>row[key]),[data.rows,effectiveSort]);
  const colLabels=useMemo(()=>new Map(data.columns.map(c=>[c.key,c.label])),[data.columns]);
+ const tieBreakerKeys=useMemo(()=>{
+  if(!effectiveSort)return undefined;
+  const candidates=effectiveSort.key==='date'?['exit_at','entry_at','filled_time','time']:effectiveSort.key==='exit_at'?['entry_at']:effectiveSort.key==='entry_at'?['exit_at']:[];
+  const valid=candidates.filter(key=>colLabels.has(key)&&!(maskedMoney&&isSensitiveMoneyKey(key)));
+  return valid.length?valid:undefined;
+ },[effectiveSort,colLabels,maskedMoney]);
+ const sortedRows=useMemo(()=>sortRows(data.rows,effectiveSort,(row,key)=>row[key],tieBreakerKeys),[data.rows,effectiveSort,tieBreakerKeys]);
  const quickSorts=(QUICK_SORT_KEYS[data.operation]??[]).filter(item=>colLabels.has(item.key)&&!isKeySortBlocked(item.key));
  const display=(value:unknown,key:string)=>text(nativeDisplay(value,key,priv,money,accountScoped),key,data.operation);
  if(data.operation==='institutional')return <section className={s.section} aria-label='富邦查詢結果'><div className={s.muted}>富邦 · 擷取 {data.fetched_at}</div><InstitutionalChart data={data}/></section>;

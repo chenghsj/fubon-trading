@@ -52,7 +52,7 @@ import {
     type TradeSource,
 } from '../lib/trade-review';
 import { maskAccountId, maskMoney, revealText, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
-import { nextSortState, sortRows, type SortDir, type SortState } from '../lib/table-sort';
+import { nextSortState, sortRows, taifexTimeSortKey, type SortDir, type SortState } from '../lib/table-sort';
 import { fmtMoney, fmtPrice, fmtSigned } from '../lib/utils/format';
 import { todayStr } from '../lib/utils/date';
 import * as dialogStyles from './chart-ai-dialog.css';
@@ -564,15 +564,26 @@ export function TradeReviewView({
         : null;
 
     const sortedFills = useMemo(
-        () => sortRows(snapshot?.fills ?? [], effectiveTableSort, (row, key) => row[key as keyof typeof row]),
+        () =>
+            sortRows(snapshot?.fills ?? [], effectiveTableSort, (row, key) =>
+                key === 'time' ? taifexTimeSortKey(row.time, row.session, row.date) : row[key as keyof typeof row],
+            ),
         [snapshot?.fills, effectiveTableSort],
     );
     const sortedRoundTrips = useMemo(
-        () => sortRows(snapshot?.round_trips ?? [], effectiveTableSort, (row, key) => row[key as keyof typeof row]),
+        () =>
+            sortRows(snapshot?.round_trips ?? [], effectiveTableSort, (row, key) => {
+                if (key === 'entry_time') return row.entry_at || row.entry_time;
+                if (key === 'exit_time') return row.exit_at || row.exit_time;
+                return row[key as keyof typeof row];
+            }),
         [snapshot?.round_trips, effectiveTableSort],
     );
     const sortedOrders = useMemo(
-        () => sortRows(snapshot?.orders ?? [], effectiveTableSort, (row, key) => row[key as keyof typeof row]),
+        () =>
+            sortRows(snapshot?.orders ?? [], effectiveTableSort, (row, key) =>
+                key === 'time' ? taifexTimeSortKey(row.time, row.session, row.date) : row[key as keyof typeof row],
+            ),
         [snapshot?.orders, effectiveTableSort],
     );
     const sortedPositions = useMemo(

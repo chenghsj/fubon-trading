@@ -36,6 +36,7 @@ export interface DailyTradeOrder {
     id: string;
     account_key: string;
     anonymized_account: string;
+    date?: string;
     code: string;
     security_type: string;
     side: string;
@@ -58,6 +59,7 @@ export interface DailyTradeFill {
     id: string;
     account_key: string;
     anonymized_account: string;
+    date?: string;
     code: string;
     security_type: string;
     side: string;
@@ -80,6 +82,7 @@ export interface DailyTradeFill {
 export interface DailyRoundTrip {
     account_key: string;
     anonymized_account: string;
+    date?: string;
     code: string;
     security_type: string;
     direction: 'long' | 'short';
@@ -87,6 +90,8 @@ export interface DailyRoundTrip {
     unit: string;
     entry_time: string;
     exit_time: string;
+    entry_at?: string;
+    exit_at?: string;
     entry_price: number;
     exit_price: number;
     points: number;

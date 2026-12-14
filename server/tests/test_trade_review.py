@@ -26,6 +26,8 @@ from fubon_bridge.trade_review import (
     TradeReviewRequest,
     TradeReviewService,
     TradeReviewStore,
+    _active_taifex_trading_date,
+    _format_fill_at,
     _infer_multiplier,
     _load_future_products,
     build_trade_review_prompt,
@@ -881,3 +883,181 @@ def test_load_future_products_merges_regular_when_afterhours_and_missing_mult_su
     assert summary["matched_gross_pnl"] is None
     assert summary["estimated_net_pnl"] is None
     assert summary["unmatched_open_lots"] == 2
+
+
+def test_active_taifex_trading_date_and_format_fill_at():
+    # Daytime vs afterhours across weekdays and weekends
+    assert _active_taifex_trading_date(datetime(2026, 12, 14, 14, 15, tzinfo=TAIPEI)) == date(2026, 12, 14)
+    assert _active_taifex_trading_date(datetime(2026, 12, 14, 20, 50, tzinfo=TAIPEI)) == date(2026, 12, 15)
+    assert _active_taifex_trading_date(datetime(2026, 12, 15, 2, 0, tzinfo=TAIPEI)) == date(2026, 12, 15)
+    assert _active_taifex_trading_date(datetime(2026, 12, 11, 20, 0, tzinfo=TAIPEI)) == date(2026, 12, 14)
+    assert _active_taifex_trading_date(datetime(2026, 12, 12, 2, 0, tzinfo=TAIPEI)) == date(2026, 12, 14)
+    assert _active_taifex_trading_date(datetime(2026, 12, 13, 12, 0, tzinfo=TAIPEI)) == date(2026, 12, 14)
+
+    assert _format_fill_at(
+        {"date": "2026-12-11", "session": "afterhours", "time": "15:02:54.430", "security_type": "FUT"}
+    ) == "2026-12-11 夜盤 15:02:54.430"
+    assert _format_fill_at(
+        {"date": "2026-12-14", "session": "regular", "time": "13:13:46.920", "security_type": "FUT"}
+    ) == "2026-12-14 日盤 13:13:46.920"
+    assert _format_fill_at(
+        {"date": "2026-12-14", "session": "regular", "time": "10:00:01", "security_type": "STK"}
+    ) == "2026-12-14 10:00:01"
+
+
+def test_trade_review_service_includes_active_night_session_orders_and_fills(monkeypatch, tmp_path):
+    broker, _write_guard = _build_paper_broker_with_readonly_sdk(monkeypatch)
+    # Keep only the futures account to focus on afterhours T+1 inclusion & fallback
+    broker.accounts_raw = {k: v for k, v in broker.accounts_raw.items() if k[0] == "F"}
+    buy_val = sdk_constants.BSAction.Buy if sdk_constants else "Buy"
+    sell_val = sdk_constants.BSAction.Sell if sdk_constants else "Sell"
+    new_type = sdk_constants.FutOptOrderType.New if sdk_constants else "New"
+    close_type = sdk_constants.FutOptOrderType.Close if sdk_constants else "Close"
+    fut_mkt = sdk_constants.FutOptMarketType.Future if sdk_constants else "Future"
+    fut_night_mkt = sdk_constants.FutOptMarketType.FutureNight if sdk_constants else "FutureNight"
+
+    broker.sdk.futopt.get_order_results.return_value = ok(
+        [
+            NS(
+                date="2026/12/14",
+                seq_no="1",
+                order_no="dA1",
+                symbol="TMF",
+                expiry_date="202612",
+                buy_sell=buy_val,
+                price=Decimal("37142"),
+                lot=1,
+                after_lot=1,
+                filled_lot=1,
+                status=50,
+                price_type="Limit",
+                time_in_force="IOC",
+                order_type=new_type,
+                market_type=fut_mkt,
+                last_time="12:55:50.000",
+            ),
+            NS(
+                date="2026/12/15",
+                seq_no="2",
+                order_no="nA1",
+                symbol="TMF",
+                expiry_date="202612",
+                buy_sell=sell_val,
+                price=Decimal("37200"),
+                lot=1,
+                after_lot=1,
+                filled_lot=1,
+                status=50,
+                price_type="Limit",
+                time_in_force="IOC",
+                order_type=close_type,
+                market_type=fut_night_mkt,
+                last_time="20:30:00.000",
+            ),
+        ]
+    )
+
+    def night_aware_filled(_acct, mkt, _start, end_ymd):
+        if mkt == fut_mkt:
+            assert end_ymd == "20261214"
+            return ok(
+                [
+                    NS(
+                        date="2026/12/14",
+                        symbol="TMF",
+                        expiry_date="202612",
+                        buy_sell=buy_val,
+                        filled_no="df1",
+                        order_no="dA1",
+                        filled_lots=1,
+                        filled_price=Decimal("37142"),
+                        order_type=new_type,
+                        filled_time="12:55:50.000",
+                    )
+                ]
+            )
+        if mkt == fut_night_mkt:
+            assert end_ymd == "20261215"
+            return ok(
+                [
+                    NS(
+                        date="2026/12/15",
+                        symbol="TMF",
+                        expiry_date="202612",
+                        buy_sell=sell_val,
+                        filled_no="nf1",
+                        order_no="nA1",
+                        filled_lots=1,
+                        filled_price=Decimal("37200"),
+                        order_type=close_type,
+                        filled_time="20:30:00.000",
+                    )
+                ]
+            )
+        return fail("查無資料")
+
+    broker.sdk.futopt.filled_history.side_effect = night_aware_filled
+    broker.sdk.futopt_accounting.close_position_record.return_value = ok(
+        [
+            NS(
+                date="2026/12/15",
+                symbol="TMF",
+                expiry_date="202612",
+                buy_sell=sell_val,
+                price=Decimal("37200"),
+                orig_lots=1,
+                transaction_fee=20.0,
+                tax=5.0,
+            )
+        ]
+    )
+
+    service = TradeReviewService(
+        broker,
+        ChartAnalyzer(binary_finder=lambda _n, _e: None),
+        TradeReviewStore(ResearchStore(tmp_path / "r_night.db")),
+        clock=lambda: datetime(2026, 12, 14, 20, 50, tzinfo=TAIPEI),
+    )
+    snap = service.daily_summary(DailyTradeSummaryRequest(source="broker", include_market_context=False))
+    assert any("2026-12-15" in w for w in snap["warnings"])
+    assert len(snap["orders"]) == 2
+    assert [f["date"] for f in snap["fills"]] == ["2026-12-14", "2026-12-15"]
+    assert snap["metrics"]["round_trip_count"] == 1
+    assert snap["round_trips"][0]["entry_at"] == "2026-12-14 日盤 12:55:50.000"
+    assert snap["round_trips"][0]["exit_at"] == "2026-12-15 夜盤 20:30:00.000"
+    # (37200 - 37142) * 1 * 10 = 580
+    assert snap["round_trips"][0]["estimated_gross_pnl"] == 580.0
+    assert snap["metrics"]["total_fee"] == 20.0
+
+    # Graceful fallback if broker rejects 20261215 end date
+    def reject_20261215(_acct, mkt, _start, end_ymd):
+        if end_ymd == "20261215":
+            return fail("查詢日期錯誤")
+        if mkt == fut_mkt:
+            return ok(
+                [
+                    NS(
+                        date="2026/12/14",
+                        symbol="TMF",
+                        expiry_date="202612",
+                        buy_sell=buy_val,
+                        filled_no="df1",
+                        order_no="dA1",
+                        filled_lots=1,
+                        filled_price=Decimal("37142"),
+                        order_type=new_type,
+                        filled_time="12:55:50.000",
+                    )
+                ]
+            )
+        return fail("查無資料")
+
+    broker.sdk.futopt.filled_history.side_effect = reject_20261215
+    broker.sdk.futopt_accounting.close_position_record.side_effect = (
+        lambda _a, _s, end_ymd: fail("日期錯誤") if end_ymd == "20261215" else ok([])
+    )
+    snap_fallback = service.daily_summary(
+        DailyTradeSummaryRequest(source="broker", include_market_context=False, refresh=True)
+    )
+    assert snap_fallback["metrics"]["fill_count"] == 1
+    assert snap_fallback["fills"][0]["date"] == "2026-12-14"

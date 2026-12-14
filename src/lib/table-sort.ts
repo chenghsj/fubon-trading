@@ -8,6 +8,44 @@ export interface SortState {
 }
 
 const NUMERIC_STRING_RE = /^[+-]?\d[\d,]*(?:\.\d+)?$/;
+const TAIFEX_AT_RE =
+    /^(\d{4})[-/](\d{2})[-/](\d{2})\s+(夜盤|日盤)\s+(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/;
+
+/**
+ * Parse `"YYYY-MM-DD 夜盤/日盤 HH:MM:SS(.fff)"` into a chronologically sortable key.
+ * Within a TAIFEX trading date, night session `13:00–23:59` (bucket 0) precedes
+ * early morning `00:00–05:00` (bucket 1), which precedes day session (bucket 2).
+ */
+export function parseTaifexTimestampKey(value: unknown): string | null {
+    if (typeof value !== 'string') return null;
+    const match = TAIFEX_AT_RE.exec(value.trim());
+    if (!match) return null;
+    const [, yyyy, mm, dd, sessionLabel, hh, min, sec = '00', rawFrac = ''] = match;
+    const hourNum = Number(hh);
+    const bucket = sessionLabel === '夜盤' ? (hourNum >= 13 ? '0' : '1') : '2';
+    const frac = rawFrac.padEnd(6, '0').slice(0, 6);
+    return `${yyyy}-${mm}-${dd}|${bucket}|${hh}:${min}:${sec}.${frac}`;
+}
+
+/**
+ * Build a sortable TAIFEX timestamp string from separated `time`, `session`, and optional `date` fields.
+ */
+export function taifexTimeSortKey(
+    time: string | null | undefined,
+    session?: string | null,
+    date?: string | null,
+): string {
+    const trimmedTime = (time ?? '').trim();
+    if (!trimmedTime) return '';
+    const trimmedDate = (date ?? '').trim().replace(/\//g, '-');
+    const timeMatch = /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/.exec(trimmedTime);
+    if (!timeMatch) {
+        return trimmedDate ? `${trimmedDate} ${trimmedTime}` : trimmedTime;
+    }
+    const baseDate = /^\d{4}-\d{2}-\d{2}$/.test(trimmedDate) ? trimmedDate : '1970-01-01';
+    const sessionLabel = session === 'afterhours' ? '夜盤' : '日盤';
+    return `${baseDate} ${sessionLabel} ${trimmedTime}`;
+}
 
 function isMissing(value: unknown): boolean {
     if (value === null || value === undefined) return true;
@@ -67,6 +105,13 @@ export function compareSortValues(a: unknown, b: unknown, dir: SortDir): number 
         return (numA < numB ? -1 : 1) * factor;
     }
 
+    const tsA = parseTaifexTimestampKey(a);
+    const tsB = parseTaifexTimestampKey(b);
+    if (tsA !== null && tsB !== null) {
+        if (tsA === tsB) return 0;
+        return (tsA < tsB ? -1 : 1) * factor;
+    }
+
     const strA = typeof a === 'object' ? JSON.stringify(a) : String(a);
     const strB = typeof b === 'object' ? JSON.stringify(b) : String(b);
     const cmp = strA.localeCompare(strB, 'zh-Hant', { numeric: true, sensitivity: 'base' });
@@ -81,12 +126,21 @@ export function sortRows<T>(
     rows: readonly T[],
     sort: SortState | null,
     getValue: (row: T, key: string) => unknown,
+    tieBreakerKeys?: readonly string[],
 ): T[] {
     if (!sort) return [...rows];
     const indexed = rows.map((row, index) => ({ row, index }));
     indexed.sort((left, right) => {
         const cmp = compareSortValues(getValue(left.row, sort.key), getValue(right.row, sort.key), sort.dir);
-        return cmp !== 0 ? cmp : left.index - right.index;
+        if (cmp !== 0) return cmp;
+        if (tieBreakerKeys) {
+            for (const tieKey of tieBreakerKeys) {
+                if (tieKey === sort.key) continue;
+                const tieCmp = compareSortValues(getValue(left.row, tieKey), getValue(right.row, tieKey), sort.dir);
+                if (tieCmp !== 0) return tieCmp;
+            }
+        }
+        return left.index - right.index;
     });
     return indexed.map((entry) => entry.row);
 }

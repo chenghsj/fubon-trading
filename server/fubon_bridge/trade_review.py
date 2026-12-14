@@ -147,6 +147,16 @@ def _safe_int(value: Any) -> int | None:
     return int(num)
 
 
+def _active_taifex_trading_date(at: datetime) -> Date:
+    """Return the active TAIFEX accounting trading date for timestamp `at` (night >= 15:00 maps to next weekday)."""
+    d = at.date()
+    if at.hour >= 15:
+        d = d + timedelta(days=1)
+    while d.weekday() >= 5:
+        d = d + timedelta(days=1)
+    return d
+
+
 def _parse_date_opt(value: Any) -> Date | None:
     if value is None:
         return None
@@ -367,9 +377,14 @@ def _multi_day_sort_key(fill: dict[str, Any]) -> tuple[str, int, str, str]:
 def _format_fill_at(fill: dict[str, Any]) -> str:
     date_part = str(fill.get("date") or "").strip()
     time_part = str(fill.get("time") or "").strip()
-    if date_part and time_part:
-        return f"{date_part} {time_part}"
-    return time_part or date_part
+    sec_type = str(fill.get("security_type") or "")
+    session = str(fill.get("session") or "")
+    if sec_type in {"FUT", "OPT"} or session == "afterhours":
+        session_label = "夜盤" if session == "afterhours" else ("日盤" if session == "regular" else "")
+    else:
+        session_label = ""
+    parts = [part for part in (date_part, session_label, time_part) if part]
+    return " ".join(parts)
 
 
 def _virtual_minutes(fill: dict[str, Any]) -> float | None:
@@ -506,6 +521,7 @@ def _compute_round_trips(
     *,
     pnl_basis: Literal["paper_exact", "intraday_fifo_estimate"],
     future_products: dict[str, Any] | None = None,
+    sort_key: Callable[[dict[str, Any]], Any] = _session_sort_key,
 ) -> tuple[list[dict[str, Any]], int]:
     """Match opposing intraday fills per (account_key, code) using FIFO."""
     round_trips, unmatched_count, _, _ = _match_fifo_round_trips(
@@ -513,6 +529,7 @@ def _compute_round_trips(
         catalog,
         pnl_basis=pnl_basis,
         future_products=future_products,
+        sort_key=sort_key,
     )
     return round_trips, unmatched_count
 
@@ -1438,15 +1455,21 @@ class TradeReviewService:
         return resolved
 
     def _normalize_broker_orders(
-        self, raw_rows: list[Any], acct: dict[str, Any], target_date: Date
+        self,
+        raw_rows: list[Any],
+        acct: dict[str, Any],
+        target_date: Date,
+        *,
+        allowed_dates: set[Date] | None = None,
     ) -> list[dict[str, Any]]:
+        allowed = allowed_dates or {target_date}
         out: list[dict[str, Any]] = []
         is_fut = acct["account_type"] == "F"
         for idx, raw in enumerate(raw_rows):
             if not isinstance(raw, dict):
                 continue
             rec_date = _parse_date_opt(raw.get("date"))
-            if rec_date is not None and rec_date != target_date:
+            if rec_date is not None and rec_date not in allowed:
                 continue
             if is_fut:
                 code, sec_type = self._resolve_futopt_code(raw)
@@ -1506,14 +1529,16 @@ class TradeReviewService:
         target_date: Date,
         *,
         market_type_name: str = "",
+        allowed_dates: set[Date] | None = None,
     ) -> list[dict[str, Any]]:
+        allowed = allowed_dates or {target_date}
         out: list[dict[str, Any]] = []
         is_fut = acct["account_type"] == "F"
         for idx, raw in enumerate(raw_rows):
             if not isinstance(raw, dict):
                 continue
             rec_date = _parse_date_opt(raw.get("date"))
-            if rec_date is not None and rec_date != target_date:
+            if rec_date is not None and rec_date not in allowed:
                 continue
             if is_fut:
                 code, sec_type = self._resolve_futopt_code(raw)
@@ -1576,6 +1601,11 @@ class TradeReviewService:
         is_today = target_date == today
         yyyymmdd = target_date.strftime("%Y%m%d")
         days_ago = (today - target_date).days
+        active_td = _active_taifex_trading_date(self.clock()) if is_today else today
+        include_active_night = is_today and active_td > today
+        fut_allowed_dates = {target_date, active_td} if include_active_night else {target_date}
+        night_end_ymd = active_td.strftime("%Y%m%d") if include_active_night else yyyymmdd
+        fut_night_notice_added = False
 
         orders: list[dict[str, Any]] = []
         fills: list[dict[str, Any]] = []
@@ -1596,13 +1626,22 @@ class TradeReviewService:
             is_fut = acct["account_type"] == "F"
 
             if is_fut:
+                if include_active_night and not fut_night_notice_added:
+                    fut_night_notice_added = True
+                    warnings.append(f"目前已進入夜盤時段，已同步納入帳務日 {active_td.isoformat()} 之夜盤資料。")
+
                 # 1. Orders
                 seen_markets: set[str] = {"Future", "FutureNight"}
                 orders_failed = False
                 if is_today:
                     try:
                         raw_orders = self._read_sdk(sdk.futopt.get_order_results, raw_acct)
-                        norm_orders = self._normalize_broker_orders(raw_orders, acct, target_date)
+                        norm_orders = self._normalize_broker_orders(
+                            raw_orders,
+                            acct,
+                            target_date,
+                            allowed_dates=fut_allowed_dates,
+                        )
                         orders.extend(norm_orders)
                         for o in norm_orders:
                             mt = o.get("market_type")
@@ -1639,8 +1678,28 @@ class TradeReviewService:
                 for mt_name in sorted(seen_markets):
                     try:
                         mt_const = self._futopt_market_type(mt_name)
-                        raw_fills = self._read_sdk(sdk.futopt.filled_history, raw_acct, mt_const, yyyymmdd, yyyymmdd)
-                        for item in self._normalize_broker_fills(raw_fills, acct, target_date, market_type_name=mt_name):
+                        is_night_mkt = "Night" in mt_name
+                        row_allowed = fut_allowed_dates if is_night_mkt else {target_date}
+                        if is_night_mkt and include_active_night:
+                            try:
+                                raw_fills = self._read_sdk(
+                                    sdk.futopt.filled_history, raw_acct, mt_const, yyyymmdd, night_end_ymd
+                                )
+                            except ValueError:
+                                raw_fills = self._read_sdk(
+                                    sdk.futopt.filled_history, raw_acct, mt_const, yyyymmdd, yyyymmdd
+                                )
+                        else:
+                            raw_fills = self._read_sdk(
+                                sdk.futopt.filled_history, raw_acct, mt_const, yyyymmdd, yyyymmdd
+                            )
+                        for item in self._normalize_broker_fills(
+                            raw_fills,
+                            acct,
+                            target_date,
+                            market_type_name=mt_name,
+                            allowed_dates=row_allowed,
+                        ):
                             dkey = item.pop("dedupe_key")
                             deduped.setdefault(dkey, item)
                     except Exception as exc:
@@ -1657,13 +1716,25 @@ class TradeReviewService:
 
                 # 3. Close position record (fees & taxes)
                 try:
-                    raw_closes = self._read_sdk(sdk.futopt_accounting.close_position_record, raw_acct, yyyymmdd, yyyymmdd)
+                    if include_active_night:
+                        try:
+                            raw_closes = self._read_sdk(
+                                sdk.futopt_accounting.close_position_record, raw_acct, yyyymmdd, night_end_ymd
+                            )
+                        except ValueError:
+                            raw_closes = self._read_sdk(
+                                sdk.futopt_accounting.close_position_record, raw_acct, yyyymmdd, yyyymmdd
+                            )
+                    else:
+                        raw_closes = self._read_sdk(
+                            sdk.futopt_accounting.close_position_record, raw_acct, yyyymmdd, yyyymmdd
+                        )
                     parsed_closes = 0
                     for row in raw_closes:
                         if not isinstance(row, dict):
                             continue
                         rec_date = _parse_date_opt(row.get("date"))
-                        if rec_date is not None and rec_date != target_date:
+                        if rec_date is not None and rec_date not in fut_allowed_dates:
                             continue
                         code, sec_type = self._resolve_futopt_code(row)
                         close_records.append(
@@ -1941,6 +2012,7 @@ class TradeReviewService:
                         "id": order["id"],
                         "account_key": acct_key,
                         "anonymized_account": acct["anonymized_label"],
+                        "date": date_str,
                         "code": contract["code"],
                         "security_type": contract.get("security_type", ""),
                         "side": order["action"],
@@ -1968,6 +2040,7 @@ class TradeReviewService:
                             "id": f"{order['id']}:{deal.get('seq', matched_fills)}",
                             "account_key": acct_key,
                             "anonymized_account": acct["anonymized_label"],
+                            "date": dt.date().isoformat(),
                             "code": contract["code"],
                             "security_type": contract.get("security_type", ""),
                             "side": order["action"],
@@ -2193,7 +2266,7 @@ class TradeReviewService:
         with self.broker.lock:
             catalog_snapshot = deepcopy(self.broker.catalog)
 
-        fills = sorted(raw_data["fills"], key=_session_sort_key)
+        fills = sorted(raw_data["fills"], key=_multi_day_sort_key)
         orders = raw_data["orders"]
         future_products = _load_future_products(self.broker) if any(f.get("security_type") == "FUT" for f in fills) else {}
         pnl_basis: Literal["paper_exact", "intraday_fifo_estimate"] = (
@@ -2204,6 +2277,7 @@ class TradeReviewService:
             catalog_snapshot,
             pnl_basis=pnl_basis,
             future_products=future_products,
+            sort_key=_multi_day_sort_key,
         )
         metrics = _build_metrics(
             source=req.source,
