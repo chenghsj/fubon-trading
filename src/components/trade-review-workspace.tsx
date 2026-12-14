@@ -26,6 +26,7 @@ import {
     CHART_AI_EFFORT_OPTIONS,
     fetchChartAiProviders,
     loadChartAiPrefs,
+    onAiProvidersChanged,
     resolveModelAndEffort,
     saveChartAiPrefs,
     type ChartAiConcreteProviderId,
@@ -233,12 +234,14 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
     // Bootstrap accounts, AI providers, and saved history when activated.
     useEffect(() => {
         if (!active) return;
+        let disposed = false;
         const controller = new AbortController();
+        let providersController: AbortController | null = null;
 
         setAccountsError(null);
         void fetchTradeReviewAccounts(controller.signal)
             .then((data) => {
-                if (controller.signal.aborted) return;
+                if (disposed || controller.signal.aborted) return;
                 setAccountsResp(data);
                 if (!sourceInitializedRef.current) {
                     sourceInitializedRef.current = true;
@@ -247,38 +250,50 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 }
             })
             .catch((err) => {
-                if (controller.signal.aborted) return;
+                if (disposed || controller.signal.aborted) return;
                 if (err instanceof Error && err.name === 'AbortError') return;
                 setAccountsError(err instanceof Error ? err.message : String(err));
             });
 
-        setLoadingProviders(true);
-        setProvidersError(null);
-        void fetchChartAiProviders(controller.signal)
-            .then((data) => {
-                if (controller.signal.aborted) return;
-                setProvidersResp(data);
-                setLoadingProviders(false);
-            })
-            .catch((err) => {
-                if (controller.signal.aborted) return;
-                setLoadingProviders(false);
-                if (err instanceof Error && err.name === 'AbortError') return;
-                setProvidersError(err instanceof Error ? err.message : String(err));
-            });
+        const loadProviders = () => {
+            providersController?.abort();
+            const nextController = new AbortController();
+            providersController = nextController;
+            setLoadingProviders(true);
+            setProvidersError(null);
+            void fetchChartAiProviders(nextController.signal)
+                .then((data) => {
+                    if (disposed || nextController.signal.aborted) return;
+                    setProvidersResp(data);
+                    setLoadingProviders(false);
+                })
+                .catch((err) => {
+                    if (disposed || nextController.signal.aborted) return;
+                    setLoadingProviders(false);
+                    if (err instanceof Error && err.name === 'AbortError') return;
+                    setProvidersError(err instanceof Error ? err.message : String(err));
+                });
+        };
+        loadProviders();
+        const offProviders = onAiProvidersChanged(loadProviders);
 
         setLoadingHistory(true);
         void fetchTradeReviews(20, controller.signal)
             .then((rows) => {
-                if (controller.signal.aborted) return;
+                if (disposed || controller.signal.aborted) return;
                 setHistory(rows);
                 setLoadingHistory(false);
             })
             .catch(() => {
-                if (!controller.signal.aborted) setLoadingHistory(false);
+                if (!disposed && !controller.signal.aborted) setLoadingHistory(false);
             });
 
-        return () => controller.abort();
+        return () => {
+            disposed = true;
+            offProviders();
+            controller.abort();
+            providersController?.abort();
+        };
     }, [active]);
 
     const loadSummary = useCallback((forceRefresh = false) => {

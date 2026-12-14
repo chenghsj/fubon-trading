@@ -1213,13 +1213,22 @@ class ChartAnalyzer:
         binary_finder: Callable[[str, str], str | None] = find_binary,
         http_client_factory: Callable[[int], httpx.AsyncClient] | None = None,
         max_concurrency: int = 2,
+        gemini_key_reader: Callable[[], str | None] | None = None,
     ):
         self._find_binary = binary_finder
         self._http_client_factory = http_client_factory
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._agy_models_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._gemini_key_reader = gemini_key_reader
 
     def _gemini_api_key(self) -> str:
+        if self._gemini_key_reader is not None:
+            try:
+                key = self._gemini_key_reader()
+                if isinstance(key, str) and key.strip():
+                    return key.strip()
+            except Exception:
+                pass
         return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
 
     def _default_gemini_api_model(self) -> str:
@@ -1322,12 +1331,12 @@ class ChartAnalyzer:
                 cli = "AGY 或 Codex CLI" if allow_codex else "AGY CLI"
                 raise ChartAnalysisError(
                     503,
-                    f"目前沒有可用的 AI 分析引擎。請確認本機已登入 {cli}，或在 .env 設定 GEMINI_API_KEY。",
+                    f"目前沒有可用的 AI 分析引擎。請確認本機已登入 {cli}，或在「設定 → Agent」存入 Gemini API Key（或設定 .env 的 GEMINI_API_KEY）。",
                 )
         if target == "agy" and not agy_bin:
             raise ChartAnalysisError(503, "找不到 agy CLI；請確認已安裝 Antigravity CLI 並完成登入")
         if target == "gemini_api" and not api_key:
-            raise ChartAnalysisError(503, "未設定 GEMINI_API_KEY（或 GOOGLE_API_KEY），無法使用 Gemini API")
+            raise ChartAnalysisError(503, "未設定 Gemini API Key，無法使用 Gemini API；請至「設定 → Agent」存入 Keychain 或設定 GEMINI_API_KEY。")
         if target == "codex":
             if not codex_bin:
                 raise ChartAnalysisError(503, CODEX_UNAVAILABLE)
@@ -1360,7 +1369,7 @@ class ChartAnalyzer:
                 "supports_effort": False,
                 "default_model": gemini_api_default,
                 "models": self._gemini_api_models(),
-                "reason": "" if api_key else "未設定 GEMINI_API_KEY（或 GOOGLE_API_KEY）環境變數",
+                "reason": "" if api_key else "未設定 Gemini API Key；可於「設定 → Agent」安全存入 macOS Keychain 或設定 GEMINI_API_KEY 環境變數",
             },
             {
                 "id": "codex",

@@ -683,6 +683,20 @@ export async function parseAiErrorMessage(res: Response, fallback = 'AI 分析�
     return text.trim() || `${res.status} ${res.statusText}`.trim() || fallback;
 }
 
+export const AI_PROVIDERS_CHANGED_EVENT = 'fubon:ai-providers-changed';
+
+export function notifyAiProvidersChanged(): void {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent(AI_PROVIDERS_CHANGED_EVENT));
+}
+
+export function onAiProvidersChanged(listener: () => void): () => void {
+    if (typeof window === 'undefined') return () => {};
+    const handler = () => listener();
+    window.addEventListener(AI_PROVIDERS_CHANGED_EVENT, handler);
+    return () => window.removeEventListener(AI_PROVIDERS_CHANGED_EVENT, handler);
+}
+
 export async function fetchChartAiProviders(signal?: AbortSignal): Promise<ChartAiProvidersResponse> {
     const res = await fetch(`${getApiBase()}/api/v1/ai/providers`, {
         method: 'GET',

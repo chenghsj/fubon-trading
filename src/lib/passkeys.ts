@@ -44,19 +44,34 @@ export function passkeysSupported(): boolean {
     return location.hostname === 'localhost' && window.isSecureContext && typeof PublicKeyCredential !== 'undefined' && !!navigator.credentials;
 }
 
-/** A purpose-bound, single-use assertion; it cannot create a trading session. */
-export async function confirmCredentialUpdate() {
+async function confirmPasskeyAction(optionsPath: string, cancelMessage: string) {
     if (!passkeysSupported()) throw new Error('請使用 localhost 啟動視窗及支援 Passkey 的瀏覽器。');
     const { fubonPost } = await import('./fubon-api-detail');
-    const options = await fubonPost<{ request_id: string; public_key: RequestJSON }>('/api/v1/settings/credentials/options', {});
+    const options = await fubonPost<{ request_id: string; public_key: RequestJSON }>(optionsPath, {});
     let credential: Credential | null;
     try {
         credential = await navigator.credentials.get({ publicKey: requestOptions(options.public_key) });
     } catch {
-        throw new Error('Passkey 驗證已取消，登入資料未儲存。請重新輸入後再試。');
+        throw new Error(cancelMessage);
     }
-    if (!credential || credential.type !== 'public-key') throw new Error('未取得 Passkey，登入資料未儲存。');
+    if (!credential || credential.type !== 'public-key') throw new Error(cancelMessage);
     return { request_id: options.request_id, credential: serialize(credential as PublicKeyCredential, false) };
+}
+
+/** A purpose-bound, single-use assertion; it cannot create a trading session. */
+export async function confirmCredentialUpdate() {
+    return confirmPasskeyAction(
+        '/api/v1/settings/credentials/options',
+        'Passkey 驗證已取消，登入資料未儲存。請重新輸入後再試。',
+    );
+}
+
+/** Purpose-bound Passkey confirmation for updating or removing AI API keys in macOS Keychain. */
+export async function confirmAiKeyUpdate() {
+    return confirmPasskeyAction(
+        '/api/v1/settings/ai/gemini-key/options',
+        'Passkey 驗證已取消，AI 金鑰未變更。請重試。',
+    );
 }
 
 export async function unlockWithPasskey(register: boolean, onDeviceVerified?: () => void): Promise<void> {
