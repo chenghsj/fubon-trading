@@ -1061,3 +1061,111 @@ def test_trade_review_service_includes_active_night_session_orders_and_fills(mon
     )
     assert snap_fallback["metrics"]["fill_count"] == 1
     assert snap_fallback["fills"][0]["date"] == "2026-12-14"
+
+
+def test_match_futopt_range_pnl_orders_day_before_night_and_post_midnight_within_same_fubon_date():
+    # In Fubon futopt filled_history, same date D holds day (08:45–13:45) -> night evening (>=13:00) -> night post-midnight (<13:00).
+    fills = [
+        {
+            "id": "am-open",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-14",
+            "code": "TMFL6",
+            "security_type": "FUT",
+            "side": "Sell",
+            "price": 37040.0,
+            "quantity": 2.0,
+            "unit": "口",
+            "octype": "New",
+            "session": "afterhours",
+            "time": "00:46:38.070",
+        },
+        {
+            "id": "am-close",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-14",
+            "code": "TMFL6",
+            "security_type": "FUT",
+            "side": "Buy",
+            "price": 36660.0,
+            "quantity": 2.0,
+            "unit": "口",
+            "octype": "Cover",
+            "session": "afterhours",
+            "time": "01:17:44.950",
+        },
+        {
+            "id": "day-open",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-14",
+            "code": "TMFL6",
+            "security_type": "FUT",
+            "side": "Buy",
+            "price": 37180.0,
+            "quantity": 1.0,
+            "unit": "口",
+            "octype": "New",
+            "session": "regular",
+            "time": "11:57:21.000",
+        },
+        {
+            "id": "night-close-day",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-14",
+            "code": "TMFL6",
+            "security_type": "FUT",
+            "side": "Sell",
+            "price": 37280.0,
+            "quantity": 1.0,
+            "unit": "口",
+            "octype": "Cover",
+            "session": "afterhours",
+            "time": "20:30:00.000",
+        },
+        {
+            "id": "pm-open",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-14",
+            "code": "TMFL6",
+            "security_type": "FUT",
+            "side": "Sell",
+            "price": 37300.0,
+            "quantity": 1.0,
+            "unit": "口",
+            "octype": "New",
+            "session": "afterhours",
+            "time": "23:50:00.000",
+        },
+        {
+            "id": "pm-close-am",
+            "account_key": "F:15000:611886",
+            "date": "2026-12-14",
+            "code": "TMFL6",
+            "security_type": "FUT",
+            "side": "Buy",
+            "price": 37140.0,
+            "quantity": 1.0,
+            "unit": "口",
+            "octype": "Cover",
+            "session": "afterhours",
+            "time": "00:42:19.130",
+        },
+    ]
+    summary, rows = match_futopt_range_pnl(fills, [], {})
+    assert summary["round_trip_count"] == 3
+    assert summary["unmatched_close_lots"] == 0
+    assert summary["unmatched_open_lots"] == 0
+    assert [r["direction"] for r in rows] == ["做多", "做空", "做空"]
+    assert [r["entry_at"] for r in rows] == [
+        "2026-12-14 日盤 11:57:21.000",
+        "2026-12-14 夜盤 23:50:00.000",
+        "2026-12-14 夜盤 00:46:38.070",
+    ]
+    assert [r["exit_at"] for r in rows] == [
+        "2026-12-14 夜盤 20:30:00.000",
+        "2026-12-14 夜盤 00:42:19.130",
+        "2026-12-14 夜盤 01:17:44.950",
+    ]
+    # +1000 + 1600 + 7600 = 10200
+    assert [r["estimated_gross_pnl"] for r in rows] == [1000.0, 1600.0, 7600.0]
+    assert summary["matched_gross_pnl"] == 10200.0

@@ -740,7 +740,7 @@ class NativePanels:
         night_tag = f'（已納入進行中夜盤帳務日 {effective_end.isoformat()}）' if include_active_night else ''
         note = (
             '富邦期權 API 未提供歷史區間逐筆已實現損益；此表以區間內成交明細 FIFO 配對與官方契約乘數估算毛利，'
-            f'費稅取自平倉紀錄（通常僅含平倉單邊費稅）。日期為期交所帳務交易日（夜盤 15:00～次日 05:00 歸屬次一交易日）{night_tag}。'
+            f'費稅取自平倉紀錄（通常僅含平倉單邊費稅）。同日依日盤（08:45～13:45）→ 夜盤（15:00～次日 05:00，富邦成交明細日期標示為夜盤開盤日）時序配對與排序{night_tag}。'
             f'來源：{"、".join(source_parts)}。今日官方正確總損益請查「期權當日損益／權益」。'
         )
         if skipped_spread_count > 0:

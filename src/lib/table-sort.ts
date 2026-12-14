@@ -13,8 +13,10 @@ const TAIFEX_AT_RE =
 
 /**
  * Parse `"YYYY-MM-DD 夜盤/日盤 HH:MM:SS(.fff)"` into a chronologically sortable key.
- * Within a TAIFEX trading date, night session `13:00–23:59` (bucket 0) precedes
- * early morning `00:00–05:00` (bucket 1), which precedes day session (bucket 2).
+ * In Fubon futopt filled_history, `date` is the session start date `D`:
+ * day session (`日盤`, bucket 0: 08:45–13:45) precedes night evening
+ * (`夜盤 13:00–23:59`, bucket 1), which precedes post-midnight early morning
+ * (`夜盤 00:00–12:59`, bucket 2, physically on `D + 1`).
  */
 export function parseTaifexTimestampKey(value: unknown): string | null {
     if (typeof value !== 'string') return null;
@@ -22,7 +24,7 @@ export function parseTaifexTimestampKey(value: unknown): string | null {
     if (!match) return null;
     const [, yyyy, mm, dd, sessionLabel, hh, min, sec = '00', rawFrac = ''] = match;
     const hourNum = Number(hh);
-    const bucket = sessionLabel === '夜盤' ? (hourNum >= 13 ? '0' : '1') : '2';
+    const bucket = sessionLabel === '日盤' ? '0' : (hourNum >= 13 ? '1' : '2');
     const frac = rawFrac.padEnd(6, '0').slice(0, 6);
     return `${yyyy}-${mm}-${dd}|${bucket}|${hh}:${min}:${sec}.${frac}`;
 }

@@ -9,7 +9,7 @@ import { onStreamEvent } from '../lib/stream';
 import { todayStr } from '../lib/utils/date';
 import { usePrivacyMode, usePrivacyMoney, maskAccountId, revealText } from '../lib/privacy';
 import { isSensitiveMoneyKey, isSignedPnlKey, nativeDisplay, nativeValueTone } from '../lib/native-display';
-import { nextSortState, sortRows, type SortDir, type SortState } from '../lib/table-sort';
+import { nextSortState, sortRows, taifexTimeSortKey, type SortDir, type SortState } from '../lib/table-sort';
 import { useNativeAttempt, forgetNativeAttempt } from '../lib/native-attempts';
 import { InstitutionalChart } from './institutional-chart';
 
@@ -33,7 +33,7 @@ const views: Record<FubonApiPanelType, View[]> = {
         { title: '期權配對損益（估算）', path: 'trading-future/library/python/trade/FilledHistory/', fields: [account, ...range], metrics: ['已配對估算毛利', '手續費合計', '稅合計', '扣費稅估算淨利'], columns: ['日期', '契約', '方向', '數量', '進場時間', '進場價', '出場時間', '出場價', '契約乘數', '估算毛利'], note: '依區間內富邦日夜盤成交明細 FIFO 配對與官方契約乘數估算毛利，區間前留倉之平倉不推造開倉價。' },
         { title: '期權當日損益／權益', path: 'trading-future/library/python/accountManagement/QueryEquity/', fields: [account], metrics: ['本日權益', '期貨平倉損益', '期貨未平倉損益', '可動用保證金'], columns: ['幣別', '本日權益', '昨日權益', '期貨平倉損益', '期貨未平倉損益', '選擇權損益', '當日手續費', '當日交易稅', '可動用保證金'], note: '富邦券商官方當日期權權益與已實現／未實現損益（唯讀），與本機 Paper 模擬帳戶分開。' },
         { title: '期權目前持倉', path: 'trading-future/library/python/accountManagement/SinglePosition/', fields: [account], columns: ['契約', '方向', '可平倉口數', '成本價', '市價', '未實現損益'], note: '富邦券商官方目前期權未平倉部位與浮動損益（唯讀），與本機 Paper 模擬持倉分開。' },
-        { title: '期權成交明細', path: 'trading-future/library/python/trade/FilledHistory/', fields: [account, ...range, { label: '盤別', options: ['日盤', '夜盤'] }], columns: ['日期', '成交時間', '商品', '到期日', '方向', '成交口數', '成交價', '委託類型', '成交流水號'], note: '富邦原生期權歷史成交明細（唯讀），區分日盤／夜盤查詢。夜盤（15:00～次日 05:00）於富邦帳務歸屬次一交易日。' },
+        { title: '期權成交明細', path: 'trading-future/library/python/trade/FilledHistory/', fields: [account, ...range, { label: '盤別', options: ['日盤', '夜盤'] }], columns: ['日期', '成交時間', '商品', '到期日', '方向', '成交口數', '成交價', '委託類型', '成交流水號'], note: '富邦原生期權歷史成交明細（唯讀），區分日盤／夜盤查詢。夜盤（15:00～次日 05:00）成交明細日期以富邦回傳之夜盤開盤日為準。' },
     ],
     fuboncondition: [
         { title: '單一／多條件', path: 'smart-condition/library/python/MultiCondition/', fields: [account, stock, { label: '條件模式', options: ['多條件（原生規則待核對）'] }, { label: '有效日期', type: 'date' }], columns: ['條件單號', '商品', '觸發條件', '有效期間', '狀態'], note: '此為券商條件單草稿；尚未建立、啟用任何自動保護。', action: '建立條件單' },
@@ -176,7 +176,7 @@ function defaultDirForColumn(key: string): SortDir {
  return /(date|time|_at|pnl|profit|loss|price|qty|quantity|lot|fee|tax|amount|value|volume|equity|margin|ratio|change|multiplier|balance)/i.test(key) ? 'desc' : 'asc';
 }
 
-function Results({data,onIndex,accountScoped}:{data:NativeResult;onIndex?:(symbol:string)=>void;accountScoped:boolean}){
+function Results({data,onIndex,accountScoped,querySession}:{data:NativeResult;onIndex?:(symbol:string)=>void;accountScoped:boolean;querySession?:string}){
  const priv=usePrivacyMode(),money=usePrivacyMoney(),maskedMoney=money&&accountScoped;
  const [sort,setSort]=useState<SortState|null>(()=>data.operation==='futopt_matched_pnl'?{key:'exit_at',dir:'desc'}:null);
  useEffect(()=>{setSort(data.operation==='futopt_matched_pnl'?{key:'exit_at',dir:'desc'}:null);},[data.operation]);
@@ -189,7 +189,15 @@ function Results({data,onIndex,accountScoped}:{data:NativeResult;onIndex?:(symbo
   const valid=candidates.filter(key=>colLabels.has(key)&&!(maskedMoney&&isSensitiveMoneyKey(key)));
   return valid.length?valid:undefined;
  },[effectiveSort,colLabels,maskedMoney]);
- const sortedRows=useMemo(()=>sortRows(data.rows,effectiveSort,(row,key)=>row[key],tieBreakerKeys),[data.rows,effectiveSort,tieBreakerKeys]);
+ const sortedRows=useMemo(()=>{
+  const getSortValue=(row:Record<string,unknown>,key:string)=>{
+   if(data.operation==='filled_history'&&key==='filled_time'&&querySession==='afterhours'){
+    return taifexTimeSortKey(String(row.filled_time??''),'afterhours',String(row.date??''));
+   }
+   return row[key];
+  };
+  return sortRows(data.rows,effectiveSort,getSortValue,tieBreakerKeys);
+ },[data.operation,data.rows,effectiveSort,querySession,tieBreakerKeys]);
  const quickSorts=(QUICK_SORT_KEYS[data.operation]??[]).filter(item=>colLabels.has(item.key)&&!isKeySortBlocked(item.key));
  const display=(value:unknown,key:string)=>text(nativeDisplay(value,key,priv,money,accountScoped),key,data.operation);
  if(data.operation==='institutional')return <section className={s.section} aria-label='富邦查詢結果'><div className={s.muted}>富邦 · 擷取 {data.fetched_at}</div><InstitutionalChart data={data}/></section>;
@@ -298,7 +306,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  {review&&<section className={s.notice} aria-label='券商送出前核對'><div><strong>{info?.mode==='sandbox'?'官方 Sandbox 測試請求':'正式券商請求'} · 最後核對</strong><p>{selected?`${selected.account_type==='S'?'證券':'期權'} ${maskAccountId(selected.broker_id,priv)}-${maskAccountId(selected.account_id,priv)}`:''} · 請核對商品、股／口數、價格與有效期間。</p><pre style={{whiteSpace:'pre-wrap'}}>{JSON.stringify(nativeDisplay(review,'',priv,money,true),null,2)}</pre><Button size='sm' variant='destructive' disabled={sending||!canWrite} onClick={()=>void send()}>確認送出至券商</Button><Button size='sm' variant='ghost' onClick={()=>setReview(null)}>返回編輯</Button></div></section>}
  {sending&&<div role='status'>等待券商回覆，請勿重複送出…</div>}{error&&<div role='alert'>{money&&kind?'查詢或送出失敗；券商原始訊息已依遮金額設定隱藏。':revealText(error,{priv,privMoney:money,accountIds:accounts.flatMap(row=>[row.account_id,row.broker_id])})}</div>}{notice&&<div role='status'>{notice}</div>}
  {liveData&&<section aria-label='最新指數事件'><strong>{liveSource==='snapshot'?'富邦指數快照':'最新原生指數事件'}</strong><div className={s.metrics}>{Object.entries(liveData).filter(([,value])=>value===null||typeof value!=='object').map(([key,value])=><div className={s.metric} key={key}><span>{key}</span><strong>{text(value)}</strong></div>)}</div></section>}
- {type==='fuboncorporate'&&<Calendar data={data}/>}{data?<Results data={data} accountScoped={!!kind} onIndex={op==='indices'?onIndex:undefined}/>:<div className={s.muted}>請設定條件後查詢；來源回傳前不顯示範例數字。</div>}
+ {type==='fuboncorporate'&&<Calendar data={data}/>}{data?<Results data={data} accountScoped={!!kind} querySession={op==='filled_history'?(choices[values.session??'']??values.session):undefined} onIndex={op==='indices'?onIndex:undefined}/>:<div className={s.muted}>請設定條件後查詢；來源回傳前不顯示範例數字。</div>}
  </>;
 }
 export function FubonApiPanel({type,initialSymbol}:{type:FubonApiPanelType;initialSymbol?:string}){

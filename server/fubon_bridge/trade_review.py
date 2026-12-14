@@ -345,12 +345,13 @@ def _infer_multiplier(
 
 
 def _session_bucket(fill: dict[str, Any]) -> int:
+    """Order fills within the same Fubon session date D: regular (0) -> night evening >=13:00 (1) -> night post-midnight <13:00 (2)."""
     time_str = str(fill.get("time") or "")
     session = str(fill.get("session") or "regular")
     if session == "afterhours":
         hour = _safe_int(time_str[:2])
-        return 0 if (hour is not None and hour >= 13) else 1
-    return 2
+        return 1 if (hour is not None and hour >= 13) else 2
+    return 0
 
 
 def _session_sort_key(fill: dict[str, Any]) -> tuple[int, str, str]:
