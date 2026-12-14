@@ -1,4 +1,4 @@
-// src/components/chart-ai-panel.tsx — 整合於「AI Agent」工作區面板內的 K 線 AI 判讀檢視
+// src/components/chart-ai-panel.tsx — 整合於「AI Agent」工作區面板內的 K 線判讀與當日交易檢討
 
 import { useEffect, useRef, useState } from 'react';
 import { Maximize2, Sparkles } from 'lucide-react';
@@ -15,29 +15,39 @@ import { fetchChartAnalysisRecords } from '../lib/chart-ai';
 import { ChartAiDialog, ChartAiWorkspace } from './chart-ai-dialog';
 import { ChartAiHistory } from './chart-ai-history';
 import { ChartAiTabsBar, type ChartAiTab } from './chart-ai-result-view';
+import {
+    TradeReviewDialog,
+    TradeReviewView,
+    useTradeReviewController,
+} from './trade-review-workspace';
 import * as dialogStyles from './chart-ai-dialog.css';
 import * as styles from './chart-ai-panel.css';
 
+type AgentMode = 'chart' | 'review';
+
 export function ChartAiPanel() {
     const { sources, activeSourceId, trigger, cachedByKey, recordsTotal, recordsLoaded } = useChartAiRegistry();
+    const [mode, setMode] = useState<AgentMode>('chart');
     const [zoomOpen, setZoomOpen] = useState(false);
     const [runSeq, setRunSeq] = useState(0);
     const [emptyTab, setEmptyTab] = useState<ChartAiTab>('live');
     const [emptySelectedRecordId, setEmptySelectedRecordId] = useState<string | null>(null);
     const lastTriggerSeqRef = useRef(trigger?.seq ?? 0);
+    const reviewController = useTradeReviewController({ active: mode === 'review' });
 
     useEffect(() => markChartAiAgentMounted(), []);
 
     useEffect(() => {
         if (!trigger || trigger.seq <= lastTriggerSeqRef.current) return;
         lastTriggerSeqRef.current = trigger.seq;
+        setMode('chart');
         setRunSeq(trigger.seq);
     }, [trigger]);
 
     const activeSource = sources.find((s) => s.id === activeSourceId) ?? sources[0] ?? null;
 
     useEffect(() => {
-        if (activeSource || recordsLoaded) return;
+        if (mode !== 'chart' || activeSource || recordsLoaded) return;
         const controller = new AbortController();
         void fetchChartAnalysisRecords({ limit: 50 }, controller.signal)
             .then((data) => {
@@ -48,16 +58,42 @@ export function ChartAiPanel() {
                 // Silent prefetch failure should not break empty-state rendering.
             });
         return () => controller.abort();
-    }, [activeSource, recordsLoaded]);
+    }, [mode, activeSource, recordsLoaded]);
 
     const cachedEntry = activeSource ? (cachedByKey.get(activeSource.contextKey) ?? null) : null;
+    const canZoom = mode === 'review' || !!activeSource;
 
     return (
         <div className={dialogStyles.panelShell}>
             <div className={styles.topBar}>
                 <div className={styles.topLeft}>
                     <Sparkles size={13} className={dialogStyles.titleIcon} aria-hidden />
-                    {sources.length > 1 && activeSource ? (
+                    <div className={styles.modeTabs} role="tablist" aria-label="AI Agent 功能切換">
+                        <Button
+                            size="compact"
+                            variant="ghost"
+                            role="tab"
+                            aria-selected={mode === 'chart'}
+                            className={styles.modeTabBtn[mode === 'chart' ? 'active' : 'normal']}
+                            onClick={() => setMode('chart')}
+                        >
+                            K 線分析
+                        </Button>
+                        <Button
+                            size="compact"
+                            variant="ghost"
+                            role="tab"
+                            aria-selected={mode === 'review'}
+                            className={styles.modeTabBtn[mode === 'review' ? 'active' : 'normal']}
+                            onClick={() => setMode('review')}
+                        >
+                            交易檢討
+                        </Button>
+                    </div>
+
+                    {mode === 'review' ? (
+                        <span className={dialogStyles.contextBadge}>唯讀檢視</span>
+                    ) : sources.length > 1 && activeSource ? (
                         <SelectControl
                             aria-label="分析目標 K 線"
                             className={dialogStyles.panelSelectTrigger}
@@ -84,12 +120,12 @@ export function ChartAiPanel() {
                     )}
                 </div>
 
-                {activeSource && (
+                {canZoom && (
                     <Button
                         size="compact"
                         variant="outline"
                         className={dialogStyles.headerActionBtn}
-                        aria-label="放大檢視 AI 分析"
+                        aria-label={mode === 'chart' ? '放大檢視 AI 分析' : '放大檢視交易檢討'}
                         title="在放大視窗中檢視"
                         onClick={() => setZoomOpen(true)}
                     >
@@ -98,7 +134,9 @@ export function ChartAiPanel() {
                 )}
             </div>
 
-            {!activeSource ? (
+            {mode === 'review' ? (
+                <TradeReviewView controller={reviewController} compact={true} />
+            ) : !activeSource ? (
                 <>
                     <ChartAiTabsBar
                         activeTab={emptyTab}
@@ -117,7 +155,7 @@ export function ChartAiPanel() {
                         />
                     ) : (
                         <div className={dialogStyles.panelEmptyState}>
-                            請先在版面中開啟至少一個「K 線圖」面板，即可在此常駐檢視並一鍵執行 AI K 線分析。
+                            請先在版面中開啟至少一個「K 線圖」面板進行技術判讀，或切換至上方「交易檢討」檢視當日交易。
                         </div>
                     )}
                 </>
@@ -145,10 +183,10 @@ export function ChartAiPanel() {
             )}
 
             <div className={dialogStyles.footer}>
-                <span>僅供本機技術結構參考，不構成投資建議或自動下單依據。</span>
+                <span>僅供本機技術結構與交易檢討參考，不構成投資建議，Paper 模式不送出券商委託。</span>
             </div>
 
-            {zoomOpen && activeSource && (
+            {zoomOpen && mode === 'chart' && activeSource && (
                 <ChartAiDialog
                     open={zoomOpen}
                     onClose={() => setZoomOpen(false)}
@@ -167,6 +205,14 @@ export function ChartAiPanel() {
                     hasAiFib={activeSource.hasAiFib}
                     onApplyFib={activeSource.applyFib}
                     onClearAiFib={activeSource.clearAiFib}
+                />
+            )}
+
+            {zoomOpen && mode === 'review' && (
+                <TradeReviewDialog
+                    open={zoomOpen}
+                    onClose={() => setZoomOpen(false)}
+                    controller={reviewController}
                 />
             )}
         </div>

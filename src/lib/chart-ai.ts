@@ -650,7 +650,7 @@ export function useChartAiPrefs(): ChartAiPrefs {
     );
 }
 
-async function parseErrorMessage(res: Response): Promise<string> {
+export async function parseAiErrorMessage(res: Response, fallback = 'AI 分析請求失敗'): Promise<string> {
     let text = '';
     try {
         const data = (await res.json()) as {
@@ -680,7 +680,7 @@ async function parseErrorMessage(res: Response): Promise<string> {
     } catch {
         // Non-JSON response body.
     }
-    return text.trim() || `${res.status} ${res.statusText}`.trim() || 'AI 分析請求失敗';
+    return text.trim() || `${res.status} ${res.statusText}`.trim() || fallback;
 }
 
 export async function fetchChartAiProviders(signal?: AbortSignal): Promise<ChartAiProvidersResponse> {
@@ -688,7 +688,7 @@ export async function fetchChartAiProviders(signal?: AbortSignal): Promise<Chart
         method: 'GET',
         signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAiProvidersResponse>;
 }
 
@@ -702,7 +702,7 @@ export async function requestChartAnalysis(
         body: JSON.stringify(payload),
         signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAnalysisResponse>;
 }
 
@@ -722,7 +722,7 @@ export async function fetchChartAnalysisRecords(
     const qs = params.toString();
     const url = `${getApiBase()}/api/v1/ai/chart-analyses${qs ? `?${qs}` : ''}`;
     const res = await fetch(url, { method: 'GET', signal });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAnalysisRecordListResponse>;
 }
 
@@ -734,7 +734,7 @@ export async function fetchChartAnalysisRecord(
         method: 'GET',
         signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAnalysisRecordDetail>;
 }
 
@@ -748,7 +748,7 @@ export async function saveChartAnalysisRecord(
         body: JSON.stringify(payload),
         signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAnalysisRecordDetail>;
 }
 
@@ -763,7 +763,7 @@ export async function updateChartAnalysisRecord(
         body: JSON.stringify(patch),
         signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAnalysisRecordSummary>;
 }
 
@@ -776,6 +776,6 @@ export async function deleteChartAnalysisRecord(
         headers: { 'Content-Type': 'application/json' },
         signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<{ deleted: boolean; id: string }>;
 }

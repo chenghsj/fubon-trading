@@ -1280,24 +1280,59 @@ class ChartAnalyzer:
                     pass
             return _copy_fallback_models()
 
-    async def _resolve_agy_model_and_effort(
-        self, req: ChartAnalysisRequest, agy_bin: str
+    async def _resolve_agy_model_and_effort_args(
+        self, model: str, effort: str, agy_bin: str
     ) -> tuple[str | None, str | None]:
         """Resolve concrete AGY model ID and avoid sending conflicting --effort when model encodes it."""
-        if not req.model:
-            return None, req.effort
+        if not model:
+            return None, effort
         models = await self._fetch_agy_models(agy_bin)
-        matched = next((m for m in models if m["id"] == req.model), None)
+        matched = next((m for m in models if m["id"] == model), None)
         efforts = matched.get("efforts") if matched else None
         if efforts:
-            if req.effort in efforts:
-                chosen = req.effort
-            elif req.effort == "xhigh" and "high" in efforts:
+            if effort in efforts:
+                chosen = effort
+            elif effort == "xhigh" and "high" in efforts:
                 chosen = "high"
             else:
                 chosen = efforts[0]
-            return f"{req.model}-{chosen}", None
-        return req.model, None
+            return f"{model}-{chosen}", None
+        return model, None
+
+    async def _resolve_agy_model_and_effort(
+        self, req: ChartAnalysisRequest, agy_bin: str
+    ) -> tuple[str | None, str | None]:
+        return await self._resolve_agy_model_and_effort_args(req.model, req.effort, agy_bin)
+
+    def _resolve_target(
+        self, provider: Literal["auto", "agy", "gemini_api", "codex"], *, allow_codex: bool = False
+    ) -> tuple[Literal["agy", "gemini_api", "codex"], str | None, str]:
+        agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
+        codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN") if allow_codex else None
+        api_key = self._gemini_api_key()
+        target = provider
+        if target == "auto":
+            if agy_bin:
+                target = "agy"
+            elif api_key:
+                target = "gemini_api"
+            elif codex_bin:
+                target = "codex"
+            else:
+                cli = "AGY 或 Codex CLI" if allow_codex else "AGY CLI"
+                raise ChartAnalysisError(
+                    503,
+                    f"目前沒有可用的 AI 分析引擎。請確認本機已登入 {cli}，或在 .env 設定 GEMINI_API_KEY。",
+                )
+        if target == "agy" and not agy_bin:
+            raise ChartAnalysisError(503, "找不到 agy CLI；請確認已安裝 Antigravity CLI 並完成登入")
+        if target == "gemini_api" and not api_key:
+            raise ChartAnalysisError(503, "未設定 GEMINI_API_KEY（或 GOOGLE_API_KEY），無法使用 Gemini API")
+        if target == "codex":
+            if not codex_bin:
+                raise ChartAnalysisError(503, CODEX_UNAVAILABLE)
+            return target, codex_bin, api_key
+        return target, agy_bin, api_key
 
     async def list_providers(self) -> dict[str, Any]:
         codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN")
@@ -1344,43 +1379,66 @@ class ChartAnalyzer:
         default_provider = next((p["id"] for p in providers if p["available"]), None)
         return {"default_provider": default_provider, "providers": providers}
 
+    async def run_text_prompt(
+        self,
+        *,
+        provider: Literal["auto", "agy", "gemini_api"] = "auto",
+        model: str = "",
+        effort: Literal["low", "medium", "high", "xhigh"] = "low",
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+    ) -> dict[str, Any]:
+        """Run a text-only prompt across AGY CLI or Gemini API under the shared concurrency gate."""
+        validated_model = validate_model_name(model)
+        target, agy_bin, api_key = self._resolve_target(provider)
+        timeout = _timeout_seconds()
+        async with self._semaphore:
+            if target == "agy":
+                assert agy_bin is not None
+                with tempfile.TemporaryDirectory(prefix="fubon_text_ai_") as tmpdir:
+                    result = await self._invoke_agy_raw(
+                        f"{system_prompt}\n\n{user_prompt}",
+                        model=validated_model,
+                        effort=effort,
+                        agy_bin=agy_bin,
+                        timeout=timeout,
+                        cwd=tmpdir,
+                    )
+                return {
+                    "provider": "agy",
+                    "provider_label": "AGY (Antigravity CLI)",
+                    **result,
+                }
+            resolved_model = validated_model or self._default_gemini_api_model()
+            result = await self._invoke_gemini_raw(
+                system_prompt=system_prompt,
+                parts=[{"text": user_prompt}],
+                model=resolved_model,
+                api_key=api_key,
+                timeout=timeout,
+                temperature=temperature,
+            )
+            return {
+                "provider": "gemini_api",
+                "provider_label": "Gemini API",
+                **result,
+            }
+
     async def analyze(self, req: ChartAnalysisRequest) -> dict[str, Any]:
         screenshot: tuple[bytes, str] | None = None
         if req.screenshot_data_url:
             screenshot = decode_png_data_url(req.screenshot_data_url)
 
-        codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN")
-        agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
-        api_key = self._gemini_api_key()
-
-        target = req.provider
-        if target == "auto":
-            if agy_bin:
-                target = "agy"
-            elif api_key:
-                target = "gemini_api"
-            elif codex_bin:
-                target = "codex"
-            else:
-                raise ChartAnalysisError(
-                    503,
-                    "目前沒有可用的 AI 分析引擎。請確認本機已登入 AGY 或 Codex CLI，或在 .env 設定 GEMINI_API_KEY。",
-                )
-
-        if target == "agy" and not agy_bin:
-            raise ChartAnalysisError(503, "找不到 agy CLI；請確認已安裝 Antigravity CLI 並完成登入")
-        if target == "gemini_api" and not api_key:
-            raise ChartAnalysisError(503, "未設定 GEMINI_API_KEY（或 GOOGLE_API_KEY），無法使用 Gemini API")
-
+        target, cli_bin, api_key = self._resolve_target(req.provider, allow_codex=True)
         timeout = _timeout_seconds()
         async with self._semaphore:
             if target == "agy":
-                assert agy_bin is not None
-                return await self._run_agy(req, agy_bin, screenshot, timeout)
+                assert cli_bin is not None
+                return await self._run_agy(req, cli_bin, screenshot, timeout)
             if target == "codex":
-                if not codex_bin:
-                    raise ChartAnalysisError(503, CODEX_UNAVAILABLE)
-                return await self._run_codex(req, codex_bin, screenshot, timeout)
+                assert cli_bin is not None
+                return await self._run_codex(req, cli_bin, screenshot, timeout)
             return await self._run_gemini_api(req, api_key, screenshot, timeout)
 
     async def _run_subprocess(
@@ -1480,6 +1538,62 @@ class ChartAnalyzer:
             "warnings": [],
         }
 
+    async def _invoke_agy_raw(
+        self,
+        full_prompt: str,
+        *,
+        model: str,
+        effort: str,
+        agy_bin: str,
+        timeout: int,
+        cwd: str,
+    ) -> dict[str, Any]:
+        resolved_model, resolved_effort = await self._resolve_agy_model_and_effort_args(model, effort, agy_bin)
+        cmd = [
+            agy_bin,
+            "-p",
+            full_prompt,
+            "--output-format",
+            "json",
+            "--disable-slash-commands",
+            "--print-timeout",
+            f"{timeout}s",
+        ]
+        if resolved_effort:
+            cmd.extend(["--effort", resolved_effort])
+        if resolved_model:
+            cmd.extend(["--model", resolved_model])
+
+        returncode, stdout_text, stderr_text, elapsed = await self._run_subprocess(
+            cmd,
+            cwd=cwd,
+            timeout=timeout,
+            provider_label="AGY",
+        )
+        payload = _extract_json_object(stdout_text)
+        if returncode != 0 or not payload or payload.get("status") != "SUCCESS":
+            raw_err = (
+                (payload.get("error") if isinstance(payload, dict) else None)
+                or stderr_text
+                or stdout_text
+                or "未知錯誤"
+            )
+            raise ChartAnalysisError(
+                502,
+                f"AGY 分析失敗：{_sanitize_error_text(str(raw_err), self._gemini_api_key())}",
+            )
+
+        raw_text = str(payload.get("response") or "").strip()
+        if not raw_text:
+            raise ChartAnalysisError(502, "AGY 未回傳分析內容，請重試")
+        duration = payload.get("duration_seconds")
+        return {
+            "model": resolved_model or "",
+            "raw_text": raw_text,
+            "duration_seconds": round(float(duration), 2) if isinstance(duration, (int, float)) else round(elapsed, 2),
+            "usage": payload.get("usage") if isinstance(payload.get("usage"), dict) else None,
+        }
+
     async def _run_agy(
         self,
         req: ChartAnalysisRequest,
@@ -1498,83 +1612,49 @@ class ChartAnalyzer:
                 screenshot_path = str(chart_file)
 
             system_prompt, user_prompt = build_chart_prompt(req, screenshot_path=screenshot_path)
-            full_prompt = f"{system_prompt}\n\n{user_prompt}"
-            resolved_model, resolved_effort = await self._resolve_agy_model_and_effort(req, agy_bin)
-            cmd = [
-                agy_bin,
-                "-p",
-                full_prompt,
-                "--output-format",
-                "json",
-                "--disable-slash-commands",
-                "--print-timeout",
-                f"{timeout}s",
-            ]
-            if resolved_effort:
-                cmd.extend(["--effort", resolved_effort])
-            if resolved_model:
-                cmd.extend(["--model", resolved_model])
-
-            returncode, stdout_text, stderr_text, elapsed = await self._run_subprocess(
-                cmd,
-                cwd=tmpdir,
+            raw_result = await self._invoke_agy_raw(
+                f"{system_prompt}\n\n{user_prompt}",
+                model=req.model,
+                effort=req.effort,
+                agy_bin=agy_bin,
                 timeout=timeout,
-                provider_label="AGY",
+                cwd=tmpdir,
             )
 
-        payload = _extract_json_object(stdout_text)
-        if returncode != 0 or not payload or payload.get("status") != "SUCCESS":
-            raw_err = (
-                (payload.get("error") if isinstance(payload, dict) else None)
-                or stderr_text
-                or stdout_text
-                or "未知錯誤"
-            )
-            raise ChartAnalysisError(
-                502,
-                f"AGY 分析失敗：{_sanitize_error_text(str(raw_err), self._gemini_api_key())}",
-            )
-
-        raw_analysis = str(payload.get("response") or "").strip()
-        summary, fib_retracement, analysis = _extract_structured_for_request(raw_analysis, req)
+        summary, fib_retracement, analysis = _extract_structured_for_request(raw_result["raw_text"], req)
         if not summary and not fib_retracement and not analysis:
             raise ChartAnalysisError(502, "AGY 未回傳分析內容，請重試")
 
-        duration = payload.get("duration_seconds")
         return {
             "provider": "agy",
             "provider_label": "AGY (Antigravity CLI)",
-            "model": resolved_model or "",
+            "model": raw_result["model"],
             "summary": summary,
             "fib_retracement": fib_retracement,
             "analysis": analysis,
             "used_screenshot": screenshot is not None,
             "bar_count": len(req.candles),
-            "duration_seconds": round(float(duration), 2) if isinstance(duration, (int, float)) else round(elapsed, 2),
+            "duration_seconds": raw_result["duration_seconds"],
             "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
-            "usage": payload.get("usage") if isinstance(payload.get("usage"), dict) else None,
+            "usage": raw_result["usage"],
             "warnings": [],
         }
 
-    async def _run_gemini_api(
+    async def _invoke_gemini_raw(
         self,
-        req: ChartAnalysisRequest,
+        *,
+        system_prompt: str,
+        parts: list[dict[str, Any]],
+        model: str,
         api_key: str,
-        screenshot: tuple[bytes, str] | None,
         timeout: int,
+        temperature: float = 0.2,
     ) -> dict[str, Any]:
-        model = validate_model_name(req.model) if req.model else self._default_gemini_api_model()
-        system_prompt, user_prompt = build_chart_prompt(req, has_inline_image=screenshot is not None)
-        parts: list[dict[str, Any]] = [{"text": user_prompt}]
-        if screenshot is not None:
-            _, b64_png = screenshot
-            parts.append({"inline_data": {"mime_type": "image/png", "data": b64_png}})
-
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         body = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"temperature": 0.2},
+            "generationConfig": {"temperature": temperature},
         }
         started = time.monotonic()
         client = (
@@ -1633,23 +1713,55 @@ class ChartAnalyzer:
             for part in first_parts:
                 if isinstance(part, dict) and isinstance(part.get("text"), str):
                     text_parts.append(part["text"])
-        raw_analysis = "\n".join(t.strip() for t in text_parts if t.strip()).strip()
-        summary, fib_retracement, analysis = _extract_structured_for_request(raw_analysis, req)
-        if not summary and not fib_retracement and not analysis:
+        raw_text = "\n".join(t.strip() for t in text_parts if t.strip()).strip()
+        if not raw_text:
             raise ChartAnalysisError(502, "Gemini API 回應內容為空，請重試")
 
         usage = data.get("usageMetadata")
         return {
+            "model": model,
+            "raw_text": raw_text,
+            "duration_seconds": round(elapsed, 2),
+            "usage": usage if isinstance(usage, dict) else None,
+        }
+
+    async def _run_gemini_api(
+        self,
+        req: ChartAnalysisRequest,
+        api_key: str,
+        screenshot: tuple[bytes, str] | None,
+        timeout: int,
+    ) -> dict[str, Any]:
+        model = validate_model_name(req.model) if req.model else self._default_gemini_api_model()
+        system_prompt, user_prompt = build_chart_prompt(req, has_inline_image=screenshot is not None)
+        parts: list[dict[str, Any]] = [{"text": user_prompt}]
+        if screenshot is not None:
+            _, b64_png = screenshot
+            parts.append({"inline_data": {"mime_type": "image/png", "data": b64_png}})
+
+        raw_result = await self._invoke_gemini_raw(
+            system_prompt=system_prompt,
+            parts=parts,
+            model=model,
+            api_key=api_key,
+            timeout=timeout,
+            temperature=0.2,
+        )
+        summary, fib_retracement, analysis = _extract_structured_for_request(raw_result["raw_text"], req)
+        if not summary and not fib_retracement and not analysis:
+            raise ChartAnalysisError(502, "Gemini API 回應內容為空，請重試")
+
+        return {
             "provider": "gemini_api",
             "provider_label": "Gemini API",
-            "model": model,
+            "model": raw_result["model"],
             "summary": summary,
             "fib_retracement": fib_retracement,
             "analysis": analysis,
             "used_screenshot": screenshot is not None,
             "bar_count": len(req.candles),
-            "duration_seconds": round(elapsed, 2),
+            "duration_seconds": raw_result["duration_seconds"],
             "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
-            "usage": usage if isinstance(usage, dict) else None,
+            "usage": raw_result["usage"],
             "warnings": [],
         }

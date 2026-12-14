@@ -27,7 +27,8 @@ LOCAL = dict(account_type='S', broker_id='LOCAL', account_id='PAPER-S')
 ACCOUNT_OPS = ('credit_margin', 'credit_daytrade', 'settlements', 'realized',
                'close_records', 'maintenance', 'conditions', 'condition_history',
                'trails', 'trail_history', 'condition_by_id', 'order_history',
-               'batch_lists', 'batch_detail')
+               'batch_lists', 'batch_detail', 'today_orders', 'filled_history',
+               'broker_positions', 'broker_equity')
 
 
 def ok(payload):
@@ -78,12 +79,16 @@ def native(monkeypatch):
         order_history=Mock(return_value=ok([NS(order_no='stock-order', price=100,
             quantity=1000, filled_qty=0, status=10,
             details=[NS(function_type=15, modified_time='13:00:00.001', before_qty=1000, after_qty=1000)])])),
+        get_order_results=Mock(return_value=ok([NS(order_no='today-stk', stock_no='2330', status=10)])),
+        filled_history=Mock(return_value=ok([NS(filled_no='stk-fill-1', stock_no='2330', filled_qty=1000, filled_price=1000)])),
         batch_order_lists=Mock(return_value=NS(is_success=True, data=[batch], message=None)),
         batch_order_detail=Mock(return_value=ok([NS(order_no='batch-order', status=90, error_message='原生逐筆拒絕')]))
     )
     futopt = NS(**{method: Mock(return_value=ok(rows)) for method in (
         'get_condition_order', 'get_condition_history', 'get_condition_order_by_id',
         'get_trail_order', 'get_trail_history')},
+        get_order_results=Mock(return_value=ok([NS(order_no='today-fut', symbol='TMF', status=50)])),
+        filled_history=Mock(return_value=ok([NS(filled_no='fut-fill-1', symbol='TMF', filled_lots=1, filled_price=23000)])),
         order_history=Mock(return_value=ok([NS(order_no='spread-order', symbol='TXO',
             symbol_leg2='TXO', expiry_date_leg2='202611', strike_price_leg2=25000,
             call_put_leg2='Put', buy_sell_leg2='Buy', details=[])])))
@@ -98,16 +103,22 @@ def native(monkeypatch):
                realized_profit=0, realized_loss=20),
             NS(date='20261117', stock_no='2330', filled_qty=500, filled_price=100,
                realized_profit=30, realized_loss=0)])),
+        unrealized_gains_and_loses=Mock(return_value=ok([NS(stock_no='2330', today_qty=1000, cost_price=950)])),
+        bank_remain=Mock(return_value=ok(NS(balance=500000))),
         maintenance=Mock(return_value=ok(NS(date='2026/11/17',
             maintenance_summary=NS(margin_value=1000, shortsell_value=0,
                 shortsell_margin=0, collateral=None, margin_loan_amt=500, maintenance_ratio=200.0),
             maintenance_detail=[NS(stock_no='2330', quantity=1000, price=100,
                 cost_price=95, maintenance_ratio=200.0, margin_interest=None)])))
     )
-    fut_accounting = NS(close_position_record=Mock(return_value=ok([
-        NS(date='2026/11/17', position_kind=1, symbol='FITX', expiry_date='202611',
-           strike_price=None, call_put=None, buy_sell='Buy', price=25000,
-           orig_lots=2, transaction_fee=40, tax=20)])))
+    fut_accounting = NS(
+        close_position_record=Mock(return_value=ok([
+            NS(date='2026/11/17', position_kind=1, symbol='FITX', expiry_date='202611',
+               strike_price=None, call_put=None, buy_sell='Buy', price=25000,
+               orig_lots=2, transaction_fee=40, tax=20)])),
+        query_single_position=Mock(return_value=ok([NS(symbol='TMF', expiry_date='202611', orig_lots=1, price=23000)])),
+        query_margin_equity=Mock(return_value=ok([NS(currency='NTD', today_equity=100000, available_margin=80000)])),
+    )
     broker.sdk = NS(stock=stock, futopt=futopt, accounting=accounting,
                     futopt_accounting=fut_accounting)
     adapter = NativePanels(broker)
@@ -441,3 +452,40 @@ def test_http_native_sdk_failure_is_rejected_without_exposing_its_message(http, 
     response = http.post('/api/v1/native/query', json=dict(operation='maintenance', account=STOCK))
     assert response.status_code == 502
     assert 'synthetic-keychain-path-and-identity' not in response.text
+
+
+@pytest.mark.parametrize('selector', [STOCK, FUTURE])
+def test_readonly_paper_trade_review_native_ops_dispatch_for_both_markets(native, selector):
+    raw = native.raw_s if selector['account_type'] == 'S' else native.raw_f
+    orders_view = native.adapter.query(query('today_orders', selector))
+    assert orders_view['rows'][0]['order_no'] == ('today-stk' if selector['account_type'] == 'S' else 'today-fut')
+    (native.stock if selector['account_type'] == 'S' else native.futopt).get_order_results.assert_called_once_with(raw)
+
+    fills_view = native.adapter.query(query('filled_history', selector, start=TODAY, end=TODAY, session='afterhours'))
+    assert fills_view['rows'][0]['filled_no'] == ('stk-fill-1' if selector['account_type'] == 'S' else 'fut-fill-1')
+    if selector['account_type'] == 'S':
+        native.stock.filled_history.assert_called_once_with(raw, '20261117', '20261117')
+    else:
+        native.futopt.filled_history.assert_called_once_with(raw, 'FutOptMarketType.FutureNight', '20261117', '20261117')
+
+    pos_view = native.adapter.query(query('broker_positions', selector))
+    assert pos_view['rows']
+    if selector['account_type'] == 'S':
+        native.accounting.unrealized_gains_and_loses.assert_called_once_with(raw)
+    else:
+        native.fut_accounting.query_single_position.assert_called_once_with(raw)
+
+    eq_view = native.adapter.query(query('broker_equity', selector))
+    assert eq_view['rows']
+    if selector['account_type'] == 'S':
+        native.accounting.bank_remain.assert_called_once_with(raw)
+    else:
+        native.fut_accounting.query_margin_equity.assert_called_once_with(raw)
+
+
+def test_filled_history_rejects_missing_dates_and_30_day_stock_limit(native):
+    with pytest.raises(ValueError, match='日期'):
+        native.adapter.query(query('filled_history', STOCK))
+    with pytest.raises(ValueError, match='30日'):
+        native.adapter.query(query('filled_history', STOCK, start=TODAY-timedelta(days=30), end=TODAY))
+    assert read_calls(native) == 0

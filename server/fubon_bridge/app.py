@@ -41,6 +41,13 @@ from .credential_settings import CredentialChange, CredentialSettings
 from .keychain import KeychainError
 from .chart_analysis import ChartAnalysisError, ChartAnalysisRequest, ChartAnalyzer
 from .chart_analysis_store import ChartAnalysisRecordCreate, ChartAnalysisRecordUpdate, ChartAnalysisStore
+from .trade_review import (
+    DailyTradeSummaryRequest,
+    TradeReviewError,
+    TradeReviewRequest,
+    TradeReviewService,
+    TradeReviewStore,
+)
 from pydantic import BaseModel, ValidationError
 from typing import Literal
 
@@ -58,7 +65,7 @@ class AutoHeartbeat(BaseModel):
     execution_allowed: bool
 
 
-def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=None, passkey_store=None, public_origin=None, research_store=None, automation_factory=None, mode_store=None, on_restart=None, credential_store=None, watchlist_store=None, chart_analyzer=None, chart_analysis_store=None):
+def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=None, passkey_store=None, public_origin=None, research_store=None, automation_factory=None, mode_store=None, on_restart=None, credential_store=None, watchlist_store=None, chart_analyzer=None, chart_analysis_store=None, trade_reviewer=None):
     cfg = config or Config.from_env()
     session = Session(launch_token)
     public_origin = localhost_ui_origin(public_origin or "http://localhost:5179")
@@ -95,6 +102,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     learning = LearningService(broker,LearningStore(research),automation)
     analyzer = chart_analyzer or ChartAnalyzer()
     analysis_store = chart_analysis_store or ChartAnalysisStore(research)
+    reviewer = trade_reviewer or TradeReviewService(broker, analyzer, TradeReviewStore(research))
 
     @asynccontextmanager
     async def lifespan(app):
@@ -137,6 +145,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     app.state.learning = learning
     app.state.chart_analyzer = analyzer
     app.state.chart_analysis_store = analysis_store
+    app.state.trade_reviewer = reviewer
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -243,6 +252,10 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
 
     @app.exception_handler(ChartAnalysisError)
     async def chart_analysis_failed(_, error):
+        return JSONResponse({'detail': error.detail}, status_code=error.status_code)
+
+    @app.exception_handler(TradeReviewError)
+    async def trade_review_failed(_, error):
         return JSONResponse({'detail': error.detail}, status_code=error.status_code)
 
     @app.exception_handler(Exception)
@@ -617,6 +630,26 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         if not deleted:
             raise HTTPException(404, "找不到該筆分析記錄")
         return {"deleted": True, "id": record_id}
+
+    @app.get('/api/v1/trades/accounts')
+    def trade_review_accounts():
+        return reviewer.accounts()
+
+    @app.post('/api/v1/trades/daily-summary')
+    async def trade_daily_summary(body: DailyTradeSummaryRequest):
+        return await asyncio.to_thread(reviewer.daily_summary, body)
+
+    @app.post('/api/v1/ai/trade-review')
+    async def ai_trade_review(body: TradeReviewRequest):
+        return await reviewer.analyze(body)
+
+    @app.get('/api/v1/ai/trade-reviews')
+    def ai_trade_reviews(limit: int = 20):
+        return reviewer.list_reviews(limit)
+
+    @app.delete('/api/v1/ai/trade-reviews/{review_id}')
+    def delete_ai_trade_review(review_id: str):
+        return reviewer.delete_review(review_id)
 
     @app.post("/api/v1/data/ticks")
     def ticks(body: TicksRequest):

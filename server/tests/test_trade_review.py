@@ -1,0 +1,638 @@
+"""Tests for Paper read-only trade snapshot aggregation, analytics, privacy, and AI trade review."""
+from __future__ import annotations
+
+import asyncio
+from datetime import date, datetime
+from decimal import Decimal
+import importlib
+import json
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+from fastapi.testclient import TestClient
+import httpx
+import pytest
+
+from fubon_bridge.app import create_app
+from fubon_bridge.broker import Broker
+from fubon_bridge.chart_analysis import ChartAnalyzer
+from fubon_bridge.config import Config
+from fubon_bridge.mapping import TAIPEI
+from fubon_bridge.passkeys import PasskeyStore
+from fubon_bridge.research import ResearchStore
+from fubon_bridge.trade_review import (
+    DailyTradeSummaryRequest,
+    TradeReviewError,
+    TradeReviewRequest,
+    TradeReviewService,
+    TradeReviewStore,
+    build_trade_review_prompt,
+    extract_trade_review_response,
+)
+
+
+try:
+    sdk_constants = importlib.import_module("fubon_neo.constant")
+except ImportError:
+    sdk_constants = None
+
+
+TODAY = date(2026, 12, 14)
+NOW_AT = datetime(2026, 12, 14, 14, 15, tzinfo=TAIPEI)
+
+
+def ok(data):
+    return NS(is_success=True, data=data, message=None)
+
+
+def fail(message):
+    return NS(is_success=False, data=None, message=message)
+
+
+class _FakeProcess:
+    def __init__(self, returncode: int, stdout: bytes, stderr: bytes = b""):
+        self.returncode = returncode
+        self._stdout = stdout
+        self._stderr = stderr
+
+    async def communicate(self):
+        return self._stdout, self._stderr
+
+    def kill(self):
+        self.returncode = -9
+
+    async def wait(self):
+        return self.returncode
+
+
+def _sample_5m_kbars(day: date = TODAY) -> dict:
+    # 08:50 .. 13:45 in 5-minute steps
+    dts, o, h, l, c, v = [], [], [], [], [], []
+    base = 23000.0
+    start = datetime(day.year, day.month, day.day, 8, 50, tzinfo=TAIPEI)
+    for i in range(60):
+        at = datetime.fromtimestamp(start.timestamp() + i * 300, tz=TAIPEI)
+        price = base + i * 5.0
+        dts.append(at.isoformat())
+        o.append(price - 2.0)
+        h.append(price + 8.0)
+        l.append(price - 6.0)
+        c.append(price)
+        v.append(100 + i)
+    return {"datetime": dts, "Open": o, "High": h, "Low": l, "Close": c, "Volume": v, "Amount": [0] * len(dts)}
+
+
+def _build_paper_broker_with_readonly_sdk(monkeypatch):
+    broker = Broker(
+        Config(mode="paper"),
+        sdk_factory=Mock(side_effect=AssertionError("Real SDK constructor must not run")),
+    )
+    raw_f = NS(branch_no="9800", account="SECRET_FUT_991122", person_id="A123456789", api_key="secret-api-key")
+    raw_s = NS(branch_no="9800", account="SECRET_STK_884455", person_id="A123456789", cert_password="secret-password")
+    broker.accounts_raw = {
+        ("F", "9800", "SECRET_FUT_991122"): raw_f,
+        ("S", "9800", "SECRET_STK_884455"): raw_s,
+    }
+
+    write_guard = Mock(side_effect=AssertionError("Write API forbidden in Paper read-only review"))
+    broker.place = write_guard
+    broker.mutate = write_guard
+
+    buy_val = sdk_constants.BSAction.Buy if sdk_constants else "Buy"
+    sell_val = sdk_constants.BSAction.Sell if sdk_constants else "Sell"
+    fut_mkt = sdk_constants.FutOptMarketType.Future if sdk_constants else "Future"
+    fut_night_mkt = sdk_constants.FutOptMarketType.FutureNight if sdk_constants else "FutureNight"
+    new_type = sdk_constants.FutOptOrderType.New if sdk_constants else "New"
+    close_type = sdk_constants.FutOptOrderType.Close if sdk_constants else "Close"
+    lmt_type = sdk_constants.FutOptPriceType.Limit if sdk_constants else "Limit"
+    ioc_type = sdk_constants.TimeInForce.IOC if sdk_constants else "IOC"
+    rod_type = sdk_constants.TimeInForce.ROD if sdk_constants else "ROD"
+
+    fut_orders = [
+        NS(
+            date="2026/12/14",
+            seq_no="0001",
+            order_no="fA001",
+            symbol="TMF",
+            expiry_date="202612",
+            buy_sell=buy_val,
+            price=Decimal("23050"),
+            after_price=Decimal("23050"),
+            lot=1,
+            after_lot=1,
+            filled_lot=1,
+            status=50,
+            market_type=fut_mkt,
+            price_type=lmt_type,
+            time_in_force=ioc_type,
+            order_type=new_type,
+            last_time="09:00:05.000",
+            error_message=None,
+        ),
+        NS(
+            date="2026/12/14",
+            seq_no="0002",
+            order_no="fA002",
+            symbol="TMF",
+            expiry_date="202612",
+            buy_sell=sell_val,
+            price=Decimal("23100"),
+            after_price=Decimal("23100"),
+            lot=1,
+            after_lot=1,
+            filled_lot=1,
+            status=50,
+            market_type=fut_mkt,
+            price_type=lmt_type,
+            time_in_force=ioc_type,
+            order_type=close_type,
+            last_time="09:20:05.000",
+            error_message=None,
+        ),
+        NS(
+            date="2026/12/14",
+            seq_no="0003",
+            order_no="fA003",
+            symbol="TMF",
+            expiry_date="202612",
+            buy_sell=buy_val,
+            price=Decimal("23080"),
+            after_price=Decimal("23080"),
+            lot=1,
+            after_lot=0,
+            filled_lot=0,
+            status=30,
+            market_type=fut_mkt,
+            price_type=lmt_type,
+            time_in_force=rod_type,
+            order_type=new_type,
+            last_time="09:25:00.000",
+            error_message="",
+        ),
+    ]
+
+    # One trade uses filled_lots (SDK docs), second uses filled_lot (fixture variant)
+    def fut_filled(_raw, mkt, _start, _end):
+        if mkt == fut_mkt:
+            return ok(
+                [
+                    NS(
+                        date="2026/12/14",
+                        symbol="TMF",
+                        expiry_date="202612",
+                        buy_sell=buy_val,
+                        filled_no="fn1",
+                        order_no="fA001",
+                        filled_lots=1,
+                        filled_price=Decimal("23050"),
+                        order_type=new_type,
+                        filled_time="09:00:05.120",
+                    ),
+                    NS(
+                        date="2026/12/14",
+                        symbol="TMF",
+                        expiry_date="202612",
+                        buy_sell=sell_val,
+                        filled_no="fn2",
+                        order_no="fA002",
+                        filled_lot=1,
+                        filled_price=Decimal("23100"),
+                        order_type=close_type,
+                        filled_time="09:20:05.300",
+                    ),
+                ]
+            )
+        if mkt == fut_night_mkt:
+            return fail("查無資料")
+        return ok([])
+
+    futopt = NS(
+        convert_symbol=lambda sym, exp, **_kw: f"{sym}L6" if sym == "TMF" and exp == "202612" else f"{sym}{exp}",
+        get_order_results=Mock(return_value=ok(fut_orders)),
+        order_history=Mock(return_value=ok(fut_orders)),
+        filled_history=Mock(side_effect=fut_filled),
+        place_order=write_guard,
+        cancel_order=write_guard,
+        modify_price=write_guard,
+        modify_lot=write_guard,
+        batch_place_order=write_guard,
+        multi_condition=write_guard,
+        trail_profit=write_guard,
+    )
+    futopt_accounting = NS(
+        close_position_record=Mock(
+            return_value=ok(
+                [
+                    NS(
+                        date="2026/12/14",
+                        symbol="TMF",
+                        expiry_date="202612",
+                        buy_sell=sell_val,
+                        price=Decimal("23100"),
+                        orig_lots=1,
+                        transaction_fee=20.0,
+                        tax=5.0,
+                    )
+                ]
+            )
+        ),
+        query_single_position=Mock(return_value=ok([])),
+        query_margin_equity=Mock(
+            return_value=ok(
+                [
+                    NS(
+                        currency="NTD",
+                        yesterday_equity=Decimal("500000"),
+                        today_equity=Decimal("500475"),
+                        available_margin=Decimal("500475"),
+                        initial_margin=Decimal("0"),
+                        maintenance_margin=Decimal("0"),
+                        risk_index=Decimal("0"),
+                        fut_realized_pnl=Decimal("500"),
+                        fut_unrealized_pnl=Decimal("0"),
+                        opt_pnl=Decimal("0"),
+                        today_trading_fee=Decimal("20"),
+                        today_trading_tax=Decimal("5"),
+                        buy_lot=1,
+                        sell_lot=1,
+                    )
+                ]
+            )
+        ),
+    )
+
+    stock = NS(
+        get_order_results=Mock(
+            return_value=ok(
+                [
+                    NS(
+                        date="2026/12/14",
+                        seq_no="s01",
+                        order_no="sA01",
+                        stock_no="2330",
+                        buy_sell=buy_val,
+                        price=Decimal("1000"),
+                        after_price=Decimal("1000"),
+                        quantity=1000,
+                        after_qty=1000,
+                        filled_qty=1000,
+                        status=50,
+                        last_time="10:00:00.000",
+                    )
+                ]
+            )
+        ),
+        order_history=Mock(return_value=ok([])),
+        filled_history=Mock(
+            return_value=ok(
+                [
+                    NS(
+                        date="2026/12/14",
+                        stock_no="2330",
+                        buy_sell=buy_val,
+                        filled_qty=1000,
+                        filled_price=Decimal("1000"),
+                        filled_no="sf1",
+                        order_no="sA01",
+                        filled_time="10:00:01.000",
+                    )
+                ]
+            )
+        ),
+        place_order=write_guard,
+        cancel_order=write_guard,
+        modify_price=write_guard,
+        modify_quantity=write_guard,
+        batch_place_order=write_guard,
+        multi_condition=write_guard,
+        trail_profit=write_guard,
+    )
+    accounting = NS(
+        realized_gains_and_loses=Mock(return_value=fail("查無資料")),
+        unrealized_gains_and_loses=Mock(
+            return_value=ok(
+                [
+                    NS(
+                        stock_no="2330",
+                        buy_sell=buy_val,
+                        cost_price=Decimal("1000"),
+                        today_qty=1000,
+                        unrealized_profit=Decimal("5000"),
+                        unrealized_loss=Decimal("0"),
+                    )
+                ]
+            )
+        ),
+        bank_remain=Mock(side_effect=ValueError("交割銀行不在支援範圍")),
+    )
+
+    broker.sdk = NS(
+        stock=stock,
+        futopt=futopt,
+        accounting=accounting,
+        futopt_accounting=futopt_accounting,
+        shutdown=Mock(),
+    )
+    monkeypatch.setattr(broker, "kbars", lambda *a, **kw: _sample_5m_kbars())
+    return broker, write_guard
+
+
+def test_paper_mode_reads_real_broker_readonly_with_sdk_constants_and_partial_warning(monkeypatch, tmp_path):
+    broker, write_guard = _build_paper_broker_with_readonly_sdk(monkeypatch)
+    analyzer = ChartAnalyzer(binary_finder=lambda _n, _e: None)
+    store = TradeReviewStore(ResearchStore(tmp_path / "research.db"))
+    service = TradeReviewService(broker, analyzer, store, clock=lambda: NOW_AT)
+
+    # Paper trading accounts must remain LOCAL/PAPER-*
+    paper_rows = broker.account_rows()
+    assert all(r["broker_id"] == "LOCAL" for r in paper_rows)
+
+    accts = service.accounts()
+    assert accts["mode"] == "paper"
+    assert accts["can_trade_broker"] is False
+    assert accts["default_source"] == "broker"
+    assert {a["account_id"] for a in accts["broker_accounts"]} == {"SECRET_FUT_991122", "SECRET_STK_884455"}
+    assert all(a["environment"] == "production-readonly" for a in accts["broker_accounts"])
+
+    snap = service.daily_summary(DailyTradeSummaryRequest(source="broker"))
+    assert snap["read_only"] is True
+    assert snap["date"] == "2026-12-14"
+    # Partial failure on bank_remain must become a warning without losing other sections
+    assert any("交割銀行不在支援範圍" in w for w in snap["warnings"])
+    assert snap["section_status"]["S:9800:SECRET_STK_884455:equity"] == "unavailable"
+
+    # Metrics: 4 orders (3 fut + 1 stk), 1 cancelled, 3 fills (2 TMFL6 + 1 2330), 1 round trip
+    m = snap["metrics"]
+    assert m["order_count"] == 4
+    assert m["cancelled_order_count"] == 1
+    assert m["cancel_rate"] == 0.25
+    assert m["fill_count"] == 3
+    assert m["round_trip_count"] == 1
+    assert m["unmatched_fills_count"] == 1  # 2330 buy held
+    assert m["win_count"] == 1 and m["win_rate"] == 1.0
+    assert m["estimated_intraday_gross_pnl"] == 500.0  # (23100 - 23050) * 1 * 10
+    assert m["authoritative_realized_pnl"] == 500.0
+    assert m["authoritative_unrealized_pnl"] == 5000.0
+    assert m["total_fee"] == 20.0
+    assert m["total_tax"] == 5.0
+
+    # Round trip holding time & market context enrichment
+    rt = snap["round_trips"][0]
+    assert rt["code"] == "TMFL6"
+    assert rt["direction"] == "long"
+    assert rt["points"] == 50.0
+    assert rt["holding_minutes"] == 20.0
+    assert any(ctx["code"] == "TMFL6" for ctx in snap["market_context"])
+    tmf_fill = next(f for f in snap["fills"] if f["code"] == "TMFL6" and f["side"] == "Buy")
+    assert "range_pct" in tmf_fill
+    assert tmf_fill["after_15m_move"] is not None
+
+    # Privacy check: real broker IDs, account IDs, person IDs, and secrets NEVER enter LLM prompts
+    snap_with_leaky_msg = json.loads(json.dumps(snap))
+    snap_with_leaky_msg["orders"][2]["message"] = "帳戶 9800-SECRET_FUT_991122 額度檢查"
+    snap_with_leaky_msg["warnings"].append("SECRET_STK_884455 警告")
+    sys_prompt, user_prompt = build_trade_review_prompt(
+        snap_with_leaky_msg,
+        focus="comprehensive",
+        user_notes="守紀律 SECRET_FUT_991122",
+    )
+    combined_prompt = f"{sys_prompt}\n{user_prompt}"
+    for secret in ("SECRET_FUT_991122", "SECRET_STK_884455", "9800", "A123456789", "secret-api-key", "secret-password"):
+        assert secret not in combined_prompt
+    assert "期權帳戶 #1" in combined_prompt
+    assert "證券帳戶 #1" in combined_prompt
+    assert "請勿呼叫任何工具" in combined_prompt
+    write_guard.assert_not_called()
+
+
+def test_rate_limit_retry_once_and_past_date_omits_live_positions(monkeypatch, tmp_path):
+    broker, _ = _build_paper_broker_with_readonly_sdk(monkeypatch)
+    sleeps: list[float] = []
+    fake_now = {"t": 100.0}
+    monkeypatch.setattr("fubon_bridge.trade_review.time.monotonic", lambda: fake_now["t"])
+
+    def fake_sleep(s: float):
+        sleeps.append(s)
+        fake_now["t"] += max(float(s), 0.01)
+
+    monkeypatch.setattr("fubon_bridge.trade_review.time.sleep", fake_sleep)
+
+    # Simulate transient Fubon traffic throttle on first get_order_results call
+    calls = {"n": 0}
+    orig_fut = broker.sdk.futopt.get_order_results.return_value
+
+    def throttled(_raw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return fail("業務系統流量控管，請稍候再試")
+        return orig_fut
+
+    broker.sdk.futopt.get_order_results = Mock(side_effect=throttled)
+    analyzer = ChartAnalyzer(binary_finder=lambda _n, _e: None)
+    service = TradeReviewService(broker, analyzer, TradeReviewStore(ResearchStore(tmp_path / "r.db")), clock=lambda: NOW_AT)
+
+    snap_today = service.daily_summary(DailyTradeSummaryRequest(source="broker", include_market_context=False))
+    assert calls["n"] == 2
+    assert len(sleeps) >= 1
+    assert snap_today["metrics"]["order_count"] == 4
+
+    # Past date (> 2 days ago): skips futopt.order_history AND omits live positions/equity
+    broker.sdk.futopt_accounting.query_single_position.reset_mock()
+    broker.sdk.futopt_accounting.query_margin_equity.reset_mock()
+    broker.sdk.accounting.unrealized_gains_and_loses.reset_mock()
+    broker.sdk.accounting.bank_remain.reset_mock()
+
+    snap_past = service.daily_summary(
+        DailyTradeSummaryRequest(date=date(2026, 12, 10), source="broker", include_market_context=False)
+    )
+    assert snap_past["is_today"] is False
+    assert snap_past["positions"] == []
+    assert snap_past["equities"] == []
+    assert any("期權委託歷史僅支援最近兩日" in w for w in snap_past["warnings"])
+    broker.sdk.futopt_accounting.query_single_position.assert_not_called()
+    broker.sdk.futopt_accounting.query_margin_equity.assert_not_called()
+    broker.sdk.accounting.unrealized_gains_and_loses.assert_not_called()
+    broker.sdk.accounting.bank_remain.assert_not_called()
+
+
+def test_paper_source_reads_local_paper_book_and_fifo_metrics(tmp_path):
+    research = ResearchStore(tmp_path / "paper.db")
+    broker = Broker(Config(mode="demo"))
+    acct_f = next(a for a in broker.account_rows() if a["account_type"] == "F")
+    contract = {"code": "TMFL6", "security_type": "FUT", "multiplier": 10, "currency": "TWD", "reference": 23000}
+
+    # Execute 3 fills in PaperBook: win (+500), loss (-300), overnight open (+0)
+    t0 = NOW_AT.replace(hour=9, minute=5).timestamp()
+    t1 = NOW_AT.replace(hour=9, minute=15).timestamp()
+    t2 = NOW_AT.replace(hour=9, minute=30).timestamp()
+    t3 = NOW_AT.replace(hour=9, minute=40).timestamp()
+
+    broker.paper.orders = {
+        "p1": {
+            "contract": contract,
+            "order": {"id": "p1", "ordno": "p1", "seqno": "p1", "account": acct_f, "action": "Buy", "price": 23000, "quantity": 1, "price_type": "LMT", "order_type": "IOC", "octype": "New"},
+            "status": {"id": "p1", "status": "Filled", "order_ts": t0, "order_quantity": 1, "deal_quantity": 1, "cancel_quantity": 0, "modified_price": 23000, "msg": "", "deals": [{"seq": "d1", "price": 23000, "quantity": 1, "ts": t0, "fee": 20, "tax": 5}]},
+            "paper": {"cost": {"configured": True}, "day": TODAY.isoformat(), "filledDay": TODAY.isoformat(), "fee": 20, "tax": 5, "realizedGross": 0},
+        },
+        "p2": {
+            "contract": contract,
+            "order": {"id": "p2", "ordno": "p2", "seqno": "p2", "account": acct_f, "action": "Sell", "price": 23050, "quantity": 1, "price_type": "LMT", "order_type": "IOC", "octype": "Cover"},
+            "status": {"id": "p2", "status": "Filled", "order_ts": t1, "order_quantity": 1, "deal_quantity": 1, "cancel_quantity": 0, "modified_price": 23050, "msg": "", "deals": [{"seq": "d2", "price": 23050, "quantity": 1, "ts": t1, "fee": 20, "tax": 5}]},
+            "paper": {"cost": {"configured": True}, "day": TODAY.isoformat(), "filledDay": TODAY.isoformat(), "fee": 20, "tax": 5, "realizedGross": 500},
+        },
+        "p3": {
+            "contract": contract,
+            "order": {"id": "p3", "ordno": "p3", "seqno": "p3", "account": acct_f, "action": "Sell", "price": 23060, "quantity": 1, "price_type": "LMT", "order_type": "IOC", "octype": "New"},
+            "status": {"id": "p3", "status": "Filled", "order_ts": t2, "order_quantity": 1, "deal_quantity": 1, "cancel_quantity": 0, "modified_price": 23060, "msg": "", "deals": [{"seq": "d3", "price": 23060, "quantity": 1, "ts": t2, "fee": 20, "tax": 5}]},
+            "paper": {"cost": {"configured": True}, "day": TODAY.isoformat(), "filledDay": TODAY.isoformat(), "fee": 20, "tax": 5, "realizedGross": 0},
+        },
+        "p4": {
+            "contract": contract,
+            "order": {"id": "p4", "ordno": "p4", "seqno": "p4", "account": acct_f, "action": "Buy", "price": 23090, "quantity": 1, "price_type": "LMT", "order_type": "IOC", "octype": "Cover"},
+            "status": {"id": "p4", "status": "Filled", "order_ts": t3, "order_quantity": 1, "deal_quantity": 1, "cancel_quantity": 0, "modified_price": 23090, "msg": "", "deals": [{"seq": "d4", "price": 23090, "quantity": 1, "ts": t3, "fee": 20, "tax": 5}]},
+            "paper": {"cost": {"configured": True}, "day": TODAY.isoformat(), "filledDay": TODAY.isoformat(), "fee": 20, "tax": 5, "realizedGross": -300},
+        },
+    }
+
+    service = TradeReviewService(broker, ChartAnalyzer(binary_finder=lambda _n, _e: None), TradeReviewStore(research), clock=lambda: NOW_AT)
+    snap = service.daily_summary(DailyTradeSummaryRequest(source="paper", include_market_context=False))
+    m = snap["metrics"]
+    assert snap["source"] == "paper"
+    assert m["round_trip_count"] == 2
+    assert m["win_count"] == 1 and m["loss_count"] == 1 and m["win_rate"] == 0.5
+    assert m["profit_factor"] == round(500.0 / 300.0, 2)
+    assert m["max_consecutive_losses"] == 1
+    assert m["largest_win_gross"] == 500.0
+    assert m["largest_loss_gross"] == -300.0
+    assert m["avg_holding_minutes"] == 10.0
+    assert m["total_fee"] == 80.0
+    assert m["total_tax"] == 20.0
+    assert m["authoritative_realized_pnl"] == 100.0  # 200 gross - 80 fee - 20 tax
+
+
+def test_ai_review_execution_persistence_empty_guard_and_http_security(monkeypatch, tmp_path):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestReviewKey0001")
+    broker, write_guard = _build_paper_broker_with_readonly_sdk(monkeypatch)
+    review_json = {
+        "grade": "B",
+        "verdict": "早盤 **TMFL6** 順勢抱單獲利 **+500** 元，唯後續撤單略多需留意。",
+        "strengths": ["09:00 **23,050** 進場持有 20 分鐘於 **23,100** 獲利出場"],
+        "issues": ["09:25 掛單未成撤單，撤單率 **25%**"],
+        "trade_notes": [{"symbol": "TMFL6", "time_range": "09:00 ~ 09:20", "tag": "good", "comment": "順勢持有達標"}],
+        "action_items": ["進場前先確認委託價位避免反覆撤單"],
+    }
+
+    async def fake_agy(*cmd, **_kw):
+        if len(cmd) >= 2 and cmd[1] == "models":
+            return _FakeProcess(0, b"gemini-4-neon-low\tGemini 4 Neon (Low)\n")
+        return _FakeProcess(
+            0,
+            json.dumps(
+                {
+                    "status": "SUCCESS",
+                    "response": "```json\n" + json.dumps(review_json, ensure_ascii=False) + "\n```\n\n整體表現穩健。",
+                    "duration_seconds": 1.25,
+                }
+            ).encode("utf-8"),
+        )
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_agy)
+    analyzer = ChartAnalyzer(
+        binary_finder=lambda name, _e: "/usr/local/bin/agy" if name == "agy" else None,
+        http_client_factory=lambda timeout: httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(
+                    200,
+                    json={"candidates": [{"content": {"parts": [{"text": "## 純 Markdown 檢討\n今日表現尚可。"}]}}]},
+                )
+            ),
+            timeout=timeout,
+        ),
+    )
+
+    research = ResearchStore(tmp_path / "research.db")
+    store = TradeReviewStore(research)
+    service = TradeReviewService(broker, analyzer, store, clock=lambda: NOW_AT)
+
+    app = create_app(
+        Config(mode="demo"),
+        research_store=research,
+        passkey_store=PasskeyStore(tmp_path / "passkeys.db"),
+        chart_analyzer=analyzer,
+        trade_reviewer=service,
+    )
+
+    with TestClient(app) as client:
+        # 1. Security: unauthenticated 401
+        assert client.get("/api/v1/trades/accounts").status_code == 401
+        assert client.post("/api/v1/trades/daily-summary", json={"source": "broker"}).status_code == 401
+        assert client.post("/api/v1/ai/trade-review", json={"source": "broker"}).status_code == 401
+        assert client.get("/api/v1/ai/trade-reviews").status_code == 401
+        assert client.delete("/api/v1/ai/trade-reviews/missing1234", headers={"Content-Type": "application/json"}).status_code == 401
+
+        auth = {"Authorization": f"Bearer {app.state.session.issue()}"}
+
+        # 2. Origin & Content-Type guards (including DELETE requiring application/json)
+        assert client.get("/api/v1/trades/accounts", headers=auth | {"Origin": "http://127.0.0.1:9999"}).status_code == 403
+        assert client.post("/api/v1/trades/daily-summary", headers=auth, content="raw").status_code == 415
+        assert client.delete("/api/v1/ai/trade-reviews/abc12345", headers=auth).status_code == 415
+
+        # 3. Run AGY review + verify persistence
+        res = client.post(
+            "/api/v1/ai/trade-review",
+            headers=auth,
+            json={"source": "broker", "provider": "agy", "model": "gemini-4-neon", "effort": "low", "focus": "comprehensive"},
+        )
+        assert res.status_code == 200, res.text
+        created = res.json()
+        assert created["review"]["grade"] == "B"
+        assert created["analysis"] == "整體表現穩健。"
+        assert created["read_only"] is True
+
+        # 4. Run Gemini API fallback pure markdown (save=False)
+        res_api = client.post(
+            "/api/v1/ai/trade-review",
+            headers=auth,
+            json={"source": "broker", "provider": "gemini_api", "save": False},
+        )
+        assert res_api.status_code == 200
+        assert res_api.json()["review"] is None
+        assert "純 Markdown 檢討" in res_api.json()["analysis"]
+
+        # 5. History list & delete & 404
+        listed = client.get("/api/v1/ai/trade-reviews", headers=auth)
+        assert listed.status_code == 200
+        items = listed.json()
+        assert len(items) == 1 and items[0]["id"] == created["id"]
+
+        deleted = client.delete(f"/api/v1/ai/trade-reviews/{created['id']}", headers=auth | {"Content-Type": "application/json"})
+        assert deleted.status_code == 200 and deleted.json()["deleted"] is True
+
+        missing = client.delete(f"/api/v1/ai/trade-reviews/{created['id']}", headers=auth | {"Content-Type": "application/json"})
+        assert missing.status_code == 404
+
+        # 6. Empty-day 400 guard (Paper source has no trades on 2026-12-10) -> never invokes AI
+        llm_spy = Mock(side_effect=AssertionError("AI should not run on empty day"))
+        monkeypatch.setattr(analyzer, "run_text_prompt", llm_spy)
+        empty_res = client.post(
+            "/api/v1/ai/trade-review",
+            headers=auth,
+            json={"source": "paper", "date": "2026-12-10"},
+        )
+        assert empty_res.status_code == 400
+        assert "查無任何委託" in empty_res.json()["detail"]
+        llm_spy.assert_not_called()
+
+    write_guard.assert_not_called()
+
+
+def test_extract_trade_review_response_variants():
+    structured, rem = extract_trade_review_response('{"grade":"a+","verdict":"良好","strengths":["停損果斷"]}')
+    assert structured is not None
+    assert structured["grade"] == "A"
+    assert structured["strengths"] == ["停損果斷"]
+    assert rem == ""
+
+    none_structured, raw_md = extract_trade_review_response("### 無 JSON\n純文字檢討")
+    assert none_structured is None
+    assert raw_md == "### 無 JSON\n純文字檢討"

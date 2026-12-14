@@ -1,0 +1,1323 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import {
+    AlertTriangle,
+    Check,
+    ChevronDown,
+    ChevronUp,
+    ClipboardList,
+    Copy,
+    History,
+    Loader2,
+    RefreshCw,
+    ShieldAlert,
+    Sparkles,
+    Trash2,
+    X,
+} from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { SelectControl, SelectOption } from '@/components/ui/select-control';
+import { TerminalDialog } from './terminal-dialog';
+import { cn } from '@/lib/utils';
+import {
+    CHART_AI_EFFORT_OPTIONS,
+    fetchChartAiProviders,
+    loadChartAiPrefs,
+    resolveModelAndEffort,
+    saveChartAiPrefs,
+    type ChartAiConcreteProviderId,
+    type ChartAiEffort,
+    type ChartAiPrefs,
+    type ChartAiProviderId,
+    type ChartAiProviderInfo,
+    type ChartAiProvidersResponse,
+} from '../lib/chart-ai';
+import {
+    deleteTradeReview,
+    fetchDailyTradeSummary,
+    fetchTradeReviewAccounts,
+    fetchTradeReviews,
+    formatTradeReviewForCopy,
+    requestTradeReview,
+    TRADE_REVIEW_FOCUS_OPTIONS,
+    type DailyTradeSnapshot,
+    type NativeAccountSelector,
+    type TradeReviewAccount,
+    type TradeReviewAccountsResponse,
+    type TradeReviewFocus,
+    type TradeReviewResponse,
+    type TradeSource,
+} from '../lib/trade-review';
+import { maskAccountId, maskMoney, revealText, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
+import { fmtMoney, fmtPrice, fmtSigned } from '../lib/utils/format';
+import { todayStr } from '../lib/utils/date';
+import * as dialogStyles from './chart-ai-dialog.css';
+import * as styles from './trade-review-workspace.css';
+
+const DEFAULT_MODEL_VALUE = '__default__';
+const ALL_ACCOUNTS_VALUE = '__all__';
+
+type DetailTab = 'fills' | 'round_trips' | 'orders' | 'positions';
+
+function accountKeyOf(acc: NativeAccountSelector): string {
+    return `${acc.account_type}:${acc.broker_id}:${acc.account_id}`;
+}
+
+export interface TradeReviewController {
+    accountsResp: TradeReviewAccountsResponse | null;
+    accountsError: string | null;
+    source: TradeSource;
+    setSource: (source: TradeSource) => void;
+    date: string;
+    setDate: (date: string) => void;
+    accountKey: string;
+    setAccountKey: (key: string) => void;
+    availableAccounts: TradeReviewAccount[];
+    includeMarketContext: boolean;
+    setIncludeMarketContext: (value: boolean) => void;
+    focus: TradeReviewFocus;
+    setFocus: (focus: TradeReviewFocus) => void;
+    userNotes: string;
+    setUserNotes: (notes: string) => void;
+    prefs: ChartAiPrefs;
+    updatePrefs: (updater: (prev: ChartAiPrefs) => ChartAiPrefs) => void;
+    providersResp: ChartAiProvidersResponse | null;
+    providersError: string | null;
+    loadingProviders: boolean;
+    snapshot: DailyTradeSnapshot | null;
+    loadingSummary: boolean;
+    summaryError: string | null;
+    refreshSummary: (force?: boolean) => void;
+    review: TradeReviewResponse | null;
+    selectReview: (item: TradeReviewResponse) => void;
+    analyzing: boolean;
+    elapsedSec: number;
+    reviewError: string | null;
+    failedProvider: ChartAiConcreteProviderId | null;
+    runReview: (overrideProvider?: ChartAiProviderId) => void;
+    cancelReview: () => void;
+    history: TradeReviewResponse[];
+    loadingHistory: boolean;
+    removeHistoryItem: (id: string) => void;
+}
+
+export function useTradeReviewController({ active }: { active: boolean }): TradeReviewController {
+    const [accountsResp, setAccountsResp] = useState<TradeReviewAccountsResponse | null>(null);
+    const [accountsError, setAccountsError] = useState<string | null>(null);
+    const [source, setSourceState] = useState<TradeSource>('broker');
+    const [sourceInitialized, setSourceInitialized] = useState(false);
+    const [date, setDate] = useState<string>(() => todayStr());
+    const [accountKey, setAccountKey] = useState<string>(ALL_ACCOUNTS_VALUE);
+    const [includeMarketContext, setIncludeMarketContext] = useState(true);
+    const [focus, setFocus] = useState<TradeReviewFocus>('comprehensive');
+    const [userNotes, setUserNotes] = useState('');
+    const [prefs, setPrefs] = useState<ChartAiPrefs>(loadChartAiPrefs);
+
+    const [providersResp, setProvidersResp] = useState<ChartAiProvidersResponse | null>(null);
+    const [providersError, setProvidersError] = useState<string | null>(null);
+    const [loadingProviders, setLoadingProviders] = useState(false);
+
+    const [snapshot, setSnapshot] = useState<DailyTradeSnapshot | null>(null);
+    const [loadingSummary, setLoadingSummary] = useState(false);
+    const [summaryError, setSummaryError] = useState<string | null>(null);
+
+    const [review, setReview] = useState<TradeReviewResponse | null>(null);
+    const [analyzing, setAnalyzing] = useState(false);
+    const [elapsedSec, setElapsedSec] = useState(0);
+    const [reviewError, setReviewError] = useState<string | null>(null);
+    const [failedProvider, setFailedProvider] = useState<ChartAiConcreteProviderId | null>(null);
+
+    const [history, setHistory] = useState<TradeReviewResponse[]>([]);
+    const [loadingHistory, setLoadingHistory] = useState(false);
+
+    const summaryAbortRef = useRef<AbortController | null>(null);
+    const reviewAbortRef = useRef<AbortController | null>(null);
+    const sourceInitializedRef = useRef(false);
+
+    const updatePrefs = useCallback((updater: (prev: ChartAiPrefs) => ChartAiPrefs) => {
+        setPrefs((prev) => {
+            const next = updater(prev);
+            saveChartAiPrefs(next);
+            return next;
+        });
+    }, []);
+
+    const setSource = useCallback((next: TradeSource) => {
+        sourceInitializedRef.current = true;
+        setSourceInitialized(true);
+        setSourceState(next);
+        setAccountKey(ALL_ACCOUNTS_VALUE);
+        setReview(null);
+        setReviewError(null);
+    }, []);
+
+    const availableAccounts = useMemo(() => {
+        if (!accountsResp) return [];
+        return source === 'broker' ? accountsResp.broker_accounts : accountsResp.paper_accounts;
+    }, [accountsResp, source]);
+
+    const selectedAccount = useMemo<NativeAccountSelector | null>(() => {
+        if (accountKey === ALL_ACCOUNTS_VALUE) return null;
+        const found = availableAccounts.find((a) => accountKeyOf(a) === accountKey);
+        return found ? { account_type: found.account_type, broker_id: found.broker_id, account_id: found.account_id } : null;
+    }, [accountKey, availableAccounts]);
+
+    useEffect(() => {
+        if (accountKey !== ALL_ACCOUNTS_VALUE && !availableAccounts.some((a) => accountKeyOf(a) === accountKey)) {
+            setAccountKey(ALL_ACCOUNTS_VALUE);
+        }
+    }, [accountKey, availableAccounts]);
+
+    // Bootstrap accounts, AI providers, and saved history when activated.
+    useEffect(() => {
+        if (!active) return;
+        const controller = new AbortController();
+
+        setAccountsError(null);
+        void fetchTradeReviewAccounts(controller.signal)
+            .then((data) => {
+                if (controller.signal.aborted) return;
+                setAccountsResp(data);
+                if (!sourceInitializedRef.current) {
+                    sourceInitializedRef.current = true;
+                    setSourceState(data.default_source);
+                    setSourceInitialized(true);
+                }
+            })
+            .catch((err) => {
+                if (controller.signal.aborted) return;
+                if (err instanceof Error && err.name === 'AbortError') return;
+                setAccountsError(err instanceof Error ? err.message : String(err));
+            });
+
+        setLoadingProviders(true);
+        setProvidersError(null);
+        void fetchChartAiProviders(controller.signal)
+            .then((data) => {
+                if (controller.signal.aborted) return;
+                setProvidersResp(data);
+                setLoadingProviders(false);
+            })
+            .catch((err) => {
+                if (controller.signal.aborted) return;
+                setLoadingProviders(false);
+                if (err instanceof Error && err.name === 'AbortError') return;
+                setProvidersError(err instanceof Error ? err.message : String(err));
+            });
+
+        setLoadingHistory(true);
+        void fetchTradeReviews(20, controller.signal)
+            .then((rows) => {
+                if (controller.signal.aborted) return;
+                setHistory(rows);
+                setLoadingHistory(false);
+            })
+            .catch(() => {
+                if (!controller.signal.aborted) setLoadingHistory(false);
+            });
+
+        return () => controller.abort();
+    }, [active]);
+
+    const loadSummary = useCallback((forceRefresh = false) => {
+        if (!active) return;
+        summaryAbortRef.current?.abort();
+        const controller = new AbortController();
+        summaryAbortRef.current = controller;
+
+        setLoadingSummary(true);
+        setSummaryError(null);
+        void fetchDailyTradeSummary(
+            {
+                date,
+                source,
+                account: selectedAccount,
+                include_market_context: includeMarketContext,
+                refresh: forceRefresh,
+            },
+            controller.signal,
+        )
+            .then((data) => {
+                if (summaryAbortRef.current !== controller) return;
+                setSnapshot(data);
+                setLoadingSummary(false);
+            })
+            .catch((err) => {
+                if (summaryAbortRef.current !== controller) return;
+                if (err instanceof Error && err.name === 'AbortError') return;
+                setSummaryError(err instanceof Error ? err.message : String(err));
+                setSnapshot(null);
+                setLoadingSummary(false);
+            });
+    }, [active, date, includeMarketContext, selectedAccount, source]);
+
+    useEffect(() => {
+        if (!active || !sourceInitialized) return;
+        loadSummary(false);
+        return () => summaryAbortRef.current?.abort();
+    }, [active, loadSummary, sourceInitialized]);
+
+    useEffect(() => {
+        if (!analyzing) {
+            setElapsedSec(0);
+            return;
+        }
+        const started = Date.now();
+        const timer = window.setInterval(() => {
+            setElapsedSec(Math.floor((Date.now() - started) / 1000));
+        }, 500);
+        return () => window.clearInterval(timer);
+    }, [analyzing]);
+
+    useEffect(() => () => {
+        summaryAbortRef.current?.abort();
+        reviewAbortRef.current?.abort();
+    }, []);
+
+    const cancelReview = useCallback(() => {
+        reviewAbortRef.current?.abort();
+        setAnalyzing(false);
+    }, []);
+
+    const runReview = useCallback((overrideProvider?: ChartAiProviderId) => {
+        reviewAbortRef.current?.abort();
+        const controller = new AbortController();
+        reviewAbortRef.current = controller;
+
+        const targetProvider = overrideProvider ?? prefs.provider;
+        const concreteProviderId: ChartAiConcreteProviderId | null = targetProvider === 'auto'
+            ? (providersResp?.default_provider ?? null)
+            : targetProvider;
+        const targetInfo = concreteProviderId
+            ? providersResp?.providers.find((p) => p.id === concreteProviderId) ?? null
+            : null;
+        const resolved = resolveModelAndEffort(
+            targetInfo,
+            concreteProviderId ? (prefs.modelByProvider[concreteProviderId] ?? '') : '',
+            prefs.effort,
+        );
+
+        setAnalyzing(true);
+        setReviewError(null);
+        setFailedProvider(null);
+
+        void requestTradeReview(
+            {
+                date,
+                source,
+                account: selectedAccount,
+                include_market_context: includeMarketContext,
+                focus,
+                user_notes: userNotes,
+                provider: targetProvider,
+                model: resolved.model,
+                effort: resolved.effectiveEffort,
+                save: true,
+            },
+            controller.signal,
+        )
+            .then((result) => {
+                if (reviewAbortRef.current !== controller) return;
+                setReview(result);
+                setHistory((prev) => [result, ...prev.filter((item) => item.id !== result.id)].slice(0, 20));
+                setAnalyzing(false);
+            })
+            .catch((err) => {
+                if (reviewAbortRef.current !== controller) return;
+                if (err instanceof Error && err.name === 'AbortError') return;
+                setReviewError(err instanceof Error ? err.message : String(err));
+                setFailedProvider(concreteProviderId);
+                setAnalyzing(false);
+            });
+    }, [date, focus, includeMarketContext, prefs, providersResp, selectedAccount, source, userNotes]);
+
+    const removeHistoryItem = useCallback((id: string) => {
+        void deleteTradeReview(id)
+            .then(() => {
+                setHistory((prev) => prev.filter((item) => item.id !== id));
+                setReview((prev) => (prev?.id === id ? null : prev));
+            })
+            .catch((err) => {
+                setReviewError(err instanceof Error ? err.message : String(err));
+            });
+    }, []);
+
+    return {
+        accountsResp,
+        accountsError,
+        source,
+        setSource,
+        date,
+        setDate,
+        accountKey,
+        setAccountKey,
+        availableAccounts,
+        includeMarketContext,
+        setIncludeMarketContext,
+        focus,
+        setFocus,
+        userNotes,
+        setUserNotes,
+        prefs,
+        updatePrefs,
+        providersResp,
+        providersError,
+        loadingProviders,
+        snapshot,
+        loadingSummary,
+        summaryError,
+        refreshSummary: loadSummary,
+        review,
+        selectReview: setReview,
+        analyzing,
+        elapsedSec,
+        reviewError,
+        failedProvider,
+        runReview,
+        cancelReview,
+        history,
+        loadingHistory,
+        removeHistoryItem,
+    };
+}
+
+function hasSnapshotActivity(snapshot: DailyTradeSnapshot | null): boolean {
+    if (!snapshot) return false;
+    return (
+        snapshot.orders.length > 0
+        || snapshot.fills.length > 0
+        || snapshot.close_records.length > 0
+        || snapshot.realized_rows.length > 0
+        || snapshot.positions.length > 0
+    );
+}
+
+function dirTone(value: number | null | undefined): 'up' | 'down' | 'neutral' {
+    if (value === null || value === undefined || !Number.isFinite(value) || value === 0) return 'neutral';
+    return value > 0 ? 'up' : 'down';
+}
+
+export function TradeReviewView({
+    controller,
+    compact = false,
+    expanded = false,
+}: {
+    controller: TradeReviewController;
+    compact?: boolean;
+    expanded?: boolean;
+}) {
+    const priv = usePrivacyMode();
+    const privMoney = usePrivacyMoney();
+    const [detailTab, setDetailTab] = useState<DetailTab>('fills');
+    const [showTables, setShowTables] = useState(true);
+    const [showDetails, setShowDetails] = useState(false);
+    const [showHistory, setShowHistory] = useState(false);
+    const [copied, setCopied] = useState(false);
+    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => () => {
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    }, []);
+
+    const {
+        accountsResp,
+        accountsError,
+        source,
+        setSource,
+        date,
+        setDate,
+        accountKey,
+        setAccountKey,
+        availableAccounts,
+        includeMarketContext,
+        setIncludeMarketContext,
+        focus,
+        setFocus,
+        userNotes,
+        setUserNotes,
+        prefs,
+        updatePrefs,
+        providersResp,
+        providersError,
+        loadingProviders,
+        snapshot,
+        loadingSummary,
+        summaryError,
+        refreshSummary,
+        review,
+        selectReview,
+        analyzing,
+        elapsedSec,
+        reviewError,
+        failedProvider,
+        runReview,
+        cancelReview,
+        history,
+        loadingHistory,
+        removeHistoryItem,
+    } = controller;
+
+    const knownAccountIds = useMemo(() => {
+        if (!accountsResp) return [];
+        return [...accountsResp.broker_accounts, ...accountsResp.paper_accounts].flatMap((a) => [a.account_id, a.broker_id]);
+    }, [accountsResp]);
+
+    const sanitizeText = useCallback(
+        (text: string) => revealText(text, { priv, privMoney, accountIds: knownAccountIds }),
+        [knownAccountIds, priv, privMoney],
+    );
+
+    const resolvedProviderInfo: ChartAiProviderInfo | null = useMemo(() => {
+        if (!providersResp) return null;
+        const targetId = prefs.provider === 'auto' ? providersResp.default_provider : prefs.provider;
+        if (!targetId) return null;
+        return providersResp.providers.find((p) => p.id === targetId) ?? null;
+    }, [prefs.provider, providersResp]);
+
+    const {
+        model: currentModel,
+        availableEfforts,
+        effectiveEffort,
+    } = useMemo(() => resolveModelAndEffort(
+        resolvedProviderInfo,
+        resolvedProviderInfo ? (prefs.modelByProvider[resolvedProviderInfo.id] ?? '') : '',
+        prefs.effort,
+    ), [resolvedProviderInfo, prefs.modelByProvider, prefs.effort]);
+
+    const showEffortSelect = availableEfforts.length > 0 || (!providersResp && prefs.provider === 'auto');
+    const effortOptions = availableEfforts.length > 0
+        ? CHART_AI_EFFORT_OPTIONS.filter((opt) => availableEfforts.includes(opt.id))
+        : CHART_AI_EFFORT_OPTIONS;
+    const availableAlternatives = (providersResp?.providers ?? []).filter(
+        (p) => p.available && p.id !== failedProvider,
+    );
+    const activeEngineLabel = resolvedProviderInfo?.label
+        ?? (prefs.provider === 'auto' ? '自動選擇' : prefs.provider);
+
+    const selectCls = compact ? dialogStyles.panelSelectTrigger : dialogStyles.selectTrigger;
+    const canAnalyze = hasSnapshotActivity(snapshot) && !loadingSummary && !analyzing;
+    const m = snapshot?.metrics ?? review?.metrics ?? null;
+
+    const handleCopy = async () => {
+        if (!review) return;
+        const text = formatTradeReviewForCopy(review);
+        if (!text) return;
+        try {
+            await navigator.clipboard?.writeText(text);
+            setCopied(true);
+            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+            copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
+        } catch {
+            // Clipboard unavailable in restricted contexts.
+        }
+    };
+
+    const bannerText = source === 'broker'
+        ? accountsResp?.mode === 'paper'
+            ? 'Paper 模式唯讀讀取富邦真實交易資料 · 不可下單／改刪'
+            : accountsResp?.mode === 'sandbox'
+                ? '富邦 Sandbox 測試帳戶 · 唯讀交易檢討（不送單）'
+                : '富邦真實交易資料 · 唯讀交易檢討'
+        : '本機 Paper 模擬帳簿資料（非真實券商成交）';
+
+    const realizedPrimary = m?.authoritative_realized_pnl !== null && m?.authoritative_realized_pnl !== undefined
+        ? { label: '已實現損益', value: m.authoritative_realized_pnl, sub: '券商／帳簿權威' }
+        : m?.estimated_intraday_gross_pnl !== null && m?.estimated_intraday_gross_pnl !== undefined
+            ? { label: '盤中配對毛利估', value: m.estimated_intraday_gross_pnl, sub: '未扣費稅／不含隔夜' }
+            : { label: '已實現損益', value: null, sub: '無已實現紀錄' };
+
+    const feeTaxTotal = m && (m.total_fee !== null || m.total_tax !== null)
+        ? (m.total_fee ?? 0) + (m.total_tax ?? 0)
+        : null;
+
+    return (
+        <>
+            <div className={dialogStyles.controls}>
+                <div
+                    className={styles.safetyBanner[source === 'broker' ? 'readonly' : 'paper']}
+                    data-testid="trade-review-safety-banner"
+                >
+                    <span>{bannerText}</span>
+                    {snapshot && (
+                        <span className={styles.kpiSub}>
+                            {snapshot.date} · {snapshot.accounts.length} 帳戶
+                        </span>
+                    )}
+                </div>
+
+                <div className={dialogStyles.controlRow}>
+                    <label className={dialogStyles.controlField}>
+                        <span>資料來源</span>
+                        <SelectControl
+                            aria-label="交易資料來源"
+                            className={selectCls}
+                            value={source}
+                            onValueChange={(value) => setSource(value as TradeSource)}
+                        >
+                            <SelectOption value="broker">富邦真實交易（唯讀）</SelectOption>
+                            <SelectOption value="paper">Paper 模擬帳簿</SelectOption>
+                        </SelectControl>
+                    </label>
+
+                    <label className={dialogStyles.controlField}>
+                        <span>日期</span>
+                        <Input
+                            aria-label="交易日期"
+                            type="date"
+                            max={todayStr()}
+                            className={styles.dateInput}
+                            value={date}
+                            onChange={(e) => {
+                                if (e.target.value) setDate(e.target.value);
+                            }}
+                        />
+                    </label>
+
+                    <label className={dialogStyles.controlField}>
+                        <span>帳戶</span>
+                        <SelectControl
+                            aria-label="交易帳戶"
+                            className={selectCls}
+                            value={accountKey}
+                            onValueChange={setAccountKey}
+                        >
+                            <SelectOption value={ALL_ACCOUNTS_VALUE}>全部帳戶</SelectOption>
+                            {availableAccounts.map((acc) => {
+                                const key = accountKeyOf(acc);
+                                const kindLabel = acc.account_type === 'S' ? '證券' : '期權';
+                                return (
+                                    <SelectOption key={key} value={key}>
+                                        {`${kindLabel} ${maskAccountId(acc.broker_id, priv)}-${maskAccountId(acc.account_id, priv)}`}
+                                    </SelectOption>
+                                );
+                            })}
+                        </SelectControl>
+                    </label>
+
+                    <Button
+                        size="compact"
+                        variant="outline"
+                        disabled={loadingSummary}
+                        onClick={() => refreshSummary(true)}
+                    >
+                        <RefreshCw size={12} className={loadingSummary ? 'animate-spin' : undefined} />
+                        重新讀取
+                    </Button>
+                </div>
+
+                <div className={dialogStyles.controlRow}>
+                    <label className={dialogStyles.controlField}>
+                        <span>引擎</span>
+                        <SelectControl
+                            aria-label="AI 引擎"
+                            className={selectCls}
+                            value={prefs.provider}
+                            onValueChange={(value) => {
+                                updatePrefs((prev) => ({ ...prev, provider: value as ChartAiProviderId }));
+                            }}
+                        >
+                            <SelectOption value="auto">
+                                {providersResp?.default_provider
+                                    ? `自動（${providersResp.providers.find((p) => p.id === providersResp.default_provider)?.label ?? providersResp.default_provider}）`
+                                    : '自動選擇'}
+                            </SelectOption>
+                            {(providersResp?.providers ?? [
+                                { id: 'agy', label: 'AGY (Antigravity CLI)', available: true },
+                                { id: 'gemini_api', label: 'Gemini API', available: false },
+                            ]).map((p) => (
+                                <SelectOption key={p.id} value={p.id}>
+                                    {p.available ? p.label : `${p.label}（未就緒）`}
+                                </SelectOption>
+                            ))}
+                        </SelectControl>
+                    </label>
+
+                    <label className={dialogStyles.controlField}>
+                        <span>模型</span>
+                        <SelectControl
+                            aria-label="AI 模型"
+                            className={selectCls}
+                            value={currentModel || DEFAULT_MODEL_VALUE}
+                            disabled={!resolvedProviderInfo}
+                            onValueChange={(value) => {
+                                if (!resolvedProviderInfo) return;
+                                const modelValue = value === DEFAULT_MODEL_VALUE ? '' : value;
+                                updatePrefs((prev) => ({
+                                    ...prev,
+                                    modelByProvider: {
+                                        ...prev.modelByProvider,
+                                        [resolvedProviderInfo.id]: modelValue,
+                                    },
+                                }));
+                            }}
+                        >
+                            <SelectOption value={DEFAULT_MODEL_VALUE}>
+                                {resolvedProviderInfo?.default_model
+                                    ? `預設（${resolvedProviderInfo.default_model}）`
+                                    : '預設模型'}
+                            </SelectOption>
+                            {(resolvedProviderInfo?.models ?? []).map((item) => (
+                                <SelectOption key={item.id} value={item.id}>
+                                    {item.label}
+                                </SelectOption>
+                            ))}
+                        </SelectControl>
+                    </label>
+
+                    {showEffortSelect && (
+                        <label className={dialogStyles.controlField}>
+                            <span>推理</span>
+                            <SelectControl
+                                aria-label="推理強度"
+                                className={selectCls}
+                                value={effectiveEffort}
+                                onValueChange={(value) => {
+                                    updatePrefs((prev) => ({ ...prev, effort: value as ChartAiEffort }));
+                                }}
+                            >
+                                {effortOptions.map((opt) => (
+                                    <SelectOption key={opt.id} value={opt.id}>
+                                        {opt.label}
+                                    </SelectOption>
+                                ))}
+                            </SelectControl>
+                        </label>
+                    )}
+
+                    <label className={dialogStyles.checkboxLabel}>
+                        <Checkbox
+                            aria-label="附帶當日 5 分 K 脈絡"
+                            checked={includeMarketContext}
+                            onCheckedChange={(checked) => setIncludeMarketContext(checked === true)}
+                        />
+                        <span>附帶當日 5 分 K 脈絡</span>
+                    </label>
+                </div>
+
+                <div className={dialogStyles.controlRow}>
+                    <div className={dialogStyles.focusGroup} role="group" aria-label="檢討視角">
+                        {TRADE_REVIEW_FOCUS_OPTIONS.map((opt) => (
+                            <Button
+                                key={opt.id}
+                                size="compact"
+                                variant="outline"
+                                aria-pressed={focus === opt.id}
+                                className={dialogStyles.focusBtn[focus === opt.id ? 'active' : 'normal']}
+                                onClick={() => setFocus(opt.id)}
+                            >
+                                {opt.label}
+                            </Button>
+                        ))}
+                    </div>
+                </div>
+
+                <div className={dialogStyles.promptRow}>
+                    <Input
+                        aria-label="今日心態或交易筆記"
+                        className={dialogStyles.promptInput}
+                        value={userNotes}
+                        maxLength={1000}
+                        placeholder="今日心態／交易筆記（選填，例如：早盤追價停損慢、尾盤守住紀律）"
+                        onChange={(e) => setUserNotes(e.target.value)}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing && canAnalyze) {
+                                e.preventDefault();
+                                runReview();
+                            }
+                        }}
+                    />
+                    {analyzing ? (
+                        <Button size="sm" variant="outline" onClick={cancelReview}>
+                            取消
+                        </Button>
+                    ) : (
+                        <Button
+                            size="sm"
+                            variant="default"
+                            disabled={!canAnalyze}
+                            onClick={() => runReview()}
+                        >
+                            <Sparkles size={13} />
+                            {review ? '重新檢討' : '開始 AI 檢討'}
+                        </Button>
+                    )}
+                </div>
+
+                {resolvedProviderInfo && !resolvedProviderInfo.available && resolvedProviderInfo.reason && (
+                    <div className={dialogStyles.providerHint}>{resolvedProviderInfo.reason}</div>
+                )}
+                {providersError && (
+                    <div className={dialogStyles.providerHint}>無法讀取本機引擎清單：{providersError}</div>
+                )}
+                {accountsError && (
+                    <div className={dialogStyles.providerHint}>無法讀取交易帳戶：{sanitizeText(accountsError)}</div>
+                )}
+            </div>
+
+            <div className={cn(dialogStyles.body, compact && dialogStyles.panelBody, expanded && dialogStyles.expandedBody)}>
+                {(loadingSummary || analyzing || loadingProviders) && (
+                    <div className={dialogStyles.statusBar} role="status">
+                        <span className={dialogStyles.statusLeft}>
+                            <Loader2 size={14} className={`${dialogStyles.spinner} animate-spin`} aria-hidden />
+                            {analyzing
+                                ? `正在以 ${activeEngineLabel} 分析 ${date} 交易紀錄（${elapsedSec}s）…`
+                                : loadingSummary
+                                    ? `正在讀取 ${date} 交易資料…`
+                                    : '正在檢查本機 AI 引擎…'}
+                        </span>
+                        {analyzing && (
+                            <Button size="compact" variant="ghost" onClick={cancelReview}>
+                                停止
+                            </Button>
+                        )}
+                    </div>
+                )}
+
+                {summaryError && (
+                    <div className={dialogStyles.errorBox} role="alert">
+                        <div className={dialogStyles.statusLeft}>
+                            <ShieldAlert size={14} aria-hidden />
+                            <span>{sanitizeText(summaryError)}</span>
+                        </div>
+                    </div>
+                )}
+
+                {reviewError && (
+                    <div className={dialogStyles.errorBox} role="alert">
+                        <div className={dialogStyles.statusLeft}>
+                            <AlertTriangle size={14} aria-hidden />
+                            <span>{sanitizeText(reviewError)}</span>
+                        </div>
+                        {availableAlternatives.length > 0 && (
+                            <div className={dialogStyles.errorActions}>
+                                {availableAlternatives.map((alt) => (
+                                    <Button
+                                        key={alt.id}
+                                        size="compact"
+                                        variant="outline"
+                                        onClick={() => {
+                                            updatePrefs((prev) => ({ ...prev, provider: alt.id }));
+                                            runReview(alt.id);
+                                        }}
+                                    >
+                                        改用 {alt.label} 重試
+                                    </Button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {m && (
+                    <div className={styles.kpiGrid} data-testid="trade-review-kpis">
+                        <div className={styles.kpiCard}>
+                            <span className={styles.kpiLabel}>委託 / 成交</span>
+                            <span className={styles.kpiValue.neutral}>
+                                {m.order_count} 筆 / {m.fill_count} 筆
+                            </span>
+                            <span className={styles.kpiSub}>
+                                {m.cancel_rate !== null ? `撤單 ${(m.cancel_rate * 100).toFixed(0)}%` : '撤單率 —'}
+                            </span>
+                        </div>
+                        <div className={styles.kpiCard}>
+                            <span className={styles.kpiLabel}>{realizedPrimary.label}</span>
+                            <span className={styles.kpiValue[dirTone(realizedPrimary.value)]}>
+                                {realizedPrimary.value !== null
+                                    ? maskMoney(fmtSigned(realizedPrimary.value, 0), privMoney)
+                                    : '—'}
+                            </span>
+                            <span className={styles.kpiSub}>{realizedPrimary.sub}</span>
+                        </div>
+                        <div className={styles.kpiCard}>
+                            <span className={styles.kpiLabel}>未實現損益</span>
+                            <span className={styles.kpiValue[dirTone(m.authoritative_unrealized_pnl)]}>
+                                {m.authoritative_unrealized_pnl !== null
+                                    ? maskMoney(fmtSigned(m.authoritative_unrealized_pnl, 0), privMoney)
+                                    : '—'}
+                            </span>
+                            <span className={styles.kpiSub}>{snapshot?.is_today ? '現有部位' : '歷史日不提供'}</span>
+                        </div>
+                        <div className={styles.kpiCard}>
+                            <span className={styles.kpiLabel}>費稅合計</span>
+                            <span className={styles.kpiValue.neutral}>
+                                {feeTaxTotal !== null ? maskMoney(fmtMoney(Math.round(feeTaxTotal)), privMoney) : '—'}
+                            </span>
+                            <span className={styles.kpiSub}>
+                                {m.total_fee !== null || m.total_tax !== null
+                                    ? `費 ${maskMoney(fmtMoney(Math.round(m.total_fee ?? 0)), privMoney)} / 稅 ${maskMoney(fmtMoney(Math.round(m.total_tax ?? 0)), privMoney)}`
+                                    : '來源未提供'}
+                            </span>
+                        </div>
+                        <div className={styles.kpiCard}>
+                            <span className={styles.kpiLabel}>盤中配對勝率</span>
+                            <span className={styles.kpiValue.neutral}>
+                                {m.round_trip_count > 0 && m.win_rate !== null
+                                    ? `${(m.win_rate * 100).toFixed(0)}%`
+                                    : '—'}
+                            </span>
+                            <span className={styles.kpiSub}>
+                                {m.round_trip_count > 0
+                                    ? `${m.win_count}勝 ${m.loss_count}負 · ${m.round_trip_count}段`
+                                    : '無盤中配對'}
+                            </span>
+                        </div>
+                    </div>
+                )}
+
+                {snapshot && snapshot.warnings.length > 0 && (
+                    <div className={dialogStyles.warningBox}>
+                        {snapshot.warnings.map((w) => sanitizeText(w)).join('；')}
+                    </div>
+                )}
+
+                {snapshot && hasSnapshotActivity(snapshot) && (
+                    <section className={styles.sectionCard} aria-label="當日交易資料明細">
+                        <div className={styles.sectionHeader}>
+                            <div className={styles.subTabs} role="tablist" aria-label="交易資料頁籤">
+                                <Button
+                                    size="compact"
+                                    variant="outline"
+                                    aria-pressed={detailTab === 'fills'}
+                                    className={dialogStyles.focusBtn[detailTab === 'fills' ? 'active' : 'normal']}
+                                    onClick={() => { setDetailTab('fills'); setShowTables(true); }}
+                                >
+                                    成交明細 ({snapshot.fills.length})
+                                </Button>
+                                <Button
+                                    size="compact"
+                                    variant="outline"
+                                    aria-pressed={detailTab === 'round_trips'}
+                                    className={dialogStyles.focusBtn[detailTab === 'round_trips' ? 'active' : 'normal']}
+                                    onClick={() => { setDetailTab('round_trips'); setShowTables(true); }}
+                                >
+                                    配對交易段 ({snapshot.round_trips.length})
+                                </Button>
+                                <Button
+                                    size="compact"
+                                    variant="outline"
+                                    aria-pressed={detailTab === 'orders'}
+                                    className={dialogStyles.focusBtn[detailTab === 'orders' ? 'active' : 'normal']}
+                                    onClick={() => { setDetailTab('orders'); setShowTables(true); }}
+                                >
+                                    當日委託 ({snapshot.orders.length})
+                                </Button>
+                                <Button
+                                    size="compact"
+                                    variant="outline"
+                                    aria-pressed={detailTab === 'positions'}
+                                    className={dialogStyles.focusBtn[detailTab === 'positions' ? 'active' : 'normal']}
+                                    onClick={() => { setDetailTab('positions'); setShowTables(true); }}
+                                >
+                                    目前持倉 ({snapshot.positions.length})
+                                </Button>
+                            </div>
+                            <Button size="compact" variant="ghost" onClick={() => setShowTables((prev) => !prev)}>
+                                {showTables ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                                {showTables ? '收合明細' : '顯示明細'}
+                            </Button>
+                        </div>
+
+                        {showTables && (
+                            <div className={styles.tableWrap}>
+                                {detailTab === 'fills' && (
+                                    <table className={styles.table}>
+                                        <thead>
+                                            <tr>
+                                                <th className={styles.th}>時間</th>
+                                                <th className={styles.th}>商品</th>
+                                                <th className={styles.th}>買賣</th>
+                                                <th className={styles.th}>成交價</th>
+                                                <th className={styles.th}>數量</th>
+                                                <th className={styles.th}>15m / 30m 後</th>
+                                                <th className={styles.th}>帳戶</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {snapshot.fills.length === 0 ? (
+                                                <tr><td className={styles.td} colSpan={7}>當日無成交明細</td></tr>
+                                            ) : snapshot.fills.map((f) => (
+                                                <tr key={f.id}>
+                                                    <td className={styles.td}>{f.time || '—'}</td>
+                                                    <td className={styles.td}>{f.code}</td>
+                                                    <td className={styles.tdDir[f.side === 'Buy' ? 'up' : 'down']}>
+                                                        {f.side === 'Buy' ? '買' : '賣'}
+                                                    </td>
+                                                    <td className={styles.td}>{fmtPrice(f.price)}</td>
+                                                    <td className={styles.td}>{maskMoney(`${f.quantity} ${f.unit}`, privMoney)}</td>
+                                                    <td className={styles.td}>
+                                                        {f.after_15m_move !== undefined || f.after_30m_move !== undefined
+                                                            ? `${f.after_15m_move !== undefined ? fmtSigned(f.after_15m_move, 1) : '—'} / ${f.after_30m_move !== undefined ? fmtSigned(f.after_30m_move, 1) : '—'}`
+                                                            : '—'}
+                                                    </td>
+                                                    <td className={styles.td}>{f.anonymized_account}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                )}
+
+                                {detailTab === 'round_trips' && (
+                                    <table className={styles.table}>
+                                        <thead>
+                                            <tr>
+                                                <th className={styles.th}>商品</th>
+                                                <th className={styles.th}>方向</th>
+                                                <th className={styles.th}>數量</th>
+                                                <th className={styles.th}>進場</th>
+                                                <th className={styles.th}>出場</th>
+                                                <th className={styles.th}>持有</th>
+                                                <th className={styles.th}>毛利估</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {snapshot.round_trips.length === 0 ? (
+                                                <tr><td className={styles.td} colSpan={7}>無當日同向配對交易段（可能為隔夜留倉或單邊部位）</td></tr>
+                                            ) : snapshot.round_trips.map((rt, idx) => (
+                                                <tr key={`${rt.code}-${idx}`}>
+                                                    <td className={styles.td}>{rt.code}</td>
+                                                    <td className={styles.tdDir[rt.direction === 'long' ? 'up' : 'down']}>
+                                                        {rt.direction === 'long' ? '做多' : '做空'}
+                                                    </td>
+                                                    <td className={styles.td}>{maskMoney(`${rt.quantity} ${rt.unit}`, privMoney)}</td>
+                                                    <td className={styles.td}>{rt.entry_time} @ {fmtPrice(rt.entry_price)}</td>
+                                                    <td className={styles.td}>{rt.exit_time} @ {fmtPrice(rt.exit_price)}</td>
+                                                    <td className={styles.td}>{rt.holding_minutes !== null ? `${rt.holding_minutes} 分` : '—'}</td>
+                                                    <td className={styles.tdDir[dirTone(rt.estimated_gross_pnl)]}>
+                                                        {rt.estimated_gross_pnl !== null
+                                                            ? maskMoney(fmtSigned(rt.estimated_gross_pnl, 0), privMoney)
+                                                            : '—'}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                )}
+
+                                {detailTab === 'orders' && (
+                                    <table className={styles.table}>
+                                        <thead>
+                                            <tr>
+                                                <th className={styles.th}>時間</th>
+                                                <th className={styles.th}>商品</th>
+                                                <th className={styles.th}>買賣</th>
+                                                <th className={styles.th}>價格</th>
+                                                <th className={styles.th}>委託/成交</th>
+                                                <th className={styles.th}>狀態</th>
+                                                <th className={styles.th}>訊息</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {snapshot.orders.length === 0 ? (
+                                                <tr><td className={styles.td} colSpan={7}>當日無委託紀錄</td></tr>
+                                            ) : snapshot.orders.map((o) => (
+                                                <tr key={o.id}>
+                                                    <td className={styles.td}>{o.time || '—'}</td>
+                                                    <td className={styles.td}>{o.code}</td>
+                                                    <td className={styles.tdDir[o.side === 'Buy' ? 'up' : 'down']}>
+                                                        {o.side === 'Buy' ? '買' : '賣'}
+                                                    </td>
+                                                    <td className={styles.td}>{fmtPrice(o.price)}</td>
+                                                    <td className={styles.td}>{maskMoney(`${o.filled_quantity}/${o.quantity} ${o.unit}`, privMoney)}</td>
+                                                    <td className={styles.td}>{o.status}</td>
+                                                    <td className={styles.td}>{sanitizeText(o.message || '—')}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                )}
+
+                                {detailTab === 'positions' && (
+                                    <table className={styles.table}>
+                                        <thead>
+                                            <tr>
+                                                <th className={styles.th}>商品</th>
+                                                <th className={styles.th}>方向</th>
+                                                <th className={styles.th}>數量</th>
+                                                <th className={styles.th}>成本價</th>
+                                                <th className={styles.th}>現價</th>
+                                                <th className={styles.th}>未實現損益</th>
+                                                <th className={styles.th}>帳戶</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {snapshot.positions.length === 0 ? (
+                                                <tr><td className={styles.td} colSpan={7}>目前無未平倉部位</td></tr>
+                                            ) : snapshot.positions.map((p, idx) => (
+                                                <tr key={`${p.account_key}-${p.code}-${idx}`}>
+                                                    <td className={styles.td}>{p.code}</td>
+                                                    <td className={styles.tdDir[p.direction === 'Buy' ? 'up' : 'down']}>
+                                                        {p.direction === 'Buy' ? '多' : '空'}
+                                                    </td>
+                                                    <td className={styles.td}>{maskMoney(`${p.quantity} ${p.unit}`, privMoney)}</td>
+                                                    <td className={styles.td}>{fmtPrice(p.cost_price)}</td>
+                                                    <td className={styles.td}>{p.market_price !== null ? fmtPrice(p.market_price) : '—'}</td>
+                                                    <td className={styles.tdDir[dirTone(p.unrealized_pnl)]}>
+                                                        {p.unrealized_pnl !== null
+                                                            ? maskMoney(fmtSigned(p.unrealized_pnl, 0), privMoney)
+                                                            : '—'}
+                                                    </td>
+                                                    <td className={styles.td}>{p.anonymized_account}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                )}
+                            </div>
+                        )}
+                    </section>
+                )}
+
+                {snapshot && !hasSnapshotActivity(snapshot) && !loadingSummary && !summaryError && (
+                    <div className={dialogStyles.emptyState}>
+                        {snapshot.date} 查無任何委託、成交或持倉資料；可切換日期或資料來源後重新讀取。
+                    </div>
+                )}
+
+                {review && (
+                    <>
+                        <div className={dialogStyles.metaRow}>
+                            <div className={dialogStyles.metaItems}>
+                                <span>{review.provider_label}</span>
+                                {review.model && <span>模型 {review.model}</span>}
+                                <span>{review.date}</span>
+                                <span>{review.source === 'broker' ? '富邦真實交易' : 'Paper 模擬'}</span>
+                                <span>{review.duration_seconds}s</span>
+                            </div>
+                            <div className={dialogStyles.metaActions}>
+                                <Button size="compact" variant="outline" onClick={() => void handleCopy()}>
+                                    {copied ? <Check size={12} /> : <Copy size={12} />}
+                                    {copied ? '已複製' : '複製檢討報告'}
+                                </Button>
+                            </div>
+                        </div>
+
+                        {review.review ? (
+                            <>
+                                <div className={styles.verdictCard} data-testid="trade-review-verdict">
+                                    <span
+                                        className={styles.gradeBadge[review.review.grade ?? 'none']}
+                                        aria-label={`交易評等 ${review.review.grade ?? '未評等'}`}
+                                    >
+                                        {review.review.grade ?? '—'}
+                                    </span>
+                                    <div className={styles.verdictBody}>
+                                        <Markdown remarkPlugins={[remarkGfm]}>
+                                            {sanitizeText(review.review.verdict)}
+                                        </Markdown>
+                                    </div>
+                                </div>
+
+                                {review.review.strengths.length > 0 && (
+                                    <div className={styles.listBlock}>
+                                        <div className={styles.listTitle}>做得好的地方</div>
+                                        <ul className={styles.listUl}>
+                                            {review.review.strengths.map((item, i) => (
+                                                <li key={i}>
+                                                    <Markdown remarkPlugins={[remarkGfm]}>{sanitizeText(item)}</Markdown>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
+
+                                {review.review.issues.length > 0 && (
+                                    <div className={styles.listBlock}>
+                                        <div className={styles.listTitle}>需要改進的問題</div>
+                                        <ul className={styles.listUl}>
+                                            {review.review.issues.map((item, i) => (
+                                                <li key={i}>
+                                                    <Markdown remarkPlugins={[remarkGfm]}>{sanitizeText(item)}</Markdown>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
+
+                                {review.review.trade_notes.length > 0 && (
+                                    <div className={styles.listBlock}>
+                                        <div className={styles.listTitle}>關鍵交易點評</div>
+                                        {review.review.trade_notes.map((note, i) => (
+                                            <div key={i} className={styles.noteItem}>
+                                                <span className={styles.noteTag[note.tag]}>
+                                                    {note.tag === 'good' ? '佳' : note.tag === 'mistake' ? '失誤' : '注意'}
+                                                </span>
+                                                {(note.symbol || note.time_range) && (
+                                                    <span className={styles.noteScope}>
+                                                        {[note.symbol, note.time_range].filter(Boolean).join(' · ')}
+                                                    </span>
+                                                )}
+                                                <div className={dialogStyles.briefContent}>
+                                                    <Markdown remarkPlugins={[remarkGfm]}>
+                                                        {sanitizeText(note.comment)}
+                                                    </Markdown>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+
+                                {review.review.action_items.length > 0 && (
+                                    <div className={styles.listBlock}>
+                                        <div className={styles.listTitle}>下個交易日行動清單</div>
+                                        <ul className={styles.listUl}>
+                                            {review.review.action_items.map((item, i) => (
+                                                <li key={i}>
+                                                    <Markdown remarkPlugins={[remarkGfm]}>{sanitizeText(item)}</Markdown>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
+
+                                {review.analysis.trim() && (
+                                    <>
+                                        <div className={dialogStyles.detailsToggle}>
+                                            <Button
+                                                size="compact"
+                                                variant="ghost"
+                                                onClick={() => setShowDetails((prev) => !prev)}
+                                            >
+                                                {showDetails ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                                                {showDetails ? '收合詳細補充' : '展開詳細補充'}
+                                            </Button>
+                                        </div>
+                                        {showDetails && (
+                                            <div className={dialogStyles.markdownBody}>
+                                                <Markdown remarkPlugins={[remarkGfm]}>
+                                                    {sanitizeText(review.analysis)}
+                                                </Markdown>
+                                            </div>
+                                        )}
+                                    </>
+                                )}
+                            </>
+                        ) : (
+                            <div className={dialogStyles.markdownBody}>
+                                <Markdown remarkPlugins={[remarkGfm]}>
+                                    {sanitizeText(review.analysis)}
+                                </Markdown>
+                            </div>
+                        )}
+                    </>
+                )}
+
+                {!analyzing && !review && !reviewError && hasSnapshotActivity(snapshot) && (
+                    <div className={dialogStyles.emptyState}>
+                        已載入 {snapshot?.date} 交易資料，可輸入今日筆記並按「開始 AI 檢討」產出檢討報告。
+                    </div>
+                )}
+
+                <section className={styles.sectionCard} aria-label="歷史檢討紀錄">
+                    <div className={styles.sectionHeader}>
+                        <Button size="compact" variant="ghost" onClick={() => setShowHistory((prev) => !prev)}>
+                            <History size={12} />
+                            歷史檢討紀錄 ({history.length})
+                            {showHistory ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                        </Button>
+                        {loadingHistory && <span className={styles.kpiSub}>載入中…</span>}
+                    </div>
+                    {showHistory && (
+                        history.length === 0 ? (
+                            <span className={styles.kpiSub}>尚無已保存的交易檢討紀錄</span>
+                        ) : (
+                            <div className={styles.historyList}>
+                                {history.map((item) => (
+                                    <div key={item.id} className={styles.historyRow}>
+                                        <Button
+                                            size="compact"
+                                            variant="ghost"
+                                            className={styles.historyLoadBtn}
+                                            onClick={() => selectReview(item)}
+                                        >
+                                            <span>{item.date}</span>
+                                            <span>{item.review?.grade ? `[${item.review.grade}]` : ''}</span>
+                                            <span className={styles.historyVerdict}>
+                                                {sanitizeText(item.review?.verdict || item.analysis.slice(0, 60) || '檢討報告')}
+                                            </span>
+                                        </Button>
+                                        <Button
+                                            size="compact-icon"
+                                            variant="ghost"
+                                            aria-label="刪除檢討紀錄"
+                                            title="刪除此筆檢討紀錄"
+                                            onClick={() => removeHistoryItem(item.id)}
+                                        >
+                                            <Trash2 size={12} />
+                                        </Button>
+                                    </div>
+                                ))}
+                            </div>
+                        )
+                    )}
+                </section>
+            </div>
+        </>
+    );
+}
+
+/** Standalone convenience wrapper for direct rendering without a lifted controller. */
+export function TradeReviewWorkspace({
+    active = true,
+    compact = false,
+    expanded = false,
+}: {
+    active?: boolean;
+    compact?: boolean;
+    expanded?: boolean;
+}) {
+    const controller = useTradeReviewController({ active });
+    return <TradeReviewView controller={controller} compact={compact} expanded={expanded} />;
+}
+
+/** Expanded modal dialog sharing the caller's TradeReviewController state. */
+export function TradeReviewDialog({
+    open,
+    onClose,
+    controller,
+}: {
+    open: boolean;
+    onClose: () => void;
+    controller: TradeReviewController;
+}) {
+    return (
+        <TerminalDialog
+            open={open}
+            onClose={onClose}
+            title="AI 當日交易檢討"
+            className={cn(dialogStyles.dialog, dialogStyles.dialogExpanded)}
+        >
+            <div className={dialogStyles.header}>
+                <div className={dialogStyles.titleGroup}>
+                    <ClipboardList size={16} className={dialogStyles.titleIcon} aria-hidden />
+                    <span className={dialogStyles.titleText}>
+                        AI 當日交易檢討 · {controller.date}
+                    </span>
+                    <span className={dialogStyles.contextBadge}>
+                        {controller.source === 'broker' ? '富邦真實交易（唯讀）' : 'Paper 模擬'}
+                    </span>
+                </div>
+                <div className={dialogStyles.headerActions}>
+                    <Button
+                        size="compact-icon"
+                        variant="ghost"
+                        className={dialogStyles.closeBtn}
+                        onClick={onClose}
+                        aria-label="關閉 AI 交易檢討"
+                    >
+                        <X size={15} />
+                    </Button>
+                </div>
+            </div>
+
+            <TradeReviewView controller={controller} expanded={true} />
+
+            <div className={dialogStyles.footer}>
+                <span>僅供本機交易檢討參考，不構成投資建議，Paper 模式不送出券商委託。</span>
+                <span>按 Esc 關閉</span>
+            </div>
+        </TerminalDialog>
+    );
+}

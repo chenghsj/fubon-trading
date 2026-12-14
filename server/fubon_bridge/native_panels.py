@@ -63,6 +63,14 @@ LABELS = {
     'batch_no':'批號','batch_seq_no':'批次序號','advisory':'券商處理說明','function_type':'批次種類',
     'symbol_leg2':'第二腳商品','expiry_date_leg2':'第二腳到期日','strike_price_leg2':'第二腳履約價',
     'call_put_leg2':'第二腳買賣權','buy_sell_leg2':'第二腳方向',
+    'filled_no':'成交序號','filled_time':'成交時間','filled_lots':'成交口數','filled_lot':'成交口數',
+    'filled_avg_price':'成交均價','today_equity':'今日權益數','yesterday_equity':'昨日權益數',
+    'available_margin':'可用保證金','initial_margin':'原始保證金','maintenance_margin':'維持保證金',
+    'risk_index':'風險指標','fut_realized_pnl':'期貨已實現損益','fut_unrealized_pnl':'期貨未實現損益',
+    'opt_pnl':'選擇權損益','today_trading_fee':'當日手續費','today_trading_tax':'當日交易稅',
+    'buy_lot':'買進口數','sell_lot':'賣出口數','market_price':'市價','profit_or_loss':'未實現損益',
+    'tradable_lot':'可交易口數','unrealized_profit':'未實現獲利','unrealized_loss':'未實現虧損',
+    'today_qty':'今日股數','balance':'銀行餘額',
 }
 PRIVATE = {'password','cert_password','api_key','secret','token','sdk_token','bearer_token','personal_id','person_id'}
 
@@ -440,6 +448,28 @@ class NativePanels:
                         raise ValueError('請選擇此帳戶目前回傳的批次序號')
                     payload = unwrap(sdk.stock.batch_order_detail(account,matching[0]))
                 note = '批次執行結果不等於最新委託狀態，亦不保證全成全敗。'
+            elif op == 'today_orders':
+                client = sdk.stock if q.account.account_type == 'S' else sdk.futopt
+                payload = unwrap(client.get_order_results(account))
+                note = '當日券商委託快照（唯讀）；Paper 模式不可下單、改價或刪單。'
+            elif op == 'filled_history':
+                self._dates(q, required=True, yearly=False)
+                if q.account.account_type == 'S':
+                    if (q.end - q.start).days >= 30:
+                        raise ValueError('股票成交歷史每次最多30日')
+                    payload = unwrap(sdk.stock.filled_history(account, q.start.strftime('%Y%m%d'), q.end.strftime('%Y%m%d')))
+                else:
+                    market_type = self._constant('FutOptMarketType', 'FutureNight' if q.session == 'afterhours' else 'Future')
+                    payload = unwrap(sdk.futopt.filled_history(account, market_type, q.start.strftime('%Y%m%d'), q.end.strftime('%Y%m%d')))
+                note = '券商成交明細（唯讀）；期權分日盤／夜盤查詢。'
+            elif op == 'broker_positions':
+                payload = unwrap(sdk.accounting.unrealized_gains_and_loses(account) if q.account.account_type == 'S'
+                                 else sdk.futopt_accounting.query_single_position(account))
+                note = '券商目前持倉（唯讀）；與本機 Paper 模擬部位分開。'
+            elif op == 'broker_equity':
+                payload = unwrap(sdk.accounting.bank_remain(account) if q.account.account_type == 'S'
+                                 else sdk.futopt_accounting.query_margin_equity(account))
+                note = '券商帳戶資金／權益（唯讀）；與本機 Paper 模擬資金分開。'
             else:
                 raise ValueError('未支援的原生查詢')
         return payload, note
