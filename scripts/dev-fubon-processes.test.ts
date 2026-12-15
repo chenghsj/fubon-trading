@@ -1,5 +1,5 @@
 import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process';
-import { mkdtemp, mkdir, copyFile, writeFile, chmod, rm, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, copyFile, readFile, writeFile, chmod, rm, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -38,7 +38,7 @@ async function fixture(ports?: [number, number]) {
     await writeFile(path.join(root, 'node_modules/vite/bin/vite.js'), `require('node:http').createServer((q,s)=>{s.setHeader('Content-Type','application/json');s.end(JSON.stringify({pid:process.pid}));}).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1');`);
     const python = execFileSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim();
     await writeFile(path.join(root, 'server/.venv/bin/fubon-bridge'), `import os,sys,json\nfrom http.server import HTTPServer,BaseHTTPRequestHandler\nclass Handler(BaseHTTPRequestHandler):\n def do_GET(self):\n  data={'enrolled':True,'origin':sys.argv[sys.argv.index('--ui-url')+1],'pid':os.getpid()}\n  if not os.environ.get('FUBON_LEGACY_TEST'):data['mode']=os.environ.get('FUBON_MODE','demo')\n  self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(json.dumps(data).encode())\n def log_message(self,*args):pass\nHTTPServer(('127.0.0.1',int(os.environ['FUBON_PORT'])),Handler).serve_forever()\n`);
-    await writeFile(path.join(root, 'bin/uv'), `#!${python}\nimport os,sys\nroot=os.path.dirname(os.path.dirname(os.path.realpath(__file__)))\nos.chdir(root+'/server')\nos.execv(sys.executable,[sys.executable,root+'/server/.venv/bin/fubon-bridge']+sys.argv[sys.argv.index('fubon-bridge')+1:])\n`);
+    await writeFile(path.join(root, 'bin/uv'), `#!${python}\nimport json,os,sys\nroot=os.path.dirname(os.path.dirname(os.path.realpath(__file__)))\nwith open(root+'/uv-args.json','w') as out: json.dump(sys.argv[1:],out)\nos.chdir(root+'/server')\nos.execv(sys.executable,[sys.executable,root+'/server/.venv/bin/fubon-bridge']+sys.argv[sys.argv.index('fubon-bridge')+1:])\n`);
     await chmod(path.join(root, 'bin/uv'), 0o700);
     const [uiPort, apiPort] = ports ?? [await freePort(), await freePort()];
     const args = ['--ui-port', String(uiPort), '--api-port', String(apiPort), '--no-browser'];
@@ -86,6 +86,10 @@ describe.skipIf(!supported)('dev service commands with real isolated processes',
         const f = await fixture();
         f.start();
         const before = await f.ready();
+        // A demo launch can switch to Paper without running uv again.
+        const args: string[] = JSON.parse(await readFile(path.join(f.root, 'uv-args.json'), 'utf8'));
+        const extras = args.flatMap((arg, i) => arg === '--extra' ? [args[i + 1]] : []);
+        expect(extras).toEqual(expect.arrayContaining(['learning', 'fubon']));
         const repeated = await f.command('start');
         expect(repeated.code, repeated.stderr).toBe(0);
         expect(repeated.stdout).toContain('已在執行');
