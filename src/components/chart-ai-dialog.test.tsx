@@ -343,15 +343,35 @@ describe('ChartAiDialog', () => {
         const summary = {
             ...structured,
             short_plan: '反彈至36,055～36,112受阻可觀察偏空',
-            short_target: '跌破35,967，續看區間外',
-            long_plan: '站回36,112並突破36,165才觀察反彈（3m MA20、0.382、10:30、2%）',
-            long_target: '突破36165後看36,188；再上方觀察36,296～36,324。',
+            short_target: '跌破35,967，續看0.85～1.20；等到35000, 確認突破',
+            long_plan: '站回36,112並突破36,165才觀察反彈（3m MA20、0.382、10:30、2%、3–5%、2026-12-15）',
+            long_target: '突破36165後看36,188；再上方觀察36,296～36,324。跌破0.35則觀望。',
         };
         render(<Harness initialCache={{ key: '2330|5m|all', result: makeResponse({ summary }), screenshot: null }} />);
         const panel = await screen.findByRole('region', { name: '多空對照' });
         expect(Array.from(panel.querySelectorAll('strong'), el => el.textContent)).toEqual([
-            '36,055～36,112', '35,967', '36,112', '36,165', '36,165', '36,188', '36,296～36,324', '94',
+            '36,055～36,112', '35,967', '0.85～1.20', '35,000',
+            '36,112', '36,165', '36,165', '36,188', '36,296～36,324', '0.35', '94',
         ]);
+    });
+
+    it('shows a target and invalidation even when that side has no trigger', async () => {
+        const summary = { ...structured, long_plan: '' };
+        render(<Harness initialCache={{ key: '2330|5m|all', result: makeResponse({ summary }), screenshot: null }} />);
+        const comparison = await screen.findByRole('region', { name: '多空對照' });
+        const long = within(comparison).getByRole('region', { name: '做多' });
+        expect(within(long).getByText('未提供')).toBeDefined();
+        expect(within(long).getByText('測試前高')).toBeDefined();
+        expect(within(long).getByText('94')).toBeDefined();
+    });
+
+    it('keeps the comparison when the structured analysis has no levels or targets', async () => {
+        const summary = { ...makeResponse().summary!, levels: [] };
+        render(<Harness initialCache={{ key: '2330|5m|all', result: makeResponse({ summary }), screenshot: null }} />);
+        const comparison = await screen.findByRole('region', { name: '多空對照' });
+        expect(within(comparison).getByRole('region', { name: '做多' })).toBeDefined();
+        expect(within(comparison).getByRole('region', { name: '做空' })).toBeDefined();
+        expect(screen.queryByRole('region', { name: 'AI 價位圖層' })).toBeNull();
     });
 
     it('renders scenarios and applies only selected chart layers on explicit request', async () => {

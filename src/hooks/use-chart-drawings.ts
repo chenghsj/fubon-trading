@@ -185,6 +185,11 @@ export interface Box {
     bottom: number;
 }
 
+function canReplaceAiFib(drawing: Drawing): boolean {
+    // Old drawings used a name prefix. Only explicitly AI-owned drawings may bypass a lock.
+    return isAiFibDrawing(drawing) && (drawing.aiFib === true || !drawing.locked);
+}
+
 export interface ChartDrawingsApi {
     // UI 根節點的 capture 防線；序號也供下單入口核對本次武裝。
     onInteraction: () => void;
@@ -1806,7 +1811,7 @@ export function useChartDrawings(opts: {
                 const { symbolKey: key, settings: curSettings, themeMode: mode } = stateRef.current;
                 const current = getDrawings(key);
                 const candidateRemovedIds = current
-                    .filter((d) => isAiFibDrawing(d))
+                    .filter(canReplaceAiFib)
                     .map((d) => d.id);
                 if (current.length - candidateRemovedIds.length >= MAX_DRAWINGS_PER_SYMBOL) return;
                 if (candidateRemovedIds.length) {
@@ -1826,6 +1831,7 @@ export function useChartDrawings(opts: {
                     {
                         name,
                         locked: true,
+                        aiFib: true,
                         fib: { ...defaultFibOptions(), extendRight: true },
                     },
                 );
@@ -1842,7 +1848,7 @@ export function useChartDrawings(opts: {
     const clearAiFib = useCallback(() => {
         const key = stateRef.current.symbolKey;
         const ids = getDrawings(key)
-            .filter((d) => isAiFibDrawing(d))
+            .filter(canReplaceAiFib)
             .map((d) => d.id);
         if (!ids.length) return 0;
         tx(() => removeDrawings(key, ids, { includeLocked: true }));

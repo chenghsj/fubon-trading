@@ -1399,3 +1399,9 @@ def test_structured_levels_survive_auto_and_manual_history(tmp_path):
         symbol=req.symbol, interval=req.interval, provider="codex", summary=raw))
     for record in (auto, manual):
         assert store.get(record["id"])["summary"] == summary
+
+    empty = dict(raw, long_target="", short_target="", levels=[])
+    empty_summary, _ = extract_structured_summary(json.dumps(empty))
+    assert empty_summary["levels"] == []
+    record = store.save_from_exchange(req, dict(provider="codex", summary=empty_summary))
+    assert store.get(record["id"])["summary"] == empty_summary

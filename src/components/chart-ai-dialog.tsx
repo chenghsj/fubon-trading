@@ -932,7 +932,7 @@ export function ChartAiWorkspace({
                                     size="compact"
                                     variant="ghost"
                                     disabled={analyzing}
-                                    title="清除圖表上未鎖定的 AI 費波那契"
+                                    title="清除圖表上的 AI 費波那契"
                                     onClick={handleClearAiFib}
                                 >
                                     <Trash2 size={12} aria-hidden />

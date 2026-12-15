@@ -855,8 +855,7 @@ def normalize_chart_details(data: dict[str, Any]) -> dict[str, Any]:
             continue
         seen.add(identity)
         levels.append(level)
-    if levels:
-        result["levels"] = sorted(levels, key=lambda item: item["price"], reverse=True)
+    result["levels"] = sorted(levels, key=lambda item: item["price"], reverse=True)
     return result
 
 

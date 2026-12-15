@@ -16,6 +16,7 @@ import {
     __setDrawingLocksForTest,
     addDrawing,
     DEFAULT_DRAWING_STYLE,
+    duplicateDrawing,
     getDrawingSettings,
     getDrawings,
     flushDrawingWrites,
@@ -2689,6 +2690,13 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         await act(async () => api().setLocked(ai1!.id, true));
         expect(api().drawings.find((d) => d.id === ai1!.id)?.locked).toBe(true);
 
+        let copy!: Drawing;
+        await act(async () => {
+            copy = duplicateDrawing('TXF', ai1!.id, anchor => ({ ...anchor, price: anchor.price + 10 }))!;
+            api().setLocked(copy.id, true);
+        });
+        expect(copy.name).toBe(ai1!.name);
+
         // 第二次 AI 畫費波那契：自動取代前一次已鎖定的 AI 費波那契，且保留手動線條
         let ai2: Drawing | null = null;
         await act(async () => {
@@ -2696,7 +2704,7 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         });
         expect(ai2).not.toBeNull();
         expect(ai2!.locked).toBe(true);
-        expect(api().drawings).toHaveLength(3);
+        expect(api().drawings).toHaveLength(4);
         expect(api().drawings.some((d) => d.id === manualTrend.id)).toBe(true);
         expect(api().drawings.some((d) => d.id === manualFib.id)).toBe(true);
         expect(api().drawings.some((d) => d.id === ai1!.id)).toBe(false);
@@ -2716,7 +2724,7 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         });
         expect(cleared).toBe(1);
         expect(api().hasAiFib).toBe(false);
-        expect(api().drawings.map((d) => d.id)).toEqual([manualTrend.id, manualFib.id]);
+        expect(api().drawings.map((d) => d.id)).toEqual([manualTrend.id, manualFib.id, copy.id]);
 
         // Undo 可復原剛清除的鎖定 AI 費波那契
         await act(async () => api().undo());

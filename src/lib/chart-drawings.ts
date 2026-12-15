@@ -131,6 +131,7 @@ export interface Drawing {
     style: DrawingStyle;
     locked: boolean; // 鎖定：不可拖曳、改價、刪除（仍可選取與改樣式）
     aiLevel?: boolean; // 僅 AI 價位圖層，手動複製不繼承
+    aiFib?: boolean; // true 為 AI 產生，false 為手動副本，缺省為舊資料
     hidden: boolean; // 隱藏：不繪製，但仍保存
     // 畫在 K 棒後方。沒有這個欄位＝前方（舊資料、新物件的預設）。
     // 文字註記不支援，一律在前方。
@@ -407,6 +408,7 @@ export function sanitizeDrawing(v: unknown): Drawing | null {
         locked: d.locked === true,
         hidden: d.hidden === true,
         ...(d.aiLevel === true && (tool === 'box' || tool === 'horizontal') ? { aiLevel: true } : {}),
+        ...(tool === 'fib' && typeof d.aiFib === 'boolean' ? { aiFib: d.aiFib } : {}),
         ...(d.behind === true && tool !== 'text' ? { behind: true } : {}),
         createdAt: typeof d.createdAt === 'number' && Number.isFinite(d.createdAt) ? d.createdAt : 0,
         updatedAt:
@@ -1477,7 +1479,7 @@ export function addDrawing(
     tool: DrawingTool,
     anchors: DrawingAnchor[],
     style: DrawingStyle,
-    extra?: Pick<Drawing, 'text' | 'fib' | 'name' | 'behind' | 'aiLevel'> & { locked?: boolean },
+    extra?: Pick<Drawing, 'text' | 'fib' | 'name' | 'behind' | 'aiLevel' | 'aiFib'> & { locked?: boolean },
 ): Drawing | null {
     if ((store[key]?.length ?? 0) >= MAX_DRAWINGS_PER_SYMBOL) return null;
     const now = stamp();
@@ -1488,6 +1490,7 @@ export function addDrawing(
         style: { ...style },
         locked: extra?.locked === true,
         ...(extra?.aiLevel ? { aiLevel: true } : {}),
+        ...(tool === 'fib' && typeof extra?.aiFib === 'boolean' ? { aiFib: extra.aiFib } : {}),
         hidden: false,
         createdAt: now,
         updatedAt: now,
@@ -1626,6 +1629,7 @@ export function duplicateDrawing(
         fib: source.fib,
         name: source.name,
         behind: source.behind,
+        aiFib: source.tool === 'fib' ? false : undefined,
     });
 }
 

@@ -138,23 +138,38 @@ function LevelTable({ levels, hasAiLevels, setAiLevels }: LevelActions & { level
 
 // Match plain prices after Markdown parsing so adjacent Chinese text, existing
 // emphasis and link destinations do not interfere with price highlighting.
-const priceNumber = String.raw`(?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(?:\.\d+)?`;
-const planPrice = new RegExp(
-    String.raw`(?<![\w.,:#/])(${priceNumber}(?:\s*[-–—~～至]\s*${priceNumber})?)(?![\w.,:/]|\s*[%％年月日時分秒根倍口張])`,
+const priceNumber = String.raw`(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d+)?`;
+const planToken = new RegExp(
+    String.raw`(?<![\w.,:#/-])(?:\d{4}-\d{1,2}-\d{1,2}|(?<price>${priceNumber}(?:\s*[-–—~～至]\s*${priceNumber})?))(?![\w:/-]|[.,]\d)`,
     'g',
 );
+const nonPriceUnit = /^\s*[%％年月日時分秒根倍口張]/;
+const priceCue = /(?:價[位格]?|目標|站[上回穩]|守住|跌破|突破|觸及|回測|反彈至|跌至|上看|下看)\s*[：:]?\s*$/;
 
 function groupDigits(value: string) {
     return value.replace(/(?<![\d.,])\d{4,}(?![\d,])/g, n => n.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
 }
 
+function highlightPlanPrices(text: string) {
+    const parts = [];
+    let cursor = 0;
+    for (const match of text.matchAll(planToken)) {
+        const price = match.groups?.price;
+        const end = match.index + match[0].length;
+        if (!price || nonPriceUnit.test(text.slice(end))) continue;
+        // A standalone fraction can be a Fibonacci ratio. Require nearby price wording.
+        if (/^0(?:\.\d+)?$/.test(price) && !priceCue.test(text.slice(0, match.index))) continue;
+        parts.push(text.slice(cursor, match.index), <strong key={match.index}>{groupDigits(price)}</strong>);
+        cursor = end;
+    }
+    parts.push(text.slice(cursor));
+    return parts;
+}
+
 const PLAN_COMPONENTS: Components = {
     ...MARKDOWN_COMPONENTS,
     p: ({ children }) => (
-        <p>{Children.map(children, child => typeof child !== 'string' ? child :
-            child.split(planPrice).map((part, index) => index % 2
-                ? <strong key={index}>{groupDigits(part)}</strong>
-                : part))}</p>
+        <p>{Children.map(children, child => typeof child === 'string' ? highlightPlanPrices(child) : child)}</p>
     ),
     strong: ({ children }) => (
         <strong>{typeof children === 'string' && /^[\d.,–—~～至 -]+$/.test(children)
@@ -162,14 +177,14 @@ const PLAN_COMPONENTS: Components = {
     ),
 };
 
-function PlanComparison({ summary, plans }: {
-    summary: ChartAiSummary;
-    plans: { key: string; label: string; text: string }[];
-}) {
-    const scenarios = plans.map(plan => ({
-        ...plan,
-        target: plan.key === 'long' ? summary.long_target : summary.short_target,
-        invalid: summary.levels?.filter(l => l.kind === 'invalidation' && l.side === plan.key) ?? [],
+function PlanComparison({ summary }: { summary: ChartAiSummary }) {
+    const sides = summary.bias === 'bearish' ? ['short', 'long'] as const : ['long', 'short'] as const;
+    const scenarios = sides.map(side => ({
+        key: side,
+        label: side === 'long' ? '做多' : '做空',
+        text: summary[`${side}_plan`],
+        target: summary[`${side}_target`],
+        invalid: summary.levels?.filter(l => l.kind === 'invalidation' && l.side === side) ?? [],
     }));
     const showTarget = scenarios.some(s => s.target);
     const showInvalid = scenarios.some(s => s.invalid.length);
@@ -246,7 +261,7 @@ export function ChartAiSummaryView({
 
     return (
         <>
-            {summary.levels?.length || summary.long_target || summary.short_target ? (
+            {summary.levels !== undefined || summary.long_target || summary.short_target ? (
                 <>
                     <div className={styles.fibCard} data-testid="chart-ai-summary">
                         <div className={styles.fibCardTitle}>
@@ -260,7 +275,7 @@ export function ChartAiSummaryView({
                         </div>
                     </div>
                     {!!summary.levels?.length && <LevelTable levels={summary.levels} hasAiLevels={hasAiLevels} setAiLevels={setAiLevels} />}
-                    <PlanComparison summary={summary} plans={rows.slice(1)} />
+                    <PlanComparison summary={summary} />
                 </>
             ) : <div className={styles.briefList} data-testid="chart-ai-summary">
                 {rows.map((row) => (
