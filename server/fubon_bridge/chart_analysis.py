@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 import os
@@ -28,7 +29,17 @@ MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 90
 MIN_TIMEOUT_SECONDS = 15
 MAX_TIMEOUT_SECONDS = 180
-DEFAULT_GEMINI_API_MODEL = "gemini-2.5-flash"
+DEFAULT_AGY_MODEL = "gemini-4-hydrogen"
+PREFERRED_GEMINI_API_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_API_MODEL = "gemini-3-flash-preview"
+GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+GEMINI_MODELS_CACHE_TTL_SECONDS = 300.0
+_DISABLE_LIVE_MODEL_DISCOVERY = False
+_GEMINI_25_THINKING_BUDGETS: dict[str, int] = {
+    "low": 1024,
+    "medium": 4096,
+    "high": 16384,
+}
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PNG_DATA_URL_PREFIX = "data:image/png;base64,"
 MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
@@ -41,8 +52,8 @@ EFFORT_LABEL_SUFFIX_RE = re.compile(r"\s*\((Low|Medium|High|XHigh)\)\s*$", re.IG
 FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n?([\s\S]*?)\n?\s*```", re.IGNORECASE)
 
 AGY_FALLBACK_MODELS: list[dict[str, Any]] = [
-    {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"]},
     {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "efforts": ["low", "medium", "high", "xhigh"]},
+    {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"]},
     {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "efforts": ["low", "medium", "high"]},
 ]
 
@@ -61,8 +72,9 @@ DEFAULT_CODEX_MODEL = "gpt-6.3-astra"
 CODEX_UNAVAILABLE = "找不到 codex 指令，請安裝 Codex CLI 並執行 codex login"
 
 GEMINI_API_MODELS: list[dict[str, Any]] = [
-    {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash（快速多模態）", "efforts": []},
-    {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro（深度推理）", "efforts": []},
+    {"id": "gemini-3.1-pro-preview", "label": "Gemini 3.1 Pro Preview", "efforts": ["low", "medium", "high"]},
+    {"id": "gemini-3-flash-preview", "label": "Gemini 3 Flash Preview", "efforts": ["low", "medium", "high"]},
+    {"id": "gemini-3.1-flash-lite-preview", "label": "Gemini 3.1 Flash-Lite Preview", "efforts": ["low", "medium", "high"]},
 ]
 
 FOCUS_GUIDES: dict[str, tuple[str, str]] = {
@@ -1197,11 +1209,222 @@ def _sanitized_subprocess_env() -> dict[str, str]:
     }
 
 
-def _copy_fallback_models() -> list[dict[str, Any]]:
+def _copy_models(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
-        {"id": m["id"], "label": m["label"], "efforts": list(m["efforts"])}
-        for m in AGY_FALLBACK_MODELS
+        {"id": m["id"], "label": m["label"], "efforts": list(m.get("efforts") or [])}
+        for m in models
     ]
+
+
+def _copy_fallback_models() -> list[dict[str, Any]]:
+    return _copy_models(AGY_FALLBACK_MODELS)
+
+
+_GEMINI_EXCLUDED_TOKENS = frozenset({
+    "tts",
+    "image",
+    "audio",
+    "live",
+    "robotics",
+    "computer",
+    "embedding",
+    "tuning",
+    "customtools",
+    "exp",
+    "bison",
+    "gecko",
+})
+_GEMINI_LEGACY_IDS = frozenset({"gemini-pro", "gemini-pro-vision"})
+_GEMINI_DATED_OR_PINNED_RE = re.compile(
+    r"(?:^|-)(?:\d{8}|\d{2}-\d{4}|\d{2}-\d{2}|\d{4}|0\d{2})(?:-|$)"
+)
+_GEMINI_VERSION_RE = re.compile(r"^gemini-(\d+)(?:\.(\d+))?(?:-|$)")
+
+
+def _gemini_model_version(model_id: str) -> tuple[int, int] | None:
+    version_match = _GEMINI_VERSION_RE.match(model_id.lower())
+    if not version_match:
+        return None
+    return int(version_match.group(1)), int(version_match.group(2) or 0)
+
+
+def _gemini_model_tier(model_id: str) -> tuple[str, int]:
+    lower_id = model_id.lower()
+    tokens = set(lower_id.split("-"))
+    if "pro" in tokens and "flash" not in tokens:
+        return "pro", 0
+    if "flash" in tokens and "lite" not in tokens:
+        return "flash", 1
+    if "flash" in tokens or "lite" in tokens:
+        return "flash-lite", 2
+    ver = _gemini_model_version(lower_id)
+    suffix_parts = [
+        tok
+        for tok in lower_id.split("-")
+        if tok not in {"gemini", "preview", "latest"} and not re.fullmatch(r"\d+(?:\.\d+)?", tok)
+    ]
+    suffix = "-".join(suffix_parts) or lower_id
+    return f"other:{suffix}", (0 if (ver and ver[0] >= 4) else 3)
+
+
+def _gemini_api_model_efforts(
+    model_id: str, *, thinking_hint: bool | None = None
+) -> list[str]:
+    if thinking_hint is False:
+        return []
+    ver = _gemini_model_version(model_id)
+    if ver is None:
+        return []
+    major, minor = ver
+    tokens = set(model_id.lower().split("-"))
+    if major >= 4:
+        return ["low", "medium", "high", "xhigh"]
+    if major == 3:
+        if minor == 0 and "pro" in tokens and "flash" not in tokens:
+            return ["low", "high"]
+        return ["low", "medium", "high"]
+    if major == 2 and minor >= 5:
+        return ["low", "medium", "high"]
+    return []
+
+
+def _build_gemini_thinking_config(model: str, effort: str) -> dict[str, Any] | None:
+    eff = (effort or "").strip().lower()
+    if not eff:
+        return None
+    supported = _gemini_api_model_efforts(model)
+    if not supported:
+        return None
+    if eff in supported:
+        chosen = eff
+    elif eff == "xhigh" and "high" in supported:
+        chosen = "high"
+    elif eff == "medium" and "low" in supported:
+        chosen = "low"
+    else:
+        chosen = supported[0]
+
+    ver = _gemini_model_version(model)
+    if ver is None:
+        return None
+    if ver[0] >= 3:
+        return {"thinkingLevel": chosen}
+    if ver[0] == 2 and ver[1] >= 5:
+        budget = _GEMINI_25_THINKING_BUDGETS.get(chosen)
+        return {"thinkingBudget": budget} if budget is not None else None
+    return None
+
+
+def _gemini_model_sort_key(model_id: str) -> tuple[int, int, int, int, int, str]:
+    lower_id = model_id.lower()
+    ver = _gemini_model_version(lower_id)
+    if ver is not None:
+        has_version = 1
+        major, minor = ver
+    else:
+        has_version = 0
+        major, minor = 0, 0
+
+    _, tier_rank = _gemini_model_tier(lower_id)
+    tokens = set(lower_id.split("-"))
+    is_preview = 1 if "preview" in tokens else 0
+    return (-has_version, -major, tier_rank, -minor, is_preview, lower_id)
+
+
+def _parse_gemini_api_models(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+    raw_models = payload.get("models")
+    if not isinstance(raw_models, list):
+        return []
+
+    candidates: list[tuple[str, str, bool | None]] = []
+    seen_ids: set[str] = set()
+    for item in raw_models:
+        if not isinstance(item, dict):
+            continue
+        supported = item.get("supportedGenerationMethods")
+        if not isinstance(supported, list) or "generateContent" not in supported:
+            continue
+
+        raw_name = str(item.get("name") or "").strip()
+        model_id = raw_name[7:] if raw_name.startswith("models/") else raw_name
+        if not model_id or ".." in model_id or not MODEL_NAME_RE.fullmatch(model_id):
+            continue
+
+        lower_id = model_id.lower()
+        if not lower_id.startswith("gemini-") or lower_id in _GEMINI_LEGACY_IDS:
+            continue
+
+        ver = _gemini_model_version(lower_id)
+        if ver is not None and ver[0] < 2:
+            continue
+
+        tokens = set(lower_id.split("-"))
+        if tokens & _GEMINI_EXCLUDED_TOKENS:
+            continue
+        if _GEMINI_DATED_OR_PINNED_RE.search(lower_id):
+            continue
+        if model_id in seen_ids:
+            continue
+        seen_ids.add(model_id)
+
+        display_name = str(item.get("displayName") or "").strip() or model_id
+        raw_thinking = item.get("thinking")
+        thinking_hint = raw_thinking if isinstance(raw_thinking, bool) else None
+        candidates.append((model_id, display_name, thinking_hint))
+
+    if not candidates:
+        return []
+
+    versioned = [c for c in candidates if _gemini_model_version(c[0]) is not None]
+    unversioned = [c for c in candidates if _gemini_model_version(c[0]) is None]
+
+    if versioned:
+        def _recency_key(item: tuple[str, str, bool | None]) -> tuple[int, int, int, str]:
+            mid = item[0]
+            ver = _gemini_model_version(mid)
+            assert ver is not None
+            tokens = set(mid.lower().split("-"))
+            is_preview = 1 if "preview" in tokens else 0
+            return (-ver[0], -ver[1], is_preview, mid.lower())
+
+        by_tier: list[tuple[str, str, bool | None]] = []
+        seen_tiers: set[str] = set()
+        for entry in sorted(versioned, key=_recency_key):
+            tier_key, _ = _gemini_model_tier(entry[0])
+            if tier_key in seen_tiers:
+                continue
+            seen_tiers.add(tier_key)
+            by_tier.append(entry)
+
+        max_major = max(_gemini_model_version(c[0])[0] for c in by_tier)  # type: ignore[index]
+        top_major_candidates = [
+            c for c in by_tier if _gemini_model_version(c[0])[0] == max_major  # type: ignore[index]
+        ]
+        selected = top_major_candidates if len(top_major_candidates) >= 2 else by_tier
+    else:
+        selected = unversioned
+
+    label_counts: dict[str, int] = {}
+    for _mid, raw_label, _hint in selected:
+        key = raw_label.lower()
+        label_counts[key] = label_counts.get(key, 0) + 1
+
+    models: list[dict[str, Any]] = []
+    for model_id, raw_label, thinking_hint in selected:
+        if label_counts.get(raw_label.lower(), 0) > 1 and model_id.lower() not in raw_label.lower():
+            label = f"{raw_label} ({model_id})"
+        else:
+            label = raw_label
+        models.append({
+            "id": model_id,
+            "label": label,
+            "efforts": _gemini_api_model_efforts(model_id, thinking_hint=thinking_hint),
+        })
+
+    models.sort(key=lambda m: _gemini_model_sort_key(m["id"]))
+    return models
 
 
 class ChartAnalyzer:
@@ -1213,13 +1436,23 @@ class ChartAnalyzer:
         binary_finder: Callable[[str, str], str | None] = find_binary,
         http_client_factory: Callable[[int], httpx.AsyncClient] | None = None,
         max_concurrency: int = 2,
+        gemini_key_reader: Callable[[], str | None] | None = None,
     ):
         self._find_binary = binary_finder
         self._http_client_factory = http_client_factory
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._agy_models_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._gemini_models_cache: tuple[float, str, list[dict[str, Any]]] | None = None
+        self._gemini_key_reader = gemini_key_reader
 
     def _gemini_api_key(self) -> str:
+        if self._gemini_key_reader is not None:
+            try:
+                key = self._gemini_key_reader()
+                if isinstance(key, str) and key.strip():
+                    return key.strip()
+            except Exception:
+                pass
         return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
 
     def _default_gemini_api_model(self) -> str:
@@ -1231,20 +1464,98 @@ class ChartAnalyzer:
                 pass
         return DEFAULT_GEMINI_API_MODEL
 
-    def _gemini_api_models(self) -> list[dict[str, Any]]:
-        default_model = self._default_gemini_api_model()
-        models = [dict(m) for m in GEMINI_API_MODELS]
-        if default_model and all(m["id"] != default_model for m in models):
-            models.insert(0, {"id": default_model, "label": default_model, "efforts": []})
-        return models
+    def _fallback_gemini_api_models(self) -> list[dict[str, Any]]:
+        return _copy_models(GEMINI_API_MODELS)
+
+    def _apply_default_gemini_model(
+        self, models: list[dict[str, Any]]
+    ) -> tuple[str, list[dict[str, Any]]]:
+        env_model = os.getenv("FUBON_GEMINI_API_MODEL", "").strip()
+        validated_env = ""
+        if env_model:
+            try:
+                validated_env = validate_model_name(env_model)
+            except ValueError:
+                validated_env = ""
+        result = _copy_models(models)
+        if validated_env:
+            if all(m["id"] != validated_env for m in result):
+                result.insert(0, {
+                    "id": validated_env,
+                    "label": validated_env,
+                    "efforts": _gemini_api_model_efforts(validated_env),
+                })
+            return validated_env, result
+        if any(m["id"] == PREFERRED_GEMINI_API_MODEL for m in result):
+            return PREFERRED_GEMINI_API_MODEL, result
+        if any(m["id"] == DEFAULT_GEMINI_API_MODEL for m in result):
+            return DEFAULT_GEMINI_API_MODEL, result
+        flash_default = next(
+            (m["id"] for m in result if _gemini_model_tier(m["id"])[0] == "flash"),
+            None,
+        )
+        if flash_default:
+            return flash_default, result
+        return (result[0]["id"] if result else DEFAULT_GEMINI_API_MODEL), result
+
+    async def _resolve_gemini_model_for_run(self, requested_model: str, api_key: str) -> str:
+        if requested_model:
+            return validate_model_name(requested_model)
+        env_model = os.getenv("FUBON_GEMINI_API_MODEL", "").strip()
+        if env_model:
+            try:
+                return validate_model_name(env_model)
+            except ValueError:
+                pass
+        catalog = await self._fetch_gemini_api_models(api_key)
+        return self._apply_default_gemini_model(catalog)[0]
+
+    async def _fetch_gemini_api_models(self, api_key: str) -> list[dict[str, Any]]:
+        if not api_key or (_DISABLE_LIVE_MODEL_DISCOVERY and self._http_client_factory is None):
+            return self._fallback_gemini_api_models()
+
+        now = time.monotonic()
+        key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+        if (
+            self._gemini_models_cache
+            and self._gemini_models_cache[1] == key_hash
+            and now - self._gemini_models_cache[0] < GEMINI_MODELS_CACHE_TTL_SECONDS
+        ):
+            return _copy_models(self._gemini_models_cache[2])
+
+        client = (
+            self._http_client_factory(5)
+            if self._http_client_factory is not None
+            else httpx.AsyncClient(timeout=5.0)
+        )
+        try:
+            async with client:
+                response = await client.get(
+                    GEMINI_MODELS_URL,
+                    headers={"x-goog-api-key": api_key},
+                    params={"pageSize": 1000},
+                )
+        except (httpx.HTTPError, ValueError):
+            return self._fallback_gemini_api_models()
+
+        if not response.is_success:
+            return self._fallback_gemini_api_models()
+        try:
+            payload = response.json()
+        except ValueError:
+            return self._fallback_gemini_api_models()
+
+        parsed = _parse_gemini_api_models(payload)
+        if not parsed:
+            return self._fallback_gemini_api_models()
+
+        self._gemini_models_cache = (time.monotonic(), key_hash, _copy_models(parsed))
+        return _copy_models(parsed)
 
     async def _fetch_agy_models(self, agy_bin: str) -> list[dict[str, Any]]:
         now = time.monotonic()
         if self._agy_models_cache and now - self._agy_models_cache[0] < 300:
-            return [
-                {"id": m["id"], "label": m["label"], "efforts": list(m.get("efforts") or [])}
-                for m in self._agy_models_cache[1]
-            ]
+            return _copy_models(self._agy_models_cache[1])
         proc: asyncio.subprocess.Process | None = None
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -1258,10 +1569,7 @@ class ChartAnalyzer:
             parsed = _parse_agy_models_output(stdout_bytes.decode("utf-8", errors="replace"))
             if proc.returncode == 0 and parsed:
                 self._agy_models_cache = (now, parsed)
-                return [
-                    {"id": m["id"], "label": m["label"], "efforts": list(m.get("efforts") or [])}
-                    for m in parsed
-                ]
+                return _copy_models(parsed)
             return _copy_fallback_models()
         except asyncio.CancelledError:
             if proc and proc.returncode is None:
@@ -1280,31 +1588,85 @@ class ChartAnalyzer:
                     pass
             return _copy_fallback_models()
 
-    async def _resolve_agy_model_and_effort(
-        self, req: ChartAnalysisRequest, agy_bin: str
+    def _default_agy_model(self, agy_models: list[dict[str, Any]]) -> str:
+        env_model = os.getenv("FUBON_AGY_MODEL", "").strip()
+        if env_model:
+            try:
+                return validate_model_name(env_model)
+            except ValueError:
+                pass
+        if any(m["id"] == DEFAULT_AGY_MODEL for m in agy_models):
+            return DEFAULT_AGY_MODEL
+        return ""
+
+    async def _resolve_agy_model_and_effort_args(
+        self, model: str, effort: str, agy_bin: str
     ) -> tuple[str | None, str | None]:
         """Resolve concrete AGY model ID and avoid sending conflicting --effort when model encodes it."""
-        if not req.model:
-            return None, req.effort
         models = await self._fetch_agy_models(agy_bin)
-        matched = next((m for m in models if m["id"] == req.model), None)
+        effective_model = model or self._default_agy_model(models)
+        if not effective_model:
+            return None, effort
+        matched = next((m for m in models if m["id"] == effective_model), None)
         efforts = matched.get("efforts") if matched else None
         if efforts:
-            if req.effort in efforts:
-                chosen = req.effort
-            elif req.effort == "xhigh" and "high" in efforts:
+            if effort in efforts:
+                chosen = effort
+            elif effort == "xhigh" and "high" in efforts:
                 chosen = "high"
             else:
                 chosen = efforts[0]
-            return f"{req.model}-{chosen}", None
-        return req.model, None
+            return f"{effective_model}-{chosen}", None
+        return effective_model, None
+
+    async def _resolve_agy_model_and_effort(
+        self, req: ChartAnalysisRequest, agy_bin: str
+    ) -> tuple[str | None, str | None]:
+        return await self._resolve_agy_model_and_effort_args(req.model, req.effort, agy_bin)
+
+    async def _resolve_target(
+        self, provider: Literal["auto", "agy", "gemini_api", "codex"], *, allow_codex: bool = False
+    ) -> tuple[Literal["agy", "gemini_api", "codex"], str | None, str]:
+        agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
+        codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN") if allow_codex else None
+        api_key = await asyncio.to_thread(self._gemini_api_key)
+        target = provider
+        if target == "auto":
+            if agy_bin:
+                target = "agy"
+            elif api_key:
+                target = "gemini_api"
+            elif codex_bin:
+                target = "codex"
+            else:
+                cli = "AGY 或 Codex CLI" if allow_codex else "AGY CLI"
+                raise ChartAnalysisError(
+                    503,
+                    f"目前沒有可用的 AI 分析引擎。請確認本機已登入 {cli}，或在「設定 → Agent」存入 Gemini API Key（或設定 .env 的 GEMINI_API_KEY）。",
+                )
+        if target == "agy" and not agy_bin:
+            raise ChartAnalysisError(503, "找不到 agy CLI；請確認已安裝 Antigravity CLI 並完成登入")
+        if target == "gemini_api" and not api_key:
+            raise ChartAnalysisError(503, "未設定 Gemini API Key，無法使用 Gemini API；請至「設定 → Agent」存入 Keychain 或設定 GEMINI_API_KEY。")
+        if target == "codex":
+            if not codex_bin:
+                raise ChartAnalysisError(503, CODEX_UNAVAILABLE)
+            return target, codex_bin, api_key
+        return target, agy_bin, api_key
 
     async def list_providers(self) -> dict[str, Any]:
         codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN")
         agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
-        api_key = self._gemini_api_key()
-        agy_models = await self._fetch_agy_models(agy_bin) if agy_bin else _copy_fallback_models()
-        gemini_api_default = self._default_gemini_api_model()
+        api_key = await asyncio.to_thread(self._gemini_api_key)
+
+        async def _get_agy_models() -> list[dict[str, Any]]:
+            return await self._fetch_agy_models(agy_bin) if agy_bin else _copy_fallback_models()
+
+        agy_models, raw_gemini_models = await asyncio.gather(
+            _get_agy_models(),
+            self._fetch_gemini_api_models(api_key),
+        )
+        gemini_api_default, gemini_models = self._apply_default_gemini_model(raw_gemini_models)
 
         providers = [
             {
@@ -1313,7 +1675,7 @@ class ChartAnalyzer:
                 "available": bool(agy_bin),
                 "supports_vision": True,
                 "supports_effort": True,
-                "default_model": "",
+                "default_model": self._default_agy_model(agy_models),
                 "models": agy_models,
                 "reason": "" if agy_bin else "找不到 agy 指令；請先安裝並登入 Antigravity CLI",
             },
@@ -1322,10 +1684,10 @@ class ChartAnalyzer:
                 "label": "Gemini API",
                 "available": bool(api_key),
                 "supports_vision": True,
-                "supports_effort": False,
+                "supports_effort": True,
                 "default_model": gemini_api_default,
-                "models": self._gemini_api_models(),
-                "reason": "" if api_key else "未設定 GEMINI_API_KEY（或 GOOGLE_API_KEY）環境變數",
+                "models": gemini_models,
+                "reason": "" if api_key else "未設定 Gemini API Key；可於「設定 → Agent」安全存入 macOS Keychain 或設定 GEMINI_API_KEY 環境變數",
             },
             {
                 "id": "codex",
@@ -1344,43 +1706,67 @@ class ChartAnalyzer:
         default_provider = next((p["id"] for p in providers if p["available"]), None)
         return {"default_provider": default_provider, "providers": providers}
 
+    async def run_text_prompt(
+        self,
+        *,
+        provider: Literal["auto", "agy", "gemini_api"] = "auto",
+        model: str = "",
+        effort: Literal["low", "medium", "high", "xhigh"] = "low",
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+    ) -> dict[str, Any]:
+        """Run a text-only prompt across AGY CLI or Gemini API under the shared concurrency gate."""
+        validated_model = validate_model_name(model)
+        target, agy_bin, api_key = await self._resolve_target(provider)
+        timeout = _timeout_seconds()
+        async with self._semaphore:
+            if target == "agy":
+                assert agy_bin is not None
+                with tempfile.TemporaryDirectory(prefix="fubon_text_ai_") as tmpdir:
+                    result = await self._invoke_agy_raw(
+                        f"{system_prompt}\n\n{user_prompt}",
+                        model=validated_model,
+                        effort=effort,
+                        agy_bin=agy_bin,
+                        timeout=timeout,
+                        cwd=tmpdir,
+                    )
+                return {
+                    "provider": "agy",
+                    "provider_label": "AGY (Antigravity CLI)",
+                    **result,
+                }
+            resolved_model = await self._resolve_gemini_model_for_run(validated_model, api_key)
+            result = await self._invoke_gemini_raw(
+                system_prompt=system_prompt,
+                parts=[{"text": user_prompt}],
+                model=resolved_model,
+                api_key=api_key,
+                timeout=timeout,
+                temperature=temperature,
+                effort=effort,
+            )
+            return {
+                "provider": "gemini_api",
+                "provider_label": "Gemini API",
+                **result,
+            }
+
     async def analyze(self, req: ChartAnalysisRequest) -> dict[str, Any]:
         screenshot: tuple[bytes, str] | None = None
         if req.screenshot_data_url:
             screenshot = decode_png_data_url(req.screenshot_data_url)
 
-        codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN")
-        agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
-        api_key = self._gemini_api_key()
-
-        target = req.provider
-        if target == "auto":
-            if agy_bin:
-                target = "agy"
-            elif api_key:
-                target = "gemini_api"
-            elif codex_bin:
-                target = "codex"
-            else:
-                raise ChartAnalysisError(
-                    503,
-                    "目前沒有可用的 AI 分析引擎。請確認本機已登入 AGY 或 Codex CLI，或在 .env 設定 GEMINI_API_KEY。",
-                )
-
-        if target == "agy" and not agy_bin:
-            raise ChartAnalysisError(503, "找不到 agy CLI；請確認已安裝 Antigravity CLI 並完成登入")
-        if target == "gemini_api" and not api_key:
-            raise ChartAnalysisError(503, "未設定 GEMINI_API_KEY（或 GOOGLE_API_KEY），無法使用 Gemini API")
-
+        target, cli_bin, api_key = await self._resolve_target(req.provider, allow_codex=True)
         timeout = _timeout_seconds()
         async with self._semaphore:
             if target == "agy":
-                assert agy_bin is not None
-                return await self._run_agy(req, agy_bin, screenshot, timeout)
+                assert cli_bin is not None
+                return await self._run_agy(req, cli_bin, screenshot, timeout)
             if target == "codex":
-                if not codex_bin:
-                    raise ChartAnalysisError(503, CODEX_UNAVAILABLE)
-                return await self._run_codex(req, codex_bin, screenshot, timeout)
+                assert cli_bin is not None
+                return await self._run_codex(req, cli_bin, screenshot, timeout)
             return await self._run_gemini_api(req, api_key, screenshot, timeout)
 
     async def _run_subprocess(
@@ -1480,6 +1866,63 @@ class ChartAnalyzer:
             "warnings": [],
         }
 
+    async def _invoke_agy_raw(
+        self,
+        full_prompt: str,
+        *,
+        model: str,
+        effort: str,
+        agy_bin: str,
+        timeout: int,
+        cwd: str,
+    ) -> dict[str, Any]:
+        resolved_model, resolved_effort = await self._resolve_agy_model_and_effort_args(model, effort, agy_bin)
+        cmd = [
+            agy_bin,
+            "-p",
+            full_prompt,
+            "--output-format",
+            "json",
+            "--disable-slash-commands",
+            "--print-timeout",
+            f"{timeout}s",
+        ]
+        if resolved_effort:
+            cmd.extend(["--effort", resolved_effort])
+        if resolved_model:
+            cmd.extend(["--model", resolved_model])
+
+        returncode, stdout_text, stderr_text, elapsed = await self._run_subprocess(
+            cmd,
+            cwd=cwd,
+            timeout=timeout,
+            provider_label="AGY",
+        )
+        payload = _extract_json_object(stdout_text)
+        if returncode != 0 or not payload or payload.get("status") != "SUCCESS":
+            raw_err = (
+                (payload.get("error") if isinstance(payload, dict) else None)
+                or stderr_text
+                or stdout_text
+                or "未知錯誤"
+            )
+            secret = await asyncio.to_thread(self._gemini_api_key)
+            raise ChartAnalysisError(
+                502,
+                f"AGY 分析失敗：{_sanitize_error_text(str(raw_err), secret)}",
+            )
+
+        raw_text = str(payload.get("response") or "").strip()
+        if not raw_text:
+            raise ChartAnalysisError(502, "AGY 未回傳分析內容，請重試")
+        duration = payload.get("duration_seconds")
+        return {
+            "model": resolved_model or "",
+            "raw_text": raw_text,
+            "duration_seconds": round(float(duration), 2) if isinstance(duration, (int, float)) else round(elapsed, 2),
+            "usage": payload.get("usage") if isinstance(payload.get("usage"), dict) else None,
+        }
+
     async def _run_agy(
         self,
         req: ChartAnalysisRequest,
@@ -1498,83 +1941,61 @@ class ChartAnalyzer:
                 screenshot_path = str(chart_file)
 
             system_prompt, user_prompt = build_chart_prompt(req, screenshot_path=screenshot_path)
-            full_prompt = f"{system_prompt}\n\n{user_prompt}"
-            resolved_model, resolved_effort = await self._resolve_agy_model_and_effort(req, agy_bin)
-            cmd = [
-                agy_bin,
-                "-p",
-                full_prompt,
-                "--output-format",
-                "json",
-                "--disable-slash-commands",
-                "--print-timeout",
-                f"{timeout}s",
-            ]
-            if resolved_effort:
-                cmd.extend(["--effort", resolved_effort])
-            if resolved_model:
-                cmd.extend(["--model", resolved_model])
-
-            returncode, stdout_text, stderr_text, elapsed = await self._run_subprocess(
-                cmd,
-                cwd=tmpdir,
+            raw_result = await self._invoke_agy_raw(
+                f"{system_prompt}\n\n{user_prompt}",
+                model=req.model,
+                effort=req.effort,
+                agy_bin=agy_bin,
                 timeout=timeout,
-                provider_label="AGY",
+                cwd=tmpdir,
             )
 
-        payload = _extract_json_object(stdout_text)
-        if returncode != 0 or not payload or payload.get("status") != "SUCCESS":
-            raw_err = (
-                (payload.get("error") if isinstance(payload, dict) else None)
-                or stderr_text
-                or stdout_text
-                or "未知錯誤"
-            )
-            raise ChartAnalysisError(
-                502,
-                f"AGY 分析失敗：{_sanitize_error_text(str(raw_err), self._gemini_api_key())}",
-            )
-
-        raw_analysis = str(payload.get("response") or "").strip()
-        summary, fib_retracement, analysis = _extract_structured_for_request(raw_analysis, req)
+        summary, fib_retracement, analysis = _extract_structured_for_request(raw_result["raw_text"], req)
         if not summary and not fib_retracement and not analysis:
             raise ChartAnalysisError(502, "AGY 未回傳分析內容，請重試")
 
-        duration = payload.get("duration_seconds")
         return {
             "provider": "agy",
             "provider_label": "AGY (Antigravity CLI)",
-            "model": resolved_model or "",
+            "model": raw_result["model"],
             "summary": summary,
             "fib_retracement": fib_retracement,
             "analysis": analysis,
             "used_screenshot": screenshot is not None,
             "bar_count": len(req.candles),
-            "duration_seconds": round(float(duration), 2) if isinstance(duration, (int, float)) else round(elapsed, 2),
+            "duration_seconds": raw_result["duration_seconds"],
             "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
-            "usage": payload.get("usage") if isinstance(payload.get("usage"), dict) else None,
+            "usage": raw_result["usage"],
             "warnings": [],
         }
 
-    async def _run_gemini_api(
+    async def _invoke_gemini_raw(
         self,
-        req: ChartAnalysisRequest,
+        *,
+        system_prompt: str,
+        parts: list[dict[str, Any]],
+        model: str,
         api_key: str,
-        screenshot: tuple[bytes, str] | None,
         timeout: int,
+        temperature: float = 0.2,
+        effort: str = "",
     ) -> dict[str, Any]:
-        model = validate_model_name(req.model) if req.model else self._default_gemini_api_model()
-        system_prompt, user_prompt = build_chart_prompt(req, has_inline_image=screenshot is not None)
-        parts: list[dict[str, Any]] = [{"text": user_prompt}]
-        if screenshot is not None:
-            _, b64_png = screenshot
-            parts.append({"inline_data": {"mime_type": "image/png", "data": b64_png}})
-
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        generation_config: dict[str, Any] = {"temperature": temperature}
+        thinking_config = _build_gemini_thinking_config(model, effort)
+        catalog = self._gemini_models_cache
+        catalog_disables_thinking = (
+            catalog is not None
+            and time.monotonic() - catalog[0] < GEMINI_MODELS_CACHE_TTL_SECONDS
+            and catalog[1] == hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+            and any(item["id"] == model and not item["efforts"] for item in catalog[2])
+        )
+        if thinking_config is not None and not catalog_disables_thinking:
+            generation_config["thinkingConfig"] = thinking_config
         body = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"temperature": 0.2},
+            "generationConfig": generation_config,
         }
         started = time.monotonic()
         client = (
@@ -1631,25 +2052,62 @@ class ChartAnalyzer:
         first_parts = content.get("parts", [])
         if isinstance(first_parts, list):
             for part in first_parts:
-                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                if (
+                    isinstance(part, dict)
+                    and not part.get("thought")
+                    and isinstance(part.get("text"), str)
+                ):
                     text_parts.append(part["text"])
-        raw_analysis = "\n".join(t.strip() for t in text_parts if t.strip()).strip()
-        summary, fib_retracement, analysis = _extract_structured_for_request(raw_analysis, req)
-        if not summary and not fib_retracement and not analysis:
+        raw_text = "\n".join(t.strip() for t in text_parts if t.strip()).strip()
+        if not raw_text:
             raise ChartAnalysisError(502, "Gemini API 回應內容為空，請重試")
 
         usage = data.get("usageMetadata")
         return {
+            "model": model,
+            "raw_text": raw_text,
+            "duration_seconds": round(elapsed, 2),
+            "usage": usage if isinstance(usage, dict) else None,
+        }
+
+    async def _run_gemini_api(
+        self,
+        req: ChartAnalysisRequest,
+        api_key: str,
+        screenshot: tuple[bytes, str] | None,
+        timeout: int,
+    ) -> dict[str, Any]:
+        model = await self._resolve_gemini_model_for_run(req.model, api_key)
+        system_prompt, user_prompt = build_chart_prompt(req, has_inline_image=screenshot is not None)
+        parts: list[dict[str, Any]] = [{"text": user_prompt}]
+        if screenshot is not None:
+            _, b64_png = screenshot
+            parts.append({"inline_data": {"mime_type": "image/png", "data": b64_png}})
+
+        raw_result = await self._invoke_gemini_raw(
+            system_prompt=system_prompt,
+            parts=parts,
+            model=model,
+            api_key=api_key,
+            timeout=timeout,
+            temperature=0.2,
+            effort=req.effort,
+        )
+        summary, fib_retracement, analysis = _extract_structured_for_request(raw_result["raw_text"], req)
+        if not summary and not fib_retracement and not analysis:
+            raise ChartAnalysisError(502, "Gemini API 回應內容為空，請重試")
+
+        return {
             "provider": "gemini_api",
             "provider_label": "Gemini API",
-            "model": model,
+            "model": raw_result["model"],
             "summary": summary,
             "fib_retracement": fib_retracement,
             "analysis": analysis,
             "used_screenshot": screenshot is not None,
             "bar_count": len(req.candles),
-            "duration_seconds": round(elapsed, 2),
+            "duration_seconds": raw_result["duration_seconds"],
             "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
-            "usage": usage if isinstance(usage, dict) else None,
+            "usage": raw_result["usage"],
             "warnings": [],
         }

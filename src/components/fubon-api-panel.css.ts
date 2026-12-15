@@ -1,4 +1,4 @@
-import { globalStyle, style } from '@vanilla-extract/css';
+import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
 
 export const root = style({ display: 'flex', flexDirection: 'column', gap: 12, padding: 12, minWidth: 0, height: '100%', overflow: 'auto', containerType: 'inline-size', fontFamily: vars.font.body, fontSize: '0.78rem' });
@@ -12,6 +12,11 @@ export const input = style({ width: '100%', minWidth: 0, minHeight: 32, padding:
 export const metrics = style({ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 });
 export const metric = style({ borderBottom: `1px solid ${vars.color.border}`, padding: '8px 0', display: 'flex', flexDirection: 'column', gap: 6 });
 export const value = style({ fontFamily: vars.font.mono, fontSize: '1.3rem', fontVariantNumeric: 'tabular-nums' });
+export const tone = styleVariants({
+    up: { color: vars.color.up, fontWeight: 600 },
+    down: { color: vars.color.down, fontWeight: 600 },
+    neutral: {},
+});
 export const tableWrap = style({ overflowX: 'auto', minHeight: 110, borderTop: `1px solid ${vars.color.border}` });
 export const table = style({ width: '100%', borderCollapse: 'collapse', whiteSpace: 'nowrap', textAlign: 'right' });
 globalStyle(`.${table} th`, { padding: '9px 8px', fontWeight: 500, borderBottom: `1px solid ${vars.color.border}` });
@@ -25,3 +30,19 @@ export const section = style({ display: 'flex', flexDirection: 'column', gap: 8 
 export const calendar = style({ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 1, background: vars.color.border, border: `1px solid ${vars.color.border}` });
 export const day = style({ minHeight: 46, padding: 6, background: vars.color.panel, fontFamily: vars.font.mono, fontSize: '0.72rem' });
 export const chart = style({ minHeight: 100, display: 'grid', placeItems: 'center', borderLeft: `1px solid ${vars.color.border}`, borderBottom: `1px solid ${vars.color.border}`, color: vars.color.mutedForeground });
+export const sortBar = style({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 });
+export const sortLabel = style({ color: vars.color.mutedForeground, fontSize: '0.72rem' });
+export const thBtn = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    background: 'transparent',
+    border: 'none',
+    color: 'inherit',
+    font: 'inherit',
+    padding: 0,
+    cursor: 'pointer',
+    ':disabled': { cursor: 'default', opacity: 0.7 },
+    ':focus-visible': { outline: `2px solid ${vars.color.accent}`, outlineOffset: 2, borderRadius: 3 },
+});
+export const sortArrow = style({ fontSize: '0.68rem', color: vars.color.accent, lineHeight: 1 });

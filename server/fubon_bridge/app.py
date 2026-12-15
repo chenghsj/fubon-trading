@@ -38,9 +38,17 @@ from .learning_train import TrainingRequest
 from .mode_settings import ModeChange, ModeSettings, ensure_idle
 from .watchlist_store import WatchlistStore
 from .credential_settings import CredentialChange, CredentialSettings
+from .ai_key_settings import AiKeySettings, GeminiKeyDelete, GeminiKeySave
 from .keychain import KeychainError
 from .chart_analysis import ChartAnalysisError, ChartAnalysisRequest, ChartAnalyzer
 from .chart_analysis_store import ChartAnalysisRecordCreate, ChartAnalysisRecordUpdate, ChartAnalysisStore
+from .trade_review import (
+    DailyTradeSummaryRequest,
+    TradeReviewError,
+    TradeReviewRequest,
+    TradeReviewService,
+    TradeReviewStore,
+)
 from pydantic import BaseModel, ValidationError
 from typing import Literal
 
@@ -58,7 +66,7 @@ class AutoHeartbeat(BaseModel):
     execution_allowed: bool
 
 
-def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=None, passkey_store=None, public_origin=None, research_store=None, automation_factory=None, mode_store=None, on_restart=None, credential_store=None, watchlist_store=None, chart_analyzer=None, chart_analysis_store=None):
+def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=None, passkey_store=None, public_origin=None, research_store=None, automation_factory=None, mode_store=None, on_restart=None, credential_store=None, ai_key_store=None, watchlist_store=None, chart_analyzer=None, chart_analysis_store=None, trade_reviewer=None):
     cfg = config or Config.from_env()
     session = Session(launch_token)
     public_origin = localhost_ui_origin(public_origin or "http://localhost:5179")
@@ -70,6 +78,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     switching = False
     settings = mode_store or ModeSettings(ROOT / 'server' / '.mode-settings.json')
     credentials = credential_store if credential_store is not None else CredentialSettings()
+    ai_keys = ai_key_store if ai_key_store is not None else AiKeySettings()
     clients = set()
     loop = None
 
@@ -93,8 +102,9 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     gateway = PaperGateway(broker) if cfg.mode=='paper' else SandboxGateway(broker)
     automation = automation_factory(broker, research, session.authorize) if automation_factory else SandboxAutoTrader(gateway,AutoStore(research,cfg.mode),session.authorize)
     learning = LearningService(broker,LearningStore(research),automation)
-    analyzer = chart_analyzer or ChartAnalyzer()
+    analyzer = chart_analyzer or ChartAnalyzer(gemini_key_reader=ai_keys.read_key)
     analysis_store = chart_analysis_store or ChartAnalysisStore(research)
+    reviewer = trade_reviewer or TradeReviewService(broker, analyzer, TradeReviewStore(research))
 
     @asynccontextmanager
     async def lifespan(app):
@@ -137,6 +147,8 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     app.state.learning = learning
     app.state.chart_analyzer = analyzer
     app.state.chart_analysis_store = analysis_store
+    app.state.trade_reviewer = reviewer
+    app.state.ai_key_settings = ai_keys
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -152,7 +164,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
                 return JSONResponse({"detail": "Local bridge: invalid Origin"}, status_code=403)
         if request.method in {"POST", "PUT", "DELETE"} and request.headers.get("content-type", "").split(";")[0] != "application/json":
             return JSONResponse({"detail": "application/json required"}, status_code=415)
-        if request.url.path.startswith(("/api/v1/passkeys/", "/api/v1/settings/credentials")) and request.method == "POST":
+        if request.url.path.startswith(("/api/v1/passkeys/", "/api/v1/settings/credentials", "/api/v1/settings/ai/")) and request.method in {"POST", "DELETE"}:
             if origin != public_origin:
                 return JSONResponse({"detail": "Passkey Origin 不符，請使用 localhost 啟動視窗"}, status_code=403)
         public_paths = {"/api/v1/session", "/api/v1/passkeys/status", "/api/v1/passkeys/register/options",
@@ -163,7 +175,14 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
                                     headers={"Cache-Control": "no-store"})
         if switching and request.url.path.startswith('/api/'):
             return JSONResponse({'detail': '交易模式正在切換，請等待重新解鎖'}, status_code=503)
-        if request.url.path in {'/api/v1/settings/mode', '/api/v1/settings/credentials', '/api/v1/settings/credentials/options'} and request.method == 'POST':
+        if request.url.path in {
+            '/api/v1/settings/mode',
+            '/api/v1/settings/credentials',
+            '/api/v1/settings/credentials/options',
+            '/api/v1/settings/ai/gemini-key',
+            '/api/v1/settings/ai/gemini-key/options',
+            '/api/v1/settings/ai/gemini-key/delete',
+        } and request.method == 'POST':
             # Serialize settings changes. Ordinary quote requests must never
             # delay a heartbeat or cancellation. Broker and worker locks guard
             # requests already admitted before the transition was committed.
@@ -243,6 +262,10 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
 
     @app.exception_handler(ChartAnalysisError)
     async def chart_analysis_failed(_, error):
+        return JSONResponse({'detail': error.detail}, status_code=error.status_code)
+
+    @app.exception_handler(TradeReviewError)
+    async def trade_review_failed(_, error):
         return JSONResponse({'detail': error.detail}, status_code=error.status_code)
 
     @app.exception_handler(Exception)
@@ -338,6 +361,79 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
                 learning.closing = True
         await asyncio.to_thread(save)
         return restart_response()
+
+    def require_ai_key_editor():
+        if not ai_keys.available():
+            raise HTTPException(409, '目前安全儲存僅支援 macOS Keychain，無法在此系統儲存')
+
+    async def read_ai_key_request(request: Request, model_cls):
+        # Parse manually rather than through FastAPI validation so rejected requests never echo secrets.
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > 32768:
+                raise HTTPException(413, '設定資料過長，請檢查輸入')
+        try:
+            body = model_cls.model_validate(json.loads(raw))
+        except (ValueError, ValidationError, TypeError):
+            raise HTTPException(400, 'Gemini API Key 格式無效或請求不完整，請檢查欄位後重試') from None
+        if body.instance_id != broker.instance_id:
+            raise HTTPException(409, '服務已更新，請重新開啟設定頁面')
+        passkeys.authenticate(body.request_id, body.credential, purpose='ai_credentials', binding=credential_binding(request))
+        return body
+
+    @app.get('/api/v1/settings/ai/gemini-key')
+    def ai_gemini_key_status():
+        available = ai_keys.available()
+        try:
+            saved = ai_keys.status()
+        except Exception:
+            raise HTTPException(503, '無法存取 Keychain，請解鎖 macOS 鑰匙圈後重試') from None
+        return dict(
+            available=available,
+            **saved,
+            storage='macOS Keychain' if available else None,
+            instance_id=broker.instance_id,
+        )
+
+    @app.post('/api/v1/settings/ai/gemini-key/options')
+    async def ai_gemini_key_options(request: Request):
+        require_ai_key_editor()
+        return passkeys.authentication_options(purpose='ai_credentials', binding=credential_binding(request))
+
+    @app.post('/api/v1/settings/ai/gemini-key')
+    async def save_ai_gemini_key(request: Request):
+        require_ai_key_editor()
+        body = await read_ai_key_request(request, GeminiKeySave)
+
+        def save():
+            try:
+                ai_keys.save(body)
+                return ai_keys.status()
+            except KeychainError as error:
+                raise HTTPException(400, str(error)) from None
+            except Exception:
+                raise HTTPException(503, 'Keychain 儲存未完成，請確認鑰匙圈存取權限後重試') from None
+
+        saved = await asyncio.to_thread(save)
+        return dict(saved=True, available=True, **saved, storage='macOS Keychain', instance_id=broker.instance_id)
+
+    @app.post('/api/v1/settings/ai/gemini-key/delete')
+    async def delete_ai_gemini_key(request: Request):
+        require_ai_key_editor()
+        await read_ai_key_request(request, GeminiKeyDelete)
+
+        def remove():
+            try:
+                ai_keys.delete()
+                return ai_keys.status()
+            except KeychainError as error:
+                raise HTTPException(400, str(error)) from None
+            except Exception:
+                raise HTTPException(503, 'Keychain 清除未完成，請確認鑰匙圈存取權限後重試') from None
+
+        saved = await asyncio.to_thread(remove)
+        return dict(deleted=True, available=True, **saved, storage='macOS Keychain', instance_id=broker.instance_id)
 
     @app.get('/api/v1/settings/mode')
     def mode_settings():
@@ -617,6 +713,26 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         if not deleted:
             raise HTTPException(404, "找不到該筆分析記錄")
         return {"deleted": True, "id": record_id}
+
+    @app.get('/api/v1/trades/accounts')
+    def trade_review_accounts():
+        return reviewer.accounts()
+
+    @app.post('/api/v1/trades/daily-summary')
+    async def trade_daily_summary(body: DailyTradeSummaryRequest):
+        return await asyncio.to_thread(reviewer.daily_summary, body)
+
+    @app.post('/api/v1/ai/trade-review')
+    async def ai_trade_review(body: TradeReviewRequest):
+        return await reviewer.analyze(body)
+
+    @app.get('/api/v1/ai/trade-reviews')
+    def ai_trade_reviews(limit: int = 20):
+        return reviewer.list_reviews(limit)
+
+    @app.delete('/api/v1/ai/trade-reviews/{review_id}')
+    def delete_ai_trade_review(review_id: str):
+        return reviewer.delete_review(review_id)
 
     @app.post("/api/v1/data/ticks")
     def ticks(body: TicksRequest):

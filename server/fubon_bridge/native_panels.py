@@ -5,7 +5,7 @@ the terminal's LOCAL trading account or grant permission to submit orders.
 """
 from collections import defaultdict, deque
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
 from functools import lru_cache
@@ -15,6 +15,7 @@ import math
 import re
 import threading
 import time
+from typing import Any
 
 import httpx
 from fastapi import HTTPException
@@ -63,8 +64,25 @@ LABELS = {
     'batch_no':'批號','batch_seq_no':'批次序號','advisory':'券商處理說明','function_type':'批次種類',
     'symbol_leg2':'第二腳商品','expiry_date_leg2':'第二腳到期日','strike_price_leg2':'第二腳履約價',
     'call_put_leg2':'第二腳買賣權','buy_sell_leg2':'第二腳方向',
+    'filled_no':'成交序號','filled_time':'成交時間','filled_lots':'成交口數','filled_lot':'成交口數',
+    'filled_avg_price':'成交均價','today_equity':'本日權益','yesterday_equity':'昨日權益',
+    'today_balance':'今日餘額','available_margin':'可動用保證金','initial_margin':'原始保證金',
+    'maintenance_margin':'維持保證金','excess_margin':'超額保證金','risk_index':'風險指標',
+    'fut_realized_pnl':'期貨平倉損益','fut_unrealized_pnl':'期貨未平倉損益',
+    'opt_pnl':'選擇權損益','opt_value':'選擇權市值','today_trading_fee':'當日手續費',
+    'today_trading_tax':'當日交易稅','buy_lot':'買進口數','sell_lot':'賣出口數',
+    'market_price':'市價','profit_or_loss':'未實現損益','tradable_lot':'可平倉口數',
+    'unrealized_profit':'未實現獲利','unrealized_loss':'未實現虧損',
+    'today_qty':'今日股數','balance':'交割銀行餘額','position_kind':'部位種類',
+    'code':'契約','direction':'方向','entry_at':'進場時間','entry_price':'進場價',
+    'exit_at':'出場時間','exit_price':'出場價','multiplier':'契約乘數',
+    'estimated_gross_pnl':'估算毛利','matched_gross_pnl':'已配對估算毛利',
+    'estimated_net_pnl':'扣費稅估算淨利','round_trip_count':'配對段數',
+    'win_rate_pct':'配對勝率（%）','unmatched_close_lots':'未配對平倉口數',
+    'unmatched_open_lots':'區間末未平倉口數',
 }
 PRIVATE = {'password','cert_password','api_key','secret','token','sdk_token','bearer_token','personal_id','person_id'}
+_OPTIONAL_EMPTY_MARKERS = ('查無資料', '無此資料', '無資料', '無符合', '查無紀錄', '無成交', '無部位', '無庫存')
 
 
 @lru_cache(maxsize=1)
@@ -147,8 +165,8 @@ def result_view(payload, operation, *, note='', source_date=None):
         rows = payload
     elif isinstance(payload, dict):
         rows = next((payload[key] for key in ('data','details','maintenance_detail') if isinstance(payload.get(key), list)), [payload])
-        meta = {key: value for key, value in payload.items() if key not in {'data','details','maintenance_detail','account','maintenance_summary'} and not isinstance(value, (dict,list))}
-        summary = payload.get('maintenance_summary') or {}
+        meta = {key: value for key, value in payload.items() if key not in {'data','details','maintenance_detail','account','maintenance_summary','summary'} and not isinstance(value, (dict,list))}
+        summary = payload.get('summary') or payload.get('maintenance_summary') or {}
     else:
         raise ValueError('富邦回應缺少資料物件')
     if any(not isinstance(row, dict) for row in rows):
@@ -159,9 +177,11 @@ def result_view(payload, operation, *, note='', source_date=None):
     details = [key for key in keys if key not in scalar]
     if source_date:
         meta['date'] = source_date
+    flat_summary = flat(summary) if isinstance(summary, dict) else summary
+    summary_labels = {key: label(key) for key in flat_summary} if isinstance(flat_summary, dict) else {}
     return dict(operation=operation, source='fubon', fetched_at=now().isoformat(),
         columns=[dict(key=key, label=label(key)) for key in scalar], rows=rows,
-        detail_keys=details, summary=flat(summary) if isinstance(summary, dict) else summary,
+        detail_keys=details, summary=flat_summary, summary_labels=summary_labels,
         metadata=meta, note=note)
 
 
@@ -181,6 +201,7 @@ class NativePanels:
         self.broker.extra_socket_requirements = set()
         self.dto_loader = None  # Injection seam for offline tests; never a request argument.
         self.attempts = attempts
+        self._pacing_seconds = 0.25
 
     def _environment(self):
         return 'sandbox' if self.broker.config.mode=='sandbox' else 'production'
@@ -382,9 +403,368 @@ class NativePanels:
             payload, note = self.account_query(q)
         return result_view(payload, op, note=note)
 
+    def _call_sdk_optional(self, fn, *args, deadline: float | None = None):
+        for attempt in range(2):
+            with self.broker.lock:
+                result = fn(*args)
+            if field(result, 'is_success', False):
+                data = field(result, 'data')
+                return native_json(data) if data is not None else []
+            msg = str(field(result, 'message', '富邦 API 請求失敗') or '富邦 API 請求失敗')
+            if '業務系統流量控管' in msg and attempt == 0 and (deadline is None or time.monotonic() < deadline - 1.5):
+                if self._pacing_seconds > 0:
+                    time.sleep(1.05)
+                continue
+            if any(marker in msg for marker in _OPTIONAL_EMPTY_MARKERS):
+                return []
+            raise ValueError(msg)
+        return []
+
+    def _call_sdk_optional_with_fallback(
+        self,
+        fn,
+        primary_args: tuple,
+        fallback_args: tuple,
+        *,
+        deadline: float | None = None,
+    ) -> tuple[Any, bool]:
+        try:
+            return self._call_sdk_optional(fn, *primary_args, deadline=deadline), True
+        except ValueError:
+            return self._call_sdk_optional(fn, *fallback_args, deadline=deadline), False
+
+    def _fetch_futopt_fills_complete(
+        self,
+        sdk,
+        account,
+        mkt,
+        start_d: date,
+        end_d: date,
+        *,
+        budget: dict[str, Any],
+        bisect_threshold: int = 200,
+    ) -> tuple[list[Any], bool]:
+        deadline = budget.get('deadline')
+        raw_data = self._call_sdk_optional(
+            sdk.futopt.filled_history,
+            account,
+            mkt,
+            start_d.strftime('%Y%m%d'),
+            end_d.strftime('%Y%m%d'),
+            deadline=deadline,
+        )
+        raw = raw_data if isinstance(raw_data, list) else []
+        if len(raw) < bisect_threshold:
+            return raw, False
+        if start_d >= end_d:
+            return raw, True
+        if budget.get('extra_calls', 0) < 2 or (deadline is not None and time.monotonic() >= deadline):
+            return raw, True
+        mid = start_d + timedelta(days=(end_d - start_d).days // 2)
+        budget['extra_calls'] = int(budget['extra_calls']) - 2
+        if self._pacing_seconds > 0:
+            time.sleep(self._pacing_seconds)
+        left, left_warn = self._fetch_futopt_fills_complete(
+            sdk, account, mkt, start_d, mid, budget=budget, bisect_threshold=bisect_threshold
+        )
+        if self._pacing_seconds > 0:
+            time.sleep(self._pacing_seconds)
+        right, right_warn = self._fetch_futopt_fills_complete(
+            sdk, account, mkt, mid + timedelta(days=1), end_d, budget=budget, bisect_threshold=bisect_threshold
+        )
+        # Never merge `raw + left + right`: bisected calls must replace the wide batch to avoid double-counting fills without filled_no.
+        return left + right, left_warn or right_warn
+
+    def _query_futopt_matched_pnl(self, q, account):
+        self._dates(q, required=True, yearly=False)
+        if (q.end - q.start).days > 31:
+            raise ValueError('期權配對損益單次查詢最多 31 日')
+
+        from .trade_review import (
+            _active_taifex_trading_date,
+            _actual_futopt_fill_date,
+            _convert_futopt_symbol,
+            _extract_hms,
+            _futopt_symbol_terms,
+            _load_future_products,
+            _octype_label,
+            _parse_date_opt,
+            _safe_float,
+            match_futopt_range_pnl,
+        )
+
+        start_ymd = q.start.strftime('%Y%m%d')
+        end_ymd = q.end.strftime('%Y%m%d')
+        current_dt = now()
+        today = current_dt.date()
+        active_td = _active_taifex_trading_date(current_dt)
+        want_active_night = q.end == today and active_td > today
+
+        budget: dict[str, Any] = {'extra_calls': 14, 'deadline': time.monotonic() + 18.0}
+        incomplete_warning = False
+
+        sdk = self.broker.sdk
+        day_mkt = self._constant('FutOptMarketType', 'Future')
+        night_mkt = self._constant('FutOptMarketType', 'FutureNight')
+
+        if want_active_night:
+            close_raw, extended_ok = self._call_sdk_optional_with_fallback(
+                sdk.futopt_accounting.close_position_record,
+                (account, start_ymd, active_td.strftime('%Y%m%d')),
+                (account, start_ymd, end_ymd),
+                deadline=budget['deadline'],
+            )
+            effective_end = active_td if extended_ok else q.end
+            include_active_night = extended_ok
+        else:
+            close_raw = self._call_sdk_optional(
+                sdk.futopt_accounting.close_position_record,
+                account,
+                start_ymd,
+                end_ymd,
+                deadline=budget['deadline'],
+            )
+            effective_end = q.end
+            include_active_night = False
+
+        if self._pacing_seconds > 0:
+            time.sleep(self._pacing_seconds)
+        day_raw, day_warn = self._fetch_futopt_fills_complete(
+            sdk, account, day_mkt, q.start, q.end, budget=budget
+        )
+        incomplete_warning = incomplete_warning or day_warn
+
+        if self._pacing_seconds > 0:
+            time.sleep(self._pacing_seconds)
+        if include_active_night:
+            try:
+                night_raw, night_warn = self._fetch_futopt_fills_complete(
+                    sdk, account, night_mkt, q.start, effective_end, budget=budget
+                )
+            except ValueError:
+                effective_end = q.end
+                include_active_night = False
+                night_raw, night_warn = self._fetch_futopt_fills_complete(
+                    sdk, account, night_mkt, q.start, q.end, budget=budget
+                )
+        else:
+            night_raw, night_warn = self._fetch_futopt_fills_complete(
+                sdk, account, night_mkt, q.start, q.end, budget=budget
+            )
+        incomplete_warning = incomplete_warning or night_warn
+
+        close_list = close_raw if isinstance(close_raw, list) else []
+        has_opt = any(
+            isinstance(r, dict) and _futopt_symbol_terms(r)[2] == 'OPT'
+            for r in close_list
+        )
+        opt_day_raw: list[Any] = []
+        opt_night_raw: list[Any] = []
+        if has_opt:
+            opt_day_mkt = self._constant('FutOptMarketType', 'Option')
+            opt_night_mkt = self._constant('FutOptMarketType', 'OptionNight')
+            if self._pacing_seconds > 0:
+                time.sleep(self._pacing_seconds)
+            opt_day_raw, opt_day_warn = self._fetch_futopt_fills_complete(
+                sdk, account, opt_day_mkt, q.start, q.end, budget=budget
+            )
+            incomplete_warning = incomplete_warning or opt_day_warn
+            if self._pacing_seconds > 0:
+                time.sleep(self._pacing_seconds)
+            if include_active_night:
+                try:
+                    opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
+                        sdk, account, opt_night_mkt, q.start, effective_end, budget=budget
+                    )
+                except ValueError:
+                    opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
+                        sdk, account, opt_night_mkt, q.start, q.end, budget=budget
+                    )
+            else:
+                opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
+                    sdk, account, opt_night_mkt, q.start, q.end, budget=budget
+                )
+            incomplete_warning = incomplete_warning or opt_night_warn
+
+        # A futures fill, or a fill for a different strike, cannot cover a missing
+        # close for this contract. Close records may lack a day/night label.
+        def covered_contracts(rows):
+            return {
+                (trading_day, _futopt_symbol_terms(row))
+                for row in rows
+                if isinstance(row, dict) and not row.get('symbol_leg2')
+                and (trading_day := _parse_date_opt(row.get('date'))) is not None
+                and q.start <= trading_day <= effective_end
+            }
+
+        close_contracts = covered_contracts(close_list)
+        backfill_markets = {
+            'FUT': [(day_mkt, q.end, day_raw), (night_mkt, effective_end, night_raw)],
+        }
+        if has_opt:
+            backfill_markets['OPT'] = [(opt_day_mkt, q.end, opt_day_raw), (opt_night_mkt, effective_end, opt_night_raw)]
+        for security_type, markets in backfill_markets.items():
+            expected = {pair for pair in close_contracts if pair[1][2] == security_type}
+            present = set().union(*(covered_contracts(rows) for _, _, rows in markets))
+            for missing_day in sorted({day for day, _ in expected - present}):
+                for market, batch_end, rows in markets:
+                    if missing_day > batch_end:
+                        continue
+                    if budget['extra_calls'] == 0 or time.monotonic() >= budget['deadline']:
+                        break
+                    budget['extra_calls'] -= 1
+                    if self._pacing_seconds > 0:
+                        time.sleep(self._pacing_seconds)
+                    try:
+                        extra, capped = self._fetch_futopt_fills_complete(
+                            sdk, account, market, missing_day, missing_day, budget=budget
+                        )
+                    except ValueError:
+                        continue
+                    incomplete_warning = incomplete_warning or capped
+                    missing_contracts = {terms for day, terms in expected - present if day == missing_day}
+                    rows.extend(
+                        row for row in extra
+                        if isinstance(row, dict) and not row.get('symbol_leg2')
+                        and _parse_date_opt(row.get('date')) == missing_day
+                        and _futopt_symbol_terms(row) in missing_contracts
+                    )
+                present = set().union(*(covered_contracts(rows) for _, _, rows in markets))
+            incomplete_warning = incomplete_warning or bool(expected - present)
+
+        fill_batches: list[tuple[str, date, list[Any]]] = [
+            ('regular', q.end, day_raw),
+            ('afterhours', effective_end, night_raw),
+        ]
+        if has_opt:
+            fill_batches.extend([
+                ('regular', q.end, opt_day_raw),
+                ('afterhours', effective_end, opt_night_raw),
+            ])
+
+        sym_cache: dict[tuple, tuple[str, str]] = {}
+
+        def resolve_code(row: dict) -> tuple[str, str]:
+            ckey = _futopt_symbol_terms(row)
+            if ckey in sym_cache:
+                return sym_cache[ckey]
+            code = _convert_futopt_symbol(self.broker, ckey, lambda name: self._constant('CallPut', name))
+            sec = ckey[2]
+            sym_cache[ckey] = (code, sec)
+            return code, sec
+
+        deduped = {}
+        acct_key = self._account_key(q.account)
+        skipped_spread_count = 0
+        skipped_invalid_count = 0
+        counts = {'day': 0, 'night': 0, 'opt': 0}
+
+        for batch_idx, (session_name, batch_end, raw_rows) in enumerate(fill_batches):
+            for idx, row in enumerate(raw_rows):
+                if not isinstance(row, dict):
+                    skipped_invalid_count += 1
+                    continue
+                rec_date = _parse_date_opt(row.get('date'))
+                if rec_date is not None and (rec_date < q.start or rec_date > batch_end):
+                    continue
+                if row.get('symbol_leg2'):
+                    skipped_spread_count += 1
+                    continue
+                code, sec = resolve_code(row)
+                qty = _safe_float(row.get('filled_lots')) or _safe_float(row.get('filled_lot')) or _safe_float(row.get('lot')) or _safe_float(row.get('quantity')) or 0.0
+                price = _safe_float(row.get('filled_price')) or _safe_float(row.get('filled_avg_price')) or 0.0
+                if not code or qty <= 0 or price <= 0:
+                    skipped_invalid_count += 1
+                    continue
+                raw_filled_no = str(row.get('filled_no') or '').strip()
+                filled_no = '' if not raw_filled_no or not raw_filled_no.strip('0') else raw_filled_no
+                order_no = str(row.get('order_no') or '').strip()
+                time_str = _extract_hms(row.get('filled_time') or row.get('time') or '')
+                actual_date = _actual_futopt_fill_date(rec_date, session_name, time_str)
+                date_iso = actual_date.isoformat() if actual_date else q.start.isoformat()
+                side = str(row.get('buy_sell') or '')
+                dkey = (
+                    (code, session_name, filled_no, order_no, date_iso, time_str, side, qty, price)
+                    if filled_no
+                    else (code, '', session_name, batch_idx, idx, order_no, date_iso, time_str, side, qty, price)
+                )
+                if dkey not in deduped:
+                    deduped[dkey] = {
+                        'id': f'{session_name}:{batch_idx}:{filled_no or order_no or idx}:{idx}',
+                        'account_key': acct_key,
+                        'date': date_iso,
+                        'code': code,
+                        'security_type': sec,
+                        'side': side,
+                        'price': price,
+                        'quantity': qty,
+                        'unit': '口',
+                        'octype': _octype_label(str(row.get('order_type') or '')),
+                        'session': session_name,
+                        'time': time_str,
+                    }
+                    if sec == 'OPT':
+                        counts['opt'] += 1
+                    elif session_name == 'afterhours':
+                        counts['night'] += 1
+                    else:
+                        counts['day'] += 1
+
+        close_records = []
+        for row in close_list:
+            if not isinstance(row, dict):
+                continue
+            rec_date = _parse_date_opt(row.get('date'))
+            if rec_date is not None and (rec_date < q.start or rec_date > effective_end):
+                continue
+            close_records.append({
+                'fee': _safe_float(row.get('transaction_fee')),
+                'tax': _safe_float(row.get('tax')),
+            })
+
+        future_products = _load_future_products(self.broker)
+        with self.broker.lock:
+            catalog = deepcopy(self.broker.catalog)
+        summary, rows = match_futopt_range_pnl(list(deduped.values()), close_records, catalog, future_products=future_products)
+        missing_mult = sum(1 for r in rows if r.get('estimated_gross_pnl') is None)
+
+        source_parts = [f'日盤成交 {counts["day"]} 筆', f'夜盤成交 {counts["night"]} 筆']
+        if counts['opt'] > 0:
+            source_parts.append(f'選擇權成交 {counts["opt"]} 筆')
+        source_parts.append(f'平倉紀錄 {len(close_records)} 筆')
+        night_tag = f'（已納入進行中夜盤帳務日 {effective_end.isoformat()}）' if include_active_night else ''
+        note = (
+            '富邦期權 API 未提供歷史區間逐筆已實現損益；此表以區間內成交明細 FIFO 配對與官方契約乘數估算毛利，'
+            f'費稅取自平倉紀錄（通常僅含平倉單邊費稅）。夜盤跨午夜成交（00:00～05:00）已自動換算為實際台北日期（開盤日 +1 日）並依實際時間配對與排序{night_tag}。'
+            f'來源：{"、".join(source_parts)}。今日官方正確總損益請查「期權當日損益／權益」。'
+        )
+        if skipped_spread_count > 0:
+            note += f' 已略過 {skipped_spread_count} 筆價差成交（未納入單腳配對）。'
+        if skipped_invalid_count > 0:
+            note += f' 另有 {skipped_invalid_count} 筆缺價格或口數明細未計入。'
+        if missing_mult > 0:
+            note += f' 另有 {missing_mult} 段缺契約乘數未計入毛利總計。'
+        if incomplete_warning:
+            summary['estimated_net_pnl'] = None
+            note += ' 部分成交明細可能達查詢上限，或平倉紀錄缺少同契約的成交；結果僅涵蓋已取得的成交。'
+
+        return {
+            'summary': summary,
+            'data': rows,
+            'day_fills': counts['day'],
+            'night_fills': counts['night'],
+            'opt_fills': counts['opt'],
+            'close_records': len(close_records),
+            'effective_end': effective_end.isoformat(),
+            'skipped_spread': skipped_spread_count,
+            'skipped_invalid': skipped_invalid_count,
+        }, note
+
     def account_query(self, q):
         op = q.operation
-        account = self.account(q.account, 'F' if op=='close_records' else 'S' if op in {'credit_margin','credit_daytrade','settlements','realized','maintenance','batch_lists','batch_detail'} else None)
+        account = self.account(q.account, 'F' if op in {'close_records', 'futopt_matched_pnl'} else 'S' if op in {'credit_margin','credit_daytrade','settlements','realized','maintenance','batch_lists','batch_detail'} else None)
+        if op == 'futopt_matched_pnl':
+            return self._query_futopt_matched_pnl(q, account)
         sdk, note = self.broker.sdk, ''
         with self.broker.lock:
             if op in {'credit_margin','credit_daytrade'}:
@@ -440,6 +820,43 @@ class NativePanels:
                         raise ValueError('請選擇此帳戶目前回傳的批次序號')
                     payload = unwrap(sdk.stock.batch_order_detail(account,matching[0]))
                 note = '批次執行結果不等於最新委託狀態，亦不保證全成全敗。'
+            elif op == 'today_orders':
+                client = sdk.stock if q.account.account_type == 'S' else sdk.futopt
+                payload = unwrap(client.get_order_results(account))
+                note = '當日券商委託快照（唯讀）；Paper 模式不可下單、改價或刪單。'
+            elif op == 'filled_history':
+                self._dates(q, required=True, yearly=False)
+                if q.account.account_type == 'S':
+                    if (q.end - q.start).days >= 30:
+                        raise ValueError('股票成交歷史每次最多30日')
+                    payload = unwrap(sdk.stock.filled_history(account, q.start.strftime('%Y%m%d'), q.end.strftime('%Y%m%d')))
+                    note = '券商成交明細（唯讀）。'
+                else:
+                    from .trade_review import _active_taifex_trading_date
+                    market_type = self._constant('FutOptMarketType', 'FutureNight' if q.session == 'afterhours' else 'Future')
+                    start_ymd = q.start.strftime('%Y%m%d')
+                    end_ymd = q.end.strftime('%Y%m%d')
+                    current_dt = now()
+                    active_td = _active_taifex_trading_date(current_dt)
+                    include_active = q.session == 'afterhours' and q.end == current_dt.date() and active_td > q.end
+                    if include_active:
+                        try:
+                            payload = unwrap(sdk.futopt.filled_history(account, market_type, start_ymd, active_td.strftime('%Y%m%d')))
+                            note = f'券商成交明細（唯讀）；已納入進行中夜盤帳務日 {active_td.isoformat()}（夜盤 15:00～次日 05:00 歸屬次一交易日）。'
+                        except ValueError:
+                            payload = unwrap(sdk.futopt.filled_history(account, market_type, start_ymd, end_ymd))
+                            note = '券商成交明細（唯讀）；期權分日盤／夜盤查詢。'
+                    else:
+                        payload = unwrap(sdk.futopt.filled_history(account, market_type, start_ymd, end_ymd))
+                        note = '券商成交明細（唯讀）；期權分日盤／夜盤查詢。'
+            elif op == 'broker_positions':
+                fn = sdk.accounting.unrealized_gains_and_loses if q.account.account_type == 'S' else sdk.futopt_accounting.query_single_position
+                payload = self._call_sdk_optional(fn, account)
+                note = '券商目前持倉（唯讀）；與本機 Paper 模擬部位分開。'
+            elif op == 'broker_equity':
+                payload = unwrap(sdk.accounting.bank_remain(account) if q.account.account_type == 'S'
+                                 else sdk.futopt_accounting.query_margin_equity(account))
+                note = '券商帳戶資金／權益（唯讀）；與本機 Paper 模擬資金分開。'
             else:
                 raise ValueError('未支援的原生查詢')
         return payload, note

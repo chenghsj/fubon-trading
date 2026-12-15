@@ -449,6 +449,66 @@ describe('ChartAiDialog', () => {
         expect(screen.queryByRole('combobox', { name: '推理強度' })).toBeNull();
     });
 
+    it('supports reasoning effort for Gemini API, resets stale saved model, clamps xhigh to high, and sends effort', async () => {
+        const user = userEvent.setup();
+        mocks.fetchProviders.mockResolvedValueOnce({
+            default_provider: 'gemini_api',
+            providers: [
+                providersFixture.providers[0]!,
+                {
+                    id: 'gemini_api',
+                    label: 'Gemini API',
+                    available: true,
+                    supports_vision: true,
+                    supports_effort: true,
+                    default_model: 'gemini-3-flash-preview',
+                    models: [
+                        {
+                            id: 'gemini-3.1-pro-preview',
+                            label: 'Gemini 3.1 Pro Preview',
+                            efforts: ['low', 'medium', 'high'],
+                        },
+                        {
+                            id: 'gemini-3-flash-preview',
+                            label: 'Gemini 3 Flash Preview',
+                            efforts: ['low', 'medium', 'high'],
+                        },
+                    ],
+                    reason: '',
+                },
+            ],
+        });
+        localStorage.setItem(
+            'fubon.chartAi.prefs.v1',
+            JSON.stringify({
+                provider: 'gemini_api',
+                modelByProvider: { gemini_api: 'gemini-2.5-flash' },
+                effort: 'xhigh',
+                focus: 'overview',
+                includeScreenshot: true,
+            }),
+        );
+
+        render(<Harness />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+
+        expect(screen.getByRole('combobox', { name: 'AI 模型' }).textContent).toContain('預設（gemini-3-flash-preview）');
+        const effortSelect = screen.getByRole('combobox', { name: '推理強度' });
+        expect(effortSelect.textContent).toContain('深度（High）');
+
+        await user.click(effortSelect);
+        expect(screen.queryByRole('option', { name: '極高（XHigh）' })).toBeNull();
+        await user.click(await screen.findByRole('option', { name: '均衡（Medium）' }));
+
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis.mock.calls[0]![0]).toMatchObject({
+            provider: 'gemini_api',
+            model: '',
+            effort: 'medium',
+        });
+    });
+
     it('uses cached result on reopen without firing another analysis', async () => {
         const cached: ChartAiCachedEntry = {
             key: '2330|5m|all',

@@ -90,6 +90,7 @@ import {
 import { CustomThemeEditor } from './custom-theme-editor';
 import { BackgroundExecutionSetting } from './background-execution-setting';
 import { ExternalLink } from './external-link';
+import { GeminiKeySettings } from './gemini-key-settings';
 import { Orb } from './orb';
 import { SettingsBackupPanel, type SettingsBackupApplied } from './settings-backup-controls';
 import type { Profile, Workspace } from '../lib/workspace';
@@ -341,6 +342,7 @@ export function AccountsSection() {
                                         hud.opt[
                                             g.selected === key ? 'on' : 'off'
                                         ],
+                                        styles.acctOption,
                                         !canTrade(a) && styles.acctUnsigned,
                                         'w-full min-w-0 flex-col items-start justify-start whitespace-normal text-left',
                                     )}
@@ -562,6 +564,7 @@ function RiskSection() {
 }
 
 function AgentSection() {
+    const isFubon = useServerInfo()?.broker === 'fubon';
     const [enabled, setEnabled] = useState(isAgentHarnessEnabled());
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
@@ -589,45 +592,58 @@ function AgentSection() {
 
     return (
         <>
-            <span className={hud.settingLabel}>Agent Harness</span>
-            <Field orientation="horizontal" className={hud.switchRow}>
-                <span className={hud.switchLabel}>保護 Agent 下單操作</span>
-                <Switch  checked={enabled}  aria-label={'Agent 測試介面'}
-                    disabled={busy}
-                    title={enabled ? '關閉 Agent Harness' : '開啟 Agent Harness'}
-                    onCheckedChange={() => void toggle()}
-                />
-            </Field>
-            <span className={hud.emptyHint}>
-                關閉時，一般 UI 下單走原本的直接 HTTP 路徑；開啟後，Agent
-                與 UI 的每筆交易異動都需要一次性授權。切換立即生效，
-                不需重啟伺服器。
-            </span>
-            <Field orientation="horizontal" className={hud.switchRow}>
-                <span
-                    className={hud.switchLabel}
-                    title='Agent 在正式環境的每筆交易都需由獨立核可視窗確認'
-                >
-                    正式環境逐筆核可
-                </span>
-                <Switch aria-label={'正式環境逐筆核可'}  checked={true}
-                    disabled
-                    title='Phase 1 安全基線：正式環境固定開啟'
-                />
-            </Field>
-            <span className={hud.emptyHint}>
-                正式環境的逐筆確認固定由獨立的原生核可視窗確認，無法關閉；
-                正式 Auto 首筆需在原生視窗授權本次 runtime 與帳戶，停止或
-                切換後失效。每次 App 重啟都會恢復為「逐筆確認」。此安全邊界與
-                「手動下單確認」（設定 → 風控）互相獨立。
-            </span>
-            {busy && (
-                <span className={hud.emptyHint}>
-                    切換中…（若需重啟伺服器約 10–60 秒）
-                </span>
+            <GeminiKeySettings />
+            {isFubon && <Separator />}
+            {isTauri ? (
+                <>
+                    <span className={hud.settingLabel}>Agent Harness</span>
+                    <Field orientation="horizontal" className={hud.switchRow}>
+                        <span className={hud.switchLabel}>保護 Agent 下單操作</span>
+                        <Switch  checked={enabled}  aria-label={'Agent 測試介面'}
+                            disabled={busy}
+                            title={enabled ? '關閉 Agent Harness' : '開啟 Agent Harness'}
+                            onCheckedChange={() => void toggle()}
+                        />
+                    </Field>
+                    <span className={hud.emptyHint}>
+                        關閉時，一般 UI 下單走原本的直接 HTTP 路徑；開啟後，Agent
+                        與 UI 的每筆交易異動都需要一次性授權。切換立即生效，
+                        不需重啟伺服器。
+                    </span>
+                    <Field orientation="horizontal" className={hud.switchRow}>
+                        <span
+                            className={hud.switchLabel}
+                            title='Agent 在正式環境的每筆交易都需由獨立核可視窗確認'
+                        >
+                            正式環境逐筆核可
+                        </span>
+                        <Switch aria-label={'正式環境逐筆核可'}  checked={true}
+                            disabled
+                            title='Phase 1 安全基線：正式環境固定開啟'
+                        />
+                    </Field>
+                    <span className={hud.emptyHint}>
+                        正式環境的逐筆確認固定由獨立的原生核可視窗確認，無法關閉；
+                        正式 Auto 首筆需在原生視窗授權本次 runtime 與帳戶，停止或
+                        切換後失效。每次 App 重啟都會恢復為「逐筆確認」。此安全邊界與
+                        「手動下單確認」（設定 → 風控）互相獨立。
+                    </span>
+                    {busy && (
+                        <span className={hud.emptyHint}>
+                            切換中…（若需重啟伺服器約 10–60 秒）
+                        </span>
+                    )}
+                    {note && <span className={hud.emptyHint}>{note}</span>}
+                    {error && <span className={styles.errorText}>{error}</span>}
+                </>
+            ) : (
+                <>
+                    <span className={hud.settingLabel}>Agent 安全邊界</span>
+                    <span className={hud.emptyHint}>
+                        上游桌面版的「Agent Harness 原生核可視窗」僅適用於 Tauri 桌面殼，本瀏覽器 Web 終端不提供該開關；目前內建 AI（K 線分析／交易檢討）皆為唯讀分析、不會自動下單，下單確認與交易模式請於「設定 → 風控」及標題列「交易模式設定」管理。
+                    </span>
+                </>
             )}
-            {note && <span className={hud.emptyHint}>{note}</span>}
-            {error && <span className={styles.errorText}>{error}</span>}
         </>
     );
 }

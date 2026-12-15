@@ -29,6 +29,9 @@ const mocks = vi.hoisted(() => ({
     saveRecord: vi.fn(),
     updateRecord: vi.fn(),
     deleteRecord: vi.fn(),
+    fetchAccounts: vi.fn(),
+    fetchDailySummary: vi.fn(),
+    fetchReviews: vi.fn(),
 }));
 
 vi.mock('../lib/chart-ai', async (importOriginal) => {
@@ -42,6 +45,16 @@ vi.mock('../lib/chart-ai', async (importOriginal) => {
         saveChartAnalysisRecord: (...args: unknown[]) => mocks.saveRecord(...args),
         updateChartAnalysisRecord: (...args: unknown[]) => mocks.updateRecord(...args),
         deleteChartAnalysisRecord: (...args: unknown[]) => mocks.deleteRecord(...args),
+    };
+});
+
+vi.mock('../lib/trade-review', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../lib/trade-review')>();
+    return {
+        ...actual,
+        fetchTradeReviewAccounts: (...args: unknown[]) => mocks.fetchAccounts(...args),
+        fetchDailyTradeSummary: (...args: unknown[]) => mocks.fetchDailySummary(...args),
+        fetchTradeReviews: (...args: unknown[]) => mocks.fetchReviews(...args),
     };
 });
 
@@ -191,6 +204,63 @@ beforeEach(() => {
     mocks.saveRecord.mockReset().mockResolvedValue(makePanelRecordDetail({ id: 'panel-rec-saved' }));
     mocks.updateRecord.mockReset().mockResolvedValue(makePanelRecordSummary());
     mocks.deleteRecord.mockReset().mockResolvedValue({ deleted: true, id: 'panel-rec-1' });
+    mocks.fetchAccounts.mockReset().mockResolvedValue({
+        mode: 'paper',
+        can_trade_broker: false,
+        broker_connected: true,
+        broker_accounts: [],
+        paper_accounts: [],
+        default_source: 'paper',
+    });
+    mocks.fetchDailySummary.mockReset().mockResolvedValue({
+        date: '2026-12-14',
+        is_today: true,
+        source: 'paper',
+        mode: 'paper',
+        read_only: true,
+        account_scope: '全部本機模擬帳戶',
+        accounts: [],
+        metrics: {
+            date: '2026-12-14',
+            order_count: 0,
+            filled_order_count: 0,
+            cancelled_order_count: 0,
+            failed_order_count: 0,
+            cancel_rate: null,
+            fill_count: 0,
+            round_trip_count: 0,
+            unmatched_fills_count: 0,
+            win_count: 0,
+            loss_count: 0,
+            flat_count: 0,
+            win_rate: null,
+            avg_holding_minutes: null,
+            max_consecutive_losses: 0,
+            profit_factor: null,
+            largest_win_gross: null,
+            largest_loss_gross: null,
+            authoritative_realized_pnl: null,
+            authoritative_unrealized_pnl: null,
+            estimated_intraday_gross_pnl: null,
+            total_fee: null,
+            total_tax: null,
+            traded_symbols: [],
+            by_symbol: [],
+            by_hour: [],
+        },
+        orders: [],
+        fills: [],
+        round_trips: [],
+        close_records: [],
+        realized_rows: [],
+        positions: [],
+        equities: [],
+        market_context: [],
+        warnings: [],
+        section_status: {},
+        fetched_at: '2026-12-14T14:20:00+08:00',
+    });
+    mocks.fetchReviews.mockReset().mockResolvedValue([]);
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     Element.prototype.scrollIntoView = vi.fn();
     Element.prototype.hasPointerCapture = () => false;
@@ -372,5 +442,28 @@ describe('ChartAiPanel & assistant availability', () => {
         await user.click(screen.getByRole('checkbox', { name: '附帶圖表截圖' }));
         expect(screen.getByRole('checkbox', { name: '自動記錄' }).getAttribute('aria-checked')).toBe('false');
         expect(screen.getByRole('button', { name: '進出場' }).getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('switches to 交易檢討 tab even with no chart open, opens review dialog, and switches back on chart trigger', async () => {
+        const user = userEvent.setup();
+        render(<ChartAiPanel />);
+
+        expect(screen.getByText('尚未偵測到 K 線圖')).toBeDefined();
+        await user.click(screen.getByRole('tab', { name: '交易檢討' }));
+        expect(await screen.findByTestId('trade-review-safety-banner')).toBeDefined();
+        expect(mocks.fetchAccounts).toHaveBeenCalledTimes(1);
+
+        // Zoom opens TradeReviewDialog while in review tab
+        await user.click(screen.getByRole('button', { name: '放大檢視交易檢討' }));
+        expect(await screen.findByRole('dialog', { name: 'AI 當日交易檢討' })).toBeDefined();
+        await user.click(screen.getByRole('button', { name: '關閉 AI 交易檢討' }));
+
+        // Trigger from K-line chart switches back to K 線分析
+        registerSampleChart('chart-c', '2330', '台積電', '5m');
+        act(() => {
+            triggerChartAiAnalysis('chart-c');
+        });
+        expect(await screen.findByText(/2330 短線震盪整理/)).toBeDefined();
+        expect(screen.getByRole('tab', { name: 'K 線分析' }).getAttribute('aria-selected')).toBe('true');
     });
 });

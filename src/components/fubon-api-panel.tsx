@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Radio, ExternalLink } from 'lucide-react';
 import { Button } from './ui/button';
 import { FUBON_API_PANELS, type FubonApiPanelType } from '../lib/fubon-api-panels';
@@ -8,7 +8,8 @@ import { useServerInfo } from '../lib/server-info-store';
 import { onStreamEvent } from '../lib/stream';
 import { todayStr } from '../lib/utils/date';
 import { usePrivacyMode, usePrivacyMoney, maskAccountId, revealText } from '../lib/privacy';
-import { nativeDisplay } from '../lib/native-display';
+import { isSensitiveMoneyKey, isSignedPnlKey, nativeDisplay, nativeValueTone } from '../lib/native-display';
+import { nextSortState, sortRows, taifexTimeSortKey, type SortDir, type SortState } from '../lib/table-sort';
 import { useNativeAttempt, forgetNativeAttempt } from '../lib/native-attempts';
 import { InstitutionalChart } from './institutional-chart';
 
@@ -27,8 +28,12 @@ const views: Record<FubonApiPanelType, View[]> = {
     fubonaccount: [
         { title: '交割明細', path: 'trading/library/python/accountManagement/QuerySettlement/', fields: [account, { label: '查詢範圍', options: ['近三日', '本日'] }], metrics: ['買進交割款', '賣出交割款', '交割淨額'], columns: ['資料日期', '買進款項', '賣出款項', '交割總額'], note: '呈現券商原始交割明細；交易資料日期不會直接當成銀行扣款日期。Paper 帳簿另於持倉面板查看。' },
         { title: '證券已實現', path: 'trading/library/python/accountManagement/RealizedPnLDetail/', fields: [account, ...range], columns: ['日期', '股票', '成交股數', '成交價', '已實現損益'], note: '日期篩選僅作用於來源實際回傳範圍，不保證涵蓋所有歷史。' },
-        { title: '期權平倉紀錄', path: 'trading-future/library/python/accountManagement/ClosePositionRecord/', fields: [account, ...range], columns: ['日期', '契約', '方向', '原始口數', '價格', '手續費', '稅'], note: '平倉紀錄未提供配對開倉價，這裡不推造逐筆實現損益。' },
+        { title: '期權平倉紀錄', path: 'trading-future/library/python/accountManagement/ClosePositionRecord/', fields: [account, ...range], columns: ['日期', '契約', '方向', '原始口數', '價格', '手續費', '稅'], note: '平倉紀錄未提供配對開倉價，此處保留券商原始明細；要看損益請切換至「期權配對損益（估算）」或「期權當日損益／權益」。' },
         { title: '信用維持率', path: 'trading/library/python/accountManagement/Maintenance/', fields: [account], metrics: ['整戶維持率', '融資市值', '融券市值'], columns: ['股票', '融資／融券', '市值', '維持率'], note: '與 Paper 權益分開呈現，僅使用券商核定的信用帳務資料。' },
+        { title: '期權配對損益（估算）', path: 'trading-future/library/python/trade/FilledHistory/', fields: [account, ...range], metrics: ['已配對估算毛利', '手續費合計', '稅合計', '扣費稅估算淨利'], columns: ['日期', '契約', '方向', '數量', '進場時間', '進場價', '出場時間', '出場價', '契約乘數', '估算毛利'], note: '依區間內富邦日夜盤成交明細 FIFO 配對與官方契約乘數估算毛利，區間前留倉之平倉不推造開倉價。' },
+        { title: '期權當日損益／權益', path: 'trading-future/library/python/accountManagement/QueryEquity/', fields: [account], metrics: ['本日權益', '期貨平倉損益', '期貨未平倉損益', '可動用保證金'], columns: ['幣別', '本日權益', '昨日權益', '期貨平倉損益', '期貨未平倉損益', '選擇權損益', '當日手續費', '當日交易稅', '可動用保證金'], note: '富邦券商官方當日期權權益與已實現／未實現損益（唯讀），與本機 Paper 模擬帳戶分開。' },
+        { title: '期權目前持倉', path: 'trading-future/library/python/accountManagement/SinglePosition/', fields: [account], columns: ['契約', '方向', '可平倉口數', '成本價', '市價', '未實現損益'], note: '富邦券商官方目前期權未平倉部位與浮動損益（唯讀），與本機 Paper 模擬持倉分開。' },
+        { title: '期權成交明細', path: 'trading-future/library/python/trade/FilledHistory/', fields: [account, ...range, { label: '盤別', options: ['日盤', '夜盤'] }], columns: ['日期', '成交時間', '商品', '到期日', '方向', '成交口數', '成交價', '委託類型', '成交流水號'], note: '富邦原生期權歷史成交明細（唯讀），區分日盤／夜盤查詢。夜盤（15:00～次日 05:00）成交明細日期以富邦回傳之夜盤開盤日為準。' },
     ],
     fuboncondition: [
         { title: '單一／多條件', path: 'smart-condition/library/python/MultiCondition/', fields: [account, stock, { label: '條件模式', options: ['多條件（原生規則待核對）'] }, { label: '有效日期', type: 'date' }], columns: ['條件單號', '商品', '觸發條件', '有效期間', '狀態'], note: '此為券商條件單草稿；尚未建立、啟用任何自動保護。', action: '建立條件單' },
@@ -71,7 +76,7 @@ const views: Record<FubonApiPanelType, View[]> = {
 };
 
 const operations: Record<FubonApiPanelType,string[]> = {
- fuboncredit:['credit_margin','credit_daytrade'],fubonaccount:['settlements','realized','close_records','maintenance'],
+ fuboncredit:['credit_margin','credit_daytrade'],fubonaccount:['settlements','realized','close_records','maintenance','futopt_matched_pnl','broker_equity','broker_positions','filled_history'],
  fuboncondition:['conditions','conditions','trails','conditions'],fubonownership:['institutional','director','etf','tdcc'],
  fuboncorporate:['dividends','capital','listings'],fubontechnical:['sma','rsi','macd','kdj','bb','stats'],
  fubonhistory:['daily','option_candles'],fubonindices:['indices','index_quote'],fubonadvanced:['order_history','batch_lists','order_history'],
@@ -95,23 +100,115 @@ function text(value:unknown,key='',op=''):string {
  if(value===null&&op==='credit_margin'){if(key.includes('quota'))return '無上限';if(key==='margin_ratio')return '停資';if(key==='short_ratio')return '停券';}
  if(value===null&&op==='credit_daytrade'&&key.startsWith('precollect_'))return '不需預收';
  if(value===null||value===undefined)return '—';
- if(typeof value==='number')return value.toLocaleString('zh-TW',{maximumFractionDigits:8});
+ const signed=isSignedPnlKey(key);
+ if(typeof value==='number'){
+  if(!Number.isFinite(value))return '—';
+  const formatted=value.toLocaleString('zh-TW',{maximumFractionDigits:8});
+  return signed&&value>0?`+${formatted}`:formatted;
+ }
+ if(signed&&typeof value==='string'&&/^[+-]?\d[\d,]*(?:\.\d+)?$/.test(value.trim())){
+  const num=Number(value.trim().replace(/,/g,''));
+  if(Number.isFinite(num)){
+   const formatted=num.toLocaleString('zh-TW',{maximumFractionDigits:8});
+   return num>0?`+${formatted}`:formatted;
+  }
+ }
  return typeof value==='object'?JSON.stringify(value):String(value);
 }
 function QueryField({field,value,onChange}:{field:Field;value:string;onChange:(value:string)=>void}){
  return <label className={s.label}>{field.label}{field.options?<select className={s.input} value={value} onChange={e=>onChange(e.target.value)}>{field.options.map(item=><option key={item}>{item}</option>)}</select>:<input className={s.input} value={value} type={field.type??'text'} step={field.type==='number'?'any':undefined} placeholder={field.placeholder} onChange={e=>onChange(e.target.value)}/>}</label>;
 }
-function Results({data,onIndex,accountScoped}:{data:NativeResult;onIndex?:(symbol:string)=>void;accountScoped:boolean}){
- const priv=usePrivacyMode(),money=usePrivacyMoney();
+const QUICK_SORT_KEYS: Record<string, { key: string; label?: string; defaultDir: SortDir }[]> = {
+ futopt_matched_pnl: [
+  { key: 'date', defaultDir: 'desc' },
+  { key: 'estimated_gross_pnl', defaultDir: 'desc' },
+  { key: 'exit_at', defaultDir: 'desc' },
+  { key: 'entry_at', defaultDir: 'desc' },
+  { key: 'quantity', defaultDir: 'desc' },
+  { key: 'code', defaultDir: 'asc' },
+  { key: 'direction', defaultDir: 'asc' },
+ ],
+ close_records: [
+  { key: 'date', defaultDir: 'desc' },
+  { key: 'symbol', defaultDir: 'asc' },
+  { key: 'orig_lots', defaultDir: 'desc' },
+  { key: 'price', defaultDir: 'desc' },
+  { key: 'transaction_fee', defaultDir: 'desc' },
+  { key: 'tax', defaultDir: 'desc' },
+ ],
+ realized: [
+  { key: 'date', defaultDir: 'desc' },
+  { key: 'stock_no', defaultDir: 'asc' },
+  { key: 'realized_profit', defaultDir: 'desc' },
+  { key: 'realized_loss', defaultDir: 'desc' },
+  { key: 'filled_qty', defaultDir: 'desc' },
+ ],
+ broker_positions: [
+  { key: 'profit_or_loss', defaultDir: 'desc' },
+  { key: 'tradable_lot', defaultDir: 'desc' },
+  { key: 'price', defaultDir: 'desc' },
+  { key: 'symbol', defaultDir: 'asc' },
+ ],
+ today_orders: [
+  { key: 'date', defaultDir: 'desc' },
+  { key: 'price', defaultDir: 'desc' },
+  { key: 'symbol', defaultDir: 'asc' },
+  { key: 'stock_no', defaultDir: 'asc' },
+ ],
+ order_history: [
+  { key: 'date', defaultDir: 'desc' },
+  { key: 'price', defaultDir: 'desc' },
+  { key: 'symbol', defaultDir: 'asc' },
+  { key: 'stock_no', defaultDir: 'asc' },
+ ],
+ filled_history: [
+  { key: 'date', defaultDir: 'desc' },
+  { key: 'filled_time', defaultDir: 'desc' },
+  { key: 'filled_price', defaultDir: 'desc' },
+  { key: 'filled_lots', defaultDir: 'desc' },
+  { key: 'filled_qty', defaultDir: 'desc' },
+  { key: 'symbol', defaultDir: 'asc' },
+  { key: 'stock_no', defaultDir: 'asc' },
+ ],
+};
+
+function defaultDirForColumn(key: string): SortDir {
+ return /(date|time|_at|pnl|profit|loss|price|qty|quantity|lot|fee|tax|amount|value|volume|equity|margin|ratio|change|multiplier|balance)/i.test(key) ? 'desc' : 'asc';
+}
+
+function Results({data,onIndex,accountScoped,querySession}:{data:NativeResult;onIndex?:(symbol:string)=>void;accountScoped:boolean;querySession?:string}){
+ const priv=usePrivacyMode(),money=usePrivacyMoney(),maskedMoney=money&&accountScoped;
+ const [sort,setSort]=useState<SortState|null>(()=>data.operation==='futopt_matched_pnl'?{key:'exit_at',dir:'desc'}:null);
+ useEffect(()=>{setSort(data.operation==='futopt_matched_pnl'?{key:'exit_at',dir:'desc'}:null);},[data.operation]);
+ const isKeySortBlocked=(key:string)=>maskedMoney&&isSensitiveMoneyKey(key);
+ const effectiveSort=sort&&data.columns.some(c=>c.key===sort.key)&&!isKeySortBlocked(sort.key)?sort:null;
+ const colLabels=useMemo(()=>new Map(data.columns.map(c=>[c.key,c.label])),[data.columns]);
+ const tieBreakerKeys=useMemo(()=>{
+  if(!effectiveSort)return undefined;
+  const candidates=effectiveSort.key==='date'?['exit_at','entry_at','filled_time','time']:effectiveSort.key==='exit_at'?['entry_at']:effectiveSort.key==='entry_at'?['exit_at']:[];
+  const valid=candidates.filter(key=>colLabels.has(key)&&!(maskedMoney&&isSensitiveMoneyKey(key)));
+  return valid.length?valid:undefined;
+ },[effectiveSort,colLabels,maskedMoney]);
+ const sortedRows=useMemo(()=>{
+  const getSortValue=(row:Record<string,unknown>,key:string)=>{
+   if(data.operation==='filled_history'&&key==='filled_time'&&querySession==='afterhours'){
+    return taifexTimeSortKey(String(row.filled_time??''),'afterhours',String(row.date??''),{rollAfterMidnight:true});
+   }
+   return row[key];
+  };
+  return sortRows(data.rows,effectiveSort,getSortValue,tieBreakerKeys);
+ },[data.operation,data.rows,effectiveSort,querySession,tieBreakerKeys]);
+ const quickSorts=(QUICK_SORT_KEYS[data.operation]??[]).filter(item=>colLabels.has(item.key)&&!isKeySortBlocked(item.key));
  const display=(value:unknown,key:string)=>text(nativeDisplay(value,key,priv,money,accountScoped),key,data.operation);
  if(data.operation==='institutional')return <section className={s.section} aria-label='富邦查詢結果'><div className={s.muted}>富邦 · 擷取 {data.fetched_at}</div><InstitutionalChart data={data}/></section>;
  const seriesKeys=['sma','rsi','macdLine','signalLine','k','d','j','upper','middle','lower','close'].filter(key=>data.rows.some(row=>typeof row[key]==='number'));
  const points=data.rows.slice(-200),all=points.flatMap(row=>seriesKeys.flatMap(key=>typeof row[key]==='number'?[row[key] as number]:[]));
  const min=Math.min(...all),max=Math.max(...all),colors=['currentColor','#b87826','#178e7d','#b65f60','#8872a7'];
  return <section className={s.section} aria-label='富邦查詢結果'><div className={s.muted}>富邦 · 擷取 {data.fetched_at} · {data.rows.length} 筆</div>{data.note&&<p className={s.muted}>{data.note}</p>}
- {Object.keys(data.summary).length>0&&<div className={s.metrics}>{Object.entries(data.summary).map(([key,value])=><div className={s.metric} key={key}><span>{data.columns.find(c=>c.key===key)?.label??key}</span><strong>{display(value,key)}</strong></div>)}</div>}
+ {Object.keys(data.summary).length>0&&<div className={s.metrics}>{Object.entries(data.summary).map(([key,value])=><div className={s.metric} key={key}><span>{data.summary_labels?.[key]??data.columns.find(c=>c.key===key)?.label??key}</span><strong className={s.tone[nativeValueTone(value,key,maskedMoney)]}>{display(value,key)}</strong></div>)}</div>}
  {seriesKeys.length>0&&<figure><figcaption className={s.muted}>來源走勢 · 最近 {points.length} 筆 · {seriesKeys.join(' / ')} · {text(min)}～{text(max)}</figcaption><svg viewBox='0 0 600 130' role='img' aria-label='富邦來源資料走勢' style={{width:'100%',minHeight:100}}>{seriesKeys.map((key,n)=><polyline key={key} fill='none' stroke={colors[n%colors.length]} strokeWidth={1.5} points={points.flatMap((row,i)=>typeof row[key]==='number'?[`${5+i/Math.max(1,points.length-1)*590},${120-((row[key] as number)-min)/(max-min||1)*110}`]:[]).join(' ')}/>)}</svg></figure>}
- <div className={s.tableWrap}><table className={s.table}><thead><tr>{data.columns.map(col=><th key={col.key} scope='col'>{col.label}</th>)}{data.detail_keys.length>0&&<th>父子／詳細紀錄</th>}{onIndex&&<th>查看</th>}</tr></thead><tbody>{data.rows.length?data.rows.map((row,i)=><tr key={i}>{data.columns.map(col=><td key={col.key}>{display(row[col.key],col.key)}</td>)}{data.detail_keys.length>0&&<td>{data.detail_keys.map(key=><details key={key}><summary>{key}</summary><pre>{JSON.stringify(nativeDisplay(row[key],key,priv,money,accountScoped),null,2)}</pre></details>)}</td>}{onIndex&&<td><Button size='compact' variant='outline' onClick={()=>onIndex(String(row.symbol))}>查看指數</Button></td>}</tr>):<tr><td colSpan={Math.max(1,data.columns.length)}>來源未回傳符合條件的資料</td></tr>}</tbody></table></div></section>;
+ {data.rows.length>1&&quickSorts.length>0&&<div className={s.sortBar} role='group' aria-label='快速排序'><span className={s.sortLabel}>快速排序：</span>{quickSorts.map(item=>{const active=effectiveSort?.key===item.key;const label=item.label??colLabels.get(item.key)??item.key;return <Button key={item.key} size='compact' variant={active?'secondary':'outline'} aria-pressed={active} onClick={()=>setSort(prev=>nextSortState(prev,item.key,item.defaultDir))}>{label}{active?(effectiveSort.dir==='desc'?' ↓':' ↑'):''}</Button>;})}{effectiveSort&&<Button size='compact' variant='ghost' onClick={()=>setSort(null)}>恢復預設</Button>}</div>}
+ <div className={s.tableWrap}><table className={s.table}><thead><tr>{data.columns.map(col=>{const active=effectiveSort?.key===col.key;const blocked=isKeySortBlocked(col.key);return <th key={col.key} scope='col' aria-sort={active?(effectiveSort.dir==='asc'?'ascending':'descending'):'none'}><button type='button' className={s.thBtn} disabled={blocked} title={blocked?'金額遮罩啟用時停用此欄排序':`依${col.label}排序`} onClick={()=>setSort(prev=>nextSortState(prev,col.key,defaultDirForColumn(col.key)))}><span>{col.label}</span>{active&&<span className={s.sortArrow} aria-hidden>{effectiveSort.dir==='desc'?'▼':'▲'}</span>}</button></th>;})}{data.detail_keys.length>0&&<th>父子／詳細紀錄</th>}{onIndex&&<th>查看</th>}</tr></thead><tbody>{sortedRows.length?sortedRows.map((row,i)=><tr key={i}>{data.columns.map(col=><td key={col.key} className={s.tone[nativeValueTone(row[col.key],col.key,maskedMoney)]}>{display(row[col.key],col.key)}</td>)}{data.detail_keys.length>0&&<td>{data.detail_keys.map(key=><details key={key}><summary>{key}</summary><pre>{JSON.stringify(nativeDisplay(row[key],key,priv,money,accountScoped),null,2)}</pre></details>)}</td>}{onIndex&&<td><Button size='compact' variant='outline' onClick={()=>onIndex(String(row.symbol))}>查看指數</Button></td>}</tr>):<tr><td colSpan={Math.max(1,data.columns.length)}>來源未回傳符合條件的資料</td></tr>}</tbody></table></div></section>;
 }
 function Calendar({data}:{data:NativeResult|null}){
  const [month,setMonth]=useState(()=>new Date(todayStr()+'T12:00:00')),year=month.getFullYear(),m=month.getMonth();
@@ -124,7 +221,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  const info=useServerInfo(),op=operations[type][tab]!;
  const priv=usePrivacyMode(),money=usePrivacyMoney();
  const action=type==='fuboncondition'?['condition_create','condition_tpsl','trail_create','condition_create'][tab]:type==='fubonadvanced'&&tab<2?['dualleg_place','batch_place'][tab]:undefined;
- const kind=type==='fuboncredit'?'S':type==='fubonaccount'?(tab===2?'F':'S'):type==='fuboncondition'?(tab===3?'F':conditionMarket):type==='fubonadvanced'?(tab===0?'F':tab===1?'S':'any'):undefined;
+ const kind=type==='fuboncredit'?'S':type==='fubonaccount'?(tab===2||tab>=4?'F':'S'):type==='fuboncondition'?(tab===3?'F':conditionMarket):type==='fubonadvanced'?(tab===0?'F':tab===1?'S':'any'):undefined;
  let fields=view.fields.filter(field=>field.label!=='券商帳戶'&&fieldKeys[field.label]);
  if(type==='fuboncorporate'&&tab<2)fields=[...fields,...range];
  if(op==='option_candles')fields=[...fields,{label:'盤別',options:['日盤','夜盤']},{label:'K 線週期',options:['日 K','週 K','月 K','1 分 K','5 分 K','15 分 K','60 分 K']}];
@@ -209,7 +306,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  {review&&<section className={s.notice} aria-label='券商送出前核對'><div><strong>{info?.mode==='sandbox'?'官方 Sandbox 測試請求':'正式券商請求'} · 最後核對</strong><p>{selected?`${selected.account_type==='S'?'證券':'期權'} ${maskAccountId(selected.broker_id,priv)}-${maskAccountId(selected.account_id,priv)}`:''} · 請核對商品、股／口數、價格與有效期間。</p><pre style={{whiteSpace:'pre-wrap'}}>{JSON.stringify(nativeDisplay(review,'',priv,money,true),null,2)}</pre><Button size='sm' variant='destructive' disabled={sending||!canWrite} onClick={()=>void send()}>確認送出至券商</Button><Button size='sm' variant='ghost' onClick={()=>setReview(null)}>返回編輯</Button></div></section>}
  {sending&&<div role='status'>等待券商回覆，請勿重複送出…</div>}{error&&<div role='alert'>{money&&kind?'查詢或送出失敗；券商原始訊息已依遮金額設定隱藏。':revealText(error,{priv,privMoney:money,accountIds:accounts.flatMap(row=>[row.account_id,row.broker_id])})}</div>}{notice&&<div role='status'>{notice}</div>}
  {liveData&&<section aria-label='最新指數事件'><strong>{liveSource==='snapshot'?'富邦指數快照':'最新原生指數事件'}</strong><div className={s.metrics}>{Object.entries(liveData).filter(([,value])=>value===null||typeof value!=='object').map(([key,value])=><div className={s.metric} key={key}><span>{key}</span><strong>{text(value)}</strong></div>)}</div></section>}
- {type==='fuboncorporate'&&<Calendar data={data}/>}{data?<Results data={data} accountScoped={!!kind} onIndex={op==='indices'?onIndex:undefined}/>:<div className={s.muted}>請設定條件後查詢；來源回傳前不顯示範例數字。</div>}
+ {type==='fuboncorporate'&&<Calendar data={data}/>}{data?<Results data={data} accountScoped={!!kind} querySession={op==='filled_history'?(choices[values.session??'']??values.session):undefined} onIndex={op==='indices'?onIndex:undefined}/>:<div className={s.muted}>請設定條件後查詢；來源回傳前不顯示範例數字。</div>}
  </>;
 }
 export function FubonApiPanel({type,initialSymbol}:{type:FubonApiPanelType;initialSymbol?:string}){

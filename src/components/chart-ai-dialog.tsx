@@ -36,6 +36,7 @@ import {
     formatAnalysisRecordMarkdown,
     formatRecordTimestamp,
     getChartAiFocusLabel,
+    onAiProvidersChanged,
     requestChartAnalysis,
     resolveModelAndEffort,
     saveChartAnalysisRecord,
@@ -464,29 +465,41 @@ export function ChartAiWorkspace({
     const runAnalysisRef = useRef(runAnalysis);
     runAnalysisRef.current = runAnalysis;
 
-    // Fetch local providers when activated (without firing duplicate provider calls on context switches).
+    // Fetch local providers when activated and refresh immediately when Keychain AI settings change.
     useEffect(() => {
         if (!active) {
             abortRef.current?.abort();
             autoRanKeyRef.current = null;
             return;
         }
-        const controller = new AbortController();
-        setLoadingProviders(true);
-        setProvidersError(null);
-        void fetchChartAiProviders(controller.signal)
-            .then((data) => {
-                if (controller.signal.aborted) return;
-                setProvidersResp(data);
-                setLoadingProviders(false);
-            })
-            .catch((err) => {
-                if (controller.signal.aborted) return;
-                setLoadingProviders(false);
-                if (err instanceof Error && err.name === 'AbortError') return;
-                setProvidersError(err instanceof Error ? err.message : String(err));
-            });
-        return () => controller.abort();
+        let disposed = false;
+        let currentController: AbortController | null = null;
+        const loadProviders = () => {
+            currentController?.abort();
+            const controller = new AbortController();
+            currentController = controller;
+            setLoadingProviders(true);
+            setProvidersError(null);
+            void fetchChartAiProviders(controller.signal)
+                .then((data) => {
+                    if (disposed || controller.signal.aborted) return;
+                    setProvidersResp(data);
+                    setLoadingProviders(false);
+                })
+                .catch((err) => {
+                    if (disposed || controller.signal.aborted) return;
+                    setLoadingProviders(false);
+                    if (err instanceof Error && err.name === 'AbortError') return;
+                    setProvidersError(err instanceof Error ? err.message : String(err));
+                });
+        };
+        loadProviders();
+        const off = onAiProvidersChanged(loadProviders);
+        return () => {
+            disposed = true;
+            off();
+            currentController?.abort();
+        };
     }, [active]);
 
     // Prefetch persisted analysis records count/summary on activation.

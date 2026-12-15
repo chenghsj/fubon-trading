@@ -246,3 +246,41 @@ export const errorText = style({
     color: vars.color.danger,
     whiteSpace: 'pre-wrap',
 });
+
+export const aiKeySection = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space.sm,
+    paddingTop: vars.space.xs,
+});
+
+export const aiKeyStatusRow = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.sm,
+    flexWrap: 'wrap',
+});
+
+export const aiKeyActions = style({
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: vars.space.sm,
+});
+
+export const aiKeySuccess = style({
+    fontSize: '0.68rem',
+    color: vars.color.accent,
+    lineHeight: 1.5,
+});
+
+export const acctOption = componentLayout({
+    padding: '6px 10px',
+});
+
+export const aiKeyInput = componentLayout({
+    padding: '6px 10px',
+    minHeight: '32px',
+    boxSizing: 'border-box',
+});

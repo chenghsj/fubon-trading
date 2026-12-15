@@ -27,7 +27,8 @@ LOCAL = dict(account_type='S', broker_id='LOCAL', account_id='PAPER-S')
 ACCOUNT_OPS = ('credit_margin', 'credit_daytrade', 'settlements', 'realized',
                'close_records', 'maintenance', 'conditions', 'condition_history',
                'trails', 'trail_history', 'condition_by_id', 'order_history',
-               'batch_lists', 'batch_detail')
+               'batch_lists', 'batch_detail', 'today_orders', 'filled_history',
+               'broker_positions', 'broker_equity')
 
 
 def ok(payload):
@@ -78,12 +79,16 @@ def native(monkeypatch):
         order_history=Mock(return_value=ok([NS(order_no='stock-order', price=100,
             quantity=1000, filled_qty=0, status=10,
             details=[NS(function_type=15, modified_time='13:00:00.001', before_qty=1000, after_qty=1000)])])),
+        get_order_results=Mock(return_value=ok([NS(order_no='today-stk', stock_no='2330', status=10)])),
+        filled_history=Mock(return_value=ok([NS(filled_no='stk-fill-1', stock_no='2330', filled_qty=1000, filled_price=1000)])),
         batch_order_lists=Mock(return_value=NS(is_success=True, data=[batch], message=None)),
         batch_order_detail=Mock(return_value=ok([NS(order_no='batch-order', status=90, error_message='原生逐筆拒絕')]))
     )
     futopt = NS(**{method: Mock(return_value=ok(rows)) for method in (
         'get_condition_order', 'get_condition_history', 'get_condition_order_by_id',
         'get_trail_order', 'get_trail_history')},
+        get_order_results=Mock(return_value=ok([NS(order_no='today-fut', symbol='TMF', status=50)])),
+        filled_history=Mock(return_value=ok([NS(filled_no='fut-fill-1', symbol='TMF', filled_lots=1, filled_price=23000)])),
         order_history=Mock(return_value=ok([NS(order_no='spread-order', symbol='TXO',
             symbol_leg2='TXO', expiry_date_leg2='202611', strike_price_leg2=25000,
             call_put_leg2='Put', buy_sell_leg2='Buy', details=[])])))
@@ -98,16 +103,22 @@ def native(monkeypatch):
                realized_profit=0, realized_loss=20),
             NS(date='20261117', stock_no='2330', filled_qty=500, filled_price=100,
                realized_profit=30, realized_loss=0)])),
+        unrealized_gains_and_loses=Mock(return_value=ok([NS(stock_no='2330', today_qty=1000, cost_price=950)])),
+        bank_remain=Mock(return_value=ok(NS(balance=500000))),
         maintenance=Mock(return_value=ok(NS(date='2026/11/17',
             maintenance_summary=NS(margin_value=1000, shortsell_value=0,
                 shortsell_margin=0, collateral=None, margin_loan_amt=500, maintenance_ratio=200.0),
             maintenance_detail=[NS(stock_no='2330', quantity=1000, price=100,
                 cost_price=95, maintenance_ratio=200.0, margin_interest=None)])))
     )
-    fut_accounting = NS(close_position_record=Mock(return_value=ok([
-        NS(date='2026/11/17', position_kind=1, symbol='FITX', expiry_date='202611',
-           strike_price=None, call_put=None, buy_sell='Buy', price=25000,
-           orig_lots=2, transaction_fee=40, tax=20)])))
+    fut_accounting = NS(
+        close_position_record=Mock(return_value=ok([
+            NS(date='2026/11/17', position_kind=1, symbol='FITX', expiry_date='202611',
+               strike_price=None, call_put=None, buy_sell='Buy', price=25000,
+               orig_lots=2, transaction_fee=40, tax=20)])),
+        query_single_position=Mock(return_value=ok([NS(symbol='TMF', expiry_date='202611', orig_lots=1, price=23000)])),
+        query_margin_equity=Mock(return_value=ok([NS(currency='NTD', today_equity=100000, available_margin=80000)])),
+    )
     broker.sdk = NS(stock=stock, futopt=futopt, accounting=accounting,
                     futopt_accounting=fut_accounting)
     adapter = NativePanels(broker)
@@ -441,3 +452,385 @@ def test_http_native_sdk_failure_is_rejected_without_exposing_its_message(http, 
     response = http.post('/api/v1/native/query', json=dict(operation='maintenance', account=STOCK))
     assert response.status_code == 502
     assert 'synthetic-keychain-path-and-identity' not in response.text
+
+
+@pytest.mark.parametrize('selector', [STOCK, FUTURE])
+def test_readonly_paper_trade_review_native_ops_dispatch_for_both_markets(native, selector):
+    raw = native.raw_s if selector['account_type'] == 'S' else native.raw_f
+    orders_view = native.adapter.query(query('today_orders', selector))
+    assert orders_view['rows'][0]['order_no'] == ('today-stk' if selector['account_type'] == 'S' else 'today-fut')
+    (native.stock if selector['account_type'] == 'S' else native.futopt).get_order_results.assert_called_once_with(raw)
+
+    fills_view = native.adapter.query(query('filled_history', selector, start=TODAY, end=TODAY, session='afterhours'))
+    assert fills_view['rows'][0]['filled_no'] == ('stk-fill-1' if selector['account_type'] == 'S' else 'fut-fill-1')
+    if selector['account_type'] == 'S':
+        native.stock.filled_history.assert_called_once_with(raw, '20261117', '20261117')
+    else:
+        native.futopt.filled_history.assert_called_once_with(raw, 'FutOptMarketType.FutureNight', '20261117', '20261117')
+
+    pos_view = native.adapter.query(query('broker_positions', selector))
+    assert pos_view['rows']
+    if selector['account_type'] == 'S':
+        native.accounting.unrealized_gains_and_loses.assert_called_once_with(raw)
+    else:
+        native.fut_accounting.query_single_position.assert_called_once_with(raw)
+
+    eq_view = native.adapter.query(query('broker_equity', selector))
+    assert eq_view['rows']
+    if selector['account_type'] == 'S':
+        native.accounting.bank_remain.assert_called_once_with(raw)
+    else:
+        native.fut_accounting.query_margin_equity.assert_called_once_with(raw)
+
+
+def test_filled_history_rejects_missing_dates_and_30_day_stock_limit(native):
+    with pytest.raises(ValueError, match='日期'):
+        native.adapter.query(query('filled_history', STOCK))
+    with pytest.raises(ValueError, match='30日'):
+        native.adapter.query(query('filled_history', STOCK, start=TODAY-timedelta(days=30), end=TODAY))
+    assert read_calls(native) == 0
+
+
+def test_futopt_matched_pnl_rejects_stock_and_long_ranges(native):
+    native.adapter._pacing_seconds = 0
+    with pytest.raises(ValueError, match='帳戶'):
+        native.adapter.query(query('futopt_matched_pnl', STOCK, start=TODAY, end=TODAY))
+    with pytest.raises(ValueError, match='31'):
+        native.adapter.query(query('futopt_matched_pnl', FUTURE, start=TODAY-timedelta(days=32), end=TODAY))
+    assert read_calls(native) == 0
+
+
+def test_futopt_matched_pnl_resolves_fiqef_multiplier_and_empty_night_via_http(http, native):
+    native.adapter._pacing_seconds = 0
+    future_products = {'QEF': {'symbol': 'QEF', 'contractSize': 100}}
+    native.broker.future_product_catalog = future_products
+    native.broker._future_products = lambda: future_products
+    write_guard = Mock(side_effect=AssertionError('Broker writes forbidden in read-only futopt_matched_pnl'))
+    native.broker.place = write_guard
+    native.broker.mutate = write_guard
+
+    def fake_filled(_raw, mkt, _s, _e):
+        if 'Night' in str(mkt):
+            return NS(is_success=False, data=None, message='查無資料')
+        return ok([
+            NS(date='2026/11/16', symbol='FIQEF', expiry_date='202611', buy_sell='Buy',
+               filled_no='f1', order_no='o1', filled_lots=2, filled_price=350.0,
+               order_type='New', filled_time='09:10:00'),
+            NS(date='2026/11/17', symbol='FIQEF', expiry_date='202611', buy_sell='Sell',
+               filled_no='f2', order_no='o2', filled_lot=2, filled_price=353.0,
+               order_type='Close', filled_time='10:20:00'),
+        ])
+
+    native.futopt.filled_history.side_effect = fake_filled
+    native.fut_accounting.close_position_record.return_value = ok([
+        NS(date='2026/11/17', position_kind=1, symbol='FIQEF', expiry_date='202611',
+           buy_sell='Sell', price=353.0, orig_lots=2, transaction_fee=40, tax=6),
+    ])
+
+    authorize(http)
+    response = http.post('/api/v1/native/query', json=dict(
+        operation='futopt_matched_pnl',
+        account=FUTURE,
+        start='2026-11-16',
+        end='2026-11-17',
+    ))
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload['operation'] == 'futopt_matched_pnl'
+    # (353 - 350) * 2 * 100 = 600
+    assert payload['summary']['matched_gross_pnl'] == 600.0
+    assert payload['summary']['total_fee'] == 40.0
+    assert payload['summary']['total_tax'] == 6.0
+    assert payload['summary']['estimated_net_pnl'] == 554.0
+    assert payload['summary_labels']['matched_gross_pnl'] == '已配對估算毛利'
+    assert payload['rows'][0]['multiplier'] == 100.0
+    assert payload['rows'][0]['estimated_gross_pnl'] == 600.0
+    write_guard.assert_not_called()
+
+
+def test_broker_positions_empty_response_returns_empty_rows(native):
+    native.fut_accounting.query_single_position.return_value = NS(is_success=False, data=None, message='查無資料')
+    view = native.adapter.query(query('broker_positions', FUTURE))
+    assert view['rows'] == []
+
+
+def test_futopt_matched_pnl_preserves_empty_filled_no_and_queries_option_fills(native):
+    native.adapter._pacing_seconds = 0
+    native.fut_accounting.close_position_record.return_value = ok([
+        NS(date='2026/11/17', position_kind=2, call_put='Call', symbol='TXO', expiry_date='202611',
+           strike_price=23000, buy_sell='Sell', price=120.0, orig_lots=2, transaction_fee=40, tax=4),
+    ])
+
+    def fake_filled(_raw, mkt, _s, _e):
+        if mkt == 'FutOptMarketType.Option':
+            # Two legitimate distinct option buys without filled_no/order_no collision + two sells
+            return ok([
+                NS(date='2026/11/17', symbol='TXO', expiry_date='202611', strike_price=23000, call_put='Call',
+                   buy_sell='Buy', filled_no='', order_no='', filled_lots=1, filled_price=100.0,
+                   order_type='New', filled_time='09:05:00'),
+                NS(date='2026/11/17', symbol='TXO', expiry_date='202611', strike_price=23000, call_put='Call',
+                   buy_sell='Buy', filled_no='', order_no='', filled_lots=1, filled_price=100.0,
+                   order_type='New', filled_time='09:05:00'),
+                NS(date='2026/11/17', symbol='TXO', expiry_date='202611', strike_price=23000, call_put='Call',
+                   buy_sell='Sell', filled_no='o3', order_no='3', filled_lots=2, filled_price=120.0,
+                   order_type='Close', filled_time='10:15:00'),
+            ])
+        return NS(is_success=False, data=None, message='查無資料')
+
+    native.futopt.filled_history.side_effect = fake_filled
+    view = native.adapter.query(query('futopt_matched_pnl', FUTURE, start=TODAY, end=TODAY))
+    called_markets = [call.args[1] for call in native.futopt.filled_history.call_args_list]
+    assert 'FutOptMarketType.Option' in called_markets
+    assert 'FutOptMarketType.OptionNight' in called_markets
+    # Both 1-lot fills with empty filled_no preserved and matched against the 2-lot sell -> (120-100)*2*50 = 2000
+    assert view['summary']['round_trip_count'] == 2
+    assert view['summary']['matched_gross_pnl'] == 2000.0
+    assert view['summary']['unmatched_close_lots'] == 0
+
+
+def test_futopt_backfill_keeps_other_contracts_from_the_same_date(native):
+    native.adapter._pacing_seconds = 0
+    day = TODAY.strftime('%Y/%m/%d')
+    native.fut_accounting.close_position_record.return_value = ok([
+        NS(date=day, position_kind=2, call_put='Call', symbol='TXO', expiry_date='202611',
+           strike_price=strike, buy_sell='Sell', price=120.0, orig_lots=1, transaction_fee=20, tax=2)
+        for strike in (23000, 23500)
+    ])
+
+    def fake_filled(_raw, mkt, start, end):
+        if mkt != 'FutOptMarketType.Option':
+            return ok([])
+        strike = 23000 if start != end else 23500
+        return ok([
+            NS(date=day, symbol='TXO', expiry_date='202611', strike_price=strike, call_put='Call',
+               buy_sell=side, filled_no=f'{strike}-{idx}', filled_lots=1, filled_price=price,
+               order_type=octype, filled_time=at)
+            for idx, (side, price, octype, at) in enumerate((
+                ('Buy', 100.0, 'New', '09:05:00'),
+                ('Sell', 120.0, 'Close', '10:15:00'),
+            ))
+        ])
+
+    native.futopt.filled_history.side_effect = fake_filled
+    view = native.adapter.query(query(
+        'futopt_matched_pnl', FUTURE, start=TODAY.replace(day=TODAY.day - 1), end=TODAY,
+    ))
+    assert view['summary']['round_trip_count'] == 2
+    assert view['metadata']['opt_fills'] == 4
+
+
+def test_futopt_matched_pnl_includes_active_night_session_and_falls_back(monkeypatch, native):
+    import fubon_bridge.native_panels as module
+    monkeypatch.setattr(module, 'now', lambda: datetime(2026, 12, 14, 20, 50, tzinfo=TAIPEI))
+    native.adapter._pacing_seconds = 0
+
+    def fake_close(_raw, start_ymd, end_ymd):
+        assert start_ymd == '20261211'
+        assert end_ymd == '20261215'
+        return ok([
+            NS(date='2026/12/14', position_kind=1, symbol='TMF', expiry_date='202612',
+               buy_sell='Sell', price=37045.0, orig_lots=2, transaction_fee=20, tax=5),
+            NS(date='2026/12/15', position_kind=1, symbol='TMF', expiry_date='202612',
+               buy_sell='Sell', price=37200.0, orig_lots=1, transaction_fee=10, tax=3),
+        ])
+
+    def fake_filled(_raw, mkt, start_ymd, end_ymd):
+        if mkt == 'FutOptMarketType.Future':
+            assert end_ymd == '20261214'
+            return ok([
+                NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Sell',
+                   filled_no='d1', order_no='od1', filled_lots=2, filled_price=37161.0,
+                   order_type='New', filled_time='13:03:15.340'),
+                NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Buy',
+                   filled_no='d2', order_no='od2', filled_lots=2, filled_price=37045.0,
+                   order_type='Close', filled_time='13:13:46.920'),
+            ])
+        if mkt == 'FutOptMarketType.FutureNight':
+            assert end_ymd == '20261215'
+            return ok([
+                NS(date='2026/12/15', symbol='TMF', expiry_date='202612', buy_sell='Buy',
+                   filled_no='n1', order_no='on1', filled_lots=1, filled_price=37150.0,
+                   order_type='New', filled_time='20:10:00.000'),
+                NS(date='2026/12/15', symbol='TMF', expiry_date='202612', buy_sell='Sell',
+                   filled_no='n2', order_no='on2', filled_lots=1, filled_price=37200.0,
+                   order_type='Close', filled_time='20:30:00.000'),
+            ])
+        return ok([])
+
+    native.fut_accounting.close_position_record.side_effect = fake_close
+    native.futopt.filled_history.side_effect = fake_filled
+    view = native.adapter.query(
+        query('futopt_matched_pnl', FUTURE, start=date(2026, 12, 11), end=date(2026, 12, 14))
+    )
+    assert view['summary']['round_trip_count'] == 2
+    # Short day trade (37161-37045)*2*10 = 2320 + long night trade (37200-37150)*1*10 = 500
+    assert view['summary']['matched_gross_pnl'] == 2820.0
+    assert view['summary']['total_fee'] == 30.0
+    assert view['summary']['total_tax'] == 8.0
+    assert '2026-12-15' in view['note']
+    assert '日盤成交 2 筆、夜盤成交 2 筆、平倉紀錄 2 筆' in view['note']
+    assert view['rows'][1]['exit_at'] == '2026-12-15 夜盤 20:30:00.000'
+    assert view['metadata']['night_fills'] == 2
+
+    # Direct filled_history afterhours also extends to active trading date 2026-12-15
+    raw_view = native.adapter.query(
+        query('filled_history', FUTURE, start=date(2026, 12, 14), end=date(2026, 12, 14), session='afterhours')
+    )
+    assert len(raw_view['rows']) == 2
+    assert '2026-12-15' in raw_view['note']
+
+    # Graceful fallback when broker rejects future end_date 20261215
+    def reject_future_close(_raw, _s, end_ymd):
+        if end_ymd == '20261215':
+            return NS(is_success=False, data=None, message='日期不可大於今日')
+        return ok([
+            NS(date='2026/12/14', position_kind=1, symbol='TMF', expiry_date='202612',
+               buy_sell='Sell', price=37045.0, orig_lots=2, transaction_fee=20, tax=5),
+        ])
+
+    def reject_future_filled(_raw, mkt, _s, end_ymd):
+        if end_ymd == '20261215':
+            return NS(is_success=False, data=None, message='日期不可大於今日')
+        if mkt == 'FutOptMarketType.Future':
+            return ok([
+                NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Sell',
+                   filled_no='d1', order_no='od1', filled_lots=2, filled_price=37161.0,
+                   order_type='New', filled_time='13:03:15.340'),
+                NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Buy',
+                   filled_no='d2', order_no='od2', filled_lots=2, filled_price=37045.0,
+                   order_type='Close', filled_time='13:13:46.920'),
+            ])
+        return ok([])
+
+    native.fut_accounting.close_position_record.side_effect = reject_future_close
+    native.futopt.filled_history.side_effect = reject_future_filled
+    fallback_view = native.adapter.query(
+        query('futopt_matched_pnl', FUTURE, start=date(2026, 12, 14), end=date(2026, 12, 14))
+    )
+    assert fallback_view['summary']['matched_gross_pnl'] == 2320.0
+    assert fallback_view['metadata']['effective_end'] == '2026-12-14'
+
+
+def test_futopt_matched_pnl_bisects_capped_batches_backfills_gaps_and_skips_spreads(native):
+    native.adapter._pacing_seconds = 0
+    native.broker.futopt_mock_convert = True
+    # 1) Bisection without double-counting (including all-zero and empty filled_no)
+    capped_rows = [
+        NS(date='2026/11/10', symbol='TMF', expiry_date='202611', buy_sell='Buy',
+           filled_no='00000000000', order_no='', filled_lots=1, filled_price=23000.0,
+           order_type='New', filled_time=f'09:{i // 60:02d}:{i % 60:02d}')
+        for i in range(200)
+    ]
+    left_rows = [
+        NS(date='2026/11/10', symbol='TMF', expiry_date='202611', buy_sell='Buy',
+           filled_no='00000000000', order_no='', filled_lots=1, filled_price=23000.0,
+           order_type='New', filled_time='09:00:00'),
+        NS(date='2026/11/10', symbol='TMF', expiry_date='202611', buy_sell='Sell',
+           filled_no='', order_no='', filled_lots=1, filled_price=23050.0,
+           order_type='Close', filled_time='09:05:00'),
+    ]
+    # Include a date gap on 2026/11/12 present in close_position_record + a spread row on right branch
+    right_spread = NS(date='2026/11/13', symbol='TMF', expiry_date='202611', buy_sell='Buy',
+                      symbol_leg2='TMF', expiry_date_leg2='202612', filled_no='sp1', order_no='osp1',
+                      filled_lots=1, filled_price=10.0, order_type='New', filled_time='10:00:00')
+    gap_fill_rows = [
+        NS(date='2026/11/12', symbol='TMF', expiry_date='202611', buy_sell='Buy',
+           filled_no='g1', order_no='og1', filled_lots=1, filled_price=23100.0,
+           order_type='New', filled_time='10:00:00'),
+        NS(date='2026/11/12', symbol='TMF', expiry_date='202611', buy_sell='Sell',
+           filled_no='g2', order_no='og2', filled_lots=1, filled_price=23120.0,
+           order_type='Close', filled_time='10:15:00'),
+    ]
+    native.fut_accounting.close_position_record.return_value = ok([
+        NS(date='2026/11/10', position_kind=1, symbol='TMF', expiry_date='202611',
+           buy_sell='Sell', price=23050.0, orig_lots=1, transaction_fee=10, tax=5),
+        NS(date='2026/11/12', position_kind=1, symbol='TMF', expiry_date='202611',
+           buy_sell='Sell', price=23120.0, orig_lots=1, transaction_fee=10, tax=5),
+    ])
+
+    def fake_filled(_raw, mkt, s, e):
+        if mkt != 'FutOptMarketType.Future':
+            return ok([])
+        if (s, e) == ('20261110', '20261113'):
+            return ok(capped_rows)
+        if (s, e) == ('20261110', '20261111'):
+            return ok(left_rows)
+        if (s, e) == ('20261112', '20261113'):
+            # Deliberately omit 2026/11/12 on wide call to exercise close_dates - fill_dates backfill
+            return ok([right_spread])
+        if (s, e) == ('20261112', '20261112'):
+            return ok(gap_fill_rows)
+        return ok([])
+
+    native.futopt.filled_history.side_effect = fake_filled
+    view = native.adapter.query(
+        query('futopt_matched_pnl', FUTURE, start=date(2026, 11, 10), end=date(2026, 11, 13))
+    )
+    # Must NOT double-count the 200 capped_rows: only left_rows (50*10=500) + gap_fill_rows (20*10=200)
+    assert view['summary']['round_trip_count'] == 2
+    assert view['summary']['matched_gross_pnl'] == 700.0
+    assert view['metadata']['day_fills'] == 4
+    assert view['metadata']['skipped_spread'] == 1
+    assert '已略過 1 筆價差成交' in view['note']
+
+
+def test_futopt_matched_pnl_rolls_post_midnight_night_fills_to_actual_calendar_date(monkeypatch, native):
+    import fubon_bridge.native_panels as module
+    monkeypatch.setattr(module, 'now', lambda: datetime(2026, 12, 15, 2, 14, tzinfo=TAIPEI))
+    native.adapter._pacing_seconds = 0
+    native.futopt.convert_symbol = Mock(return_value='TMFL6')
+    native.fut_accounting.close_position_record.return_value = ok([])
+
+    night_rows = [
+        NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Buy',
+           filled_no='n1', order_no='on1', filled_lots=1, filled_price=37155.0,
+           order_type='New', filled_time='20:08:57.280'),
+        NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Sell',
+           filled_no='n2', order_no='on2', filled_lots=1, filled_price=37150.0,
+           order_type='Close', filled_time='20:24:45.120'),
+        NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Buy',
+           filled_no='n3', order_no='on3', filled_lots=2, filled_price=37550.0,
+           order_type='New', filled_time='22:56:12.830'),
+        NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Sell',
+           filled_no='n4', order_no='on4', filled_lots=2, filled_price=37320.0,
+           order_type='Close', filled_time='00:26:19.260'),
+        NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Sell',
+           filled_no='n5', order_no='on5', filled_lots=2, filled_price=37040.0,
+           order_type='New', filled_time='00:46:38.070'),
+        NS(date='2026/12/14', symbol='TMF', expiry_date='202612', buy_sell='Buy',
+           filled_no='n6', order_no='on6', filled_lots=2, filled_price=36660.0,
+           order_type='Close', filled_time='01:17:44.950'),
+    ]
+
+    def fake_filled(_raw, mkt, _s, _e):
+        if mkt == 'FutOptMarketType.FutureNight':
+            return ok(night_rows)
+        return ok([])
+
+    native.futopt.filled_history.side_effect = fake_filled
+    view = native.adapter.query(
+        query('futopt_matched_pnl', FUTURE, start=date(2026, 12, 8), end=date(2026, 12, 15))
+    )
+    rows = view['rows']
+    assert len(rows) == 3
+    assert rows[0]['date'] == '2026-12-14'
+    assert rows[0]['entry_at'] == '2026-12-14 夜盤 20:08:57.280'
+    assert rows[0]['exit_at'] == '2026-12-14 夜盤 20:24:45.120'
+    assert rows[0]['estimated_gross_pnl'] == -50.0
+
+    assert rows[1]['date'] == '2026-12-15'
+    assert rows[1]['entry_at'] == '2026-12-14 夜盤 22:56:12.830'
+    assert rows[1]['exit_at'] == '2026-12-15 夜盤 00:26:19.260'
+    assert rows[1]['estimated_gross_pnl'] == -4600.0
+
+    assert rows[2]['date'] == '2026-12-15'
+    assert rows[2]['entry_at'] == '2026-12-15 夜盤 00:46:38.070'
+    assert rows[2]['exit_at'] == '2026-12-15 夜盤 01:17:44.950'
+    assert rows[2]['estimated_gross_pnl'] == 7600.0
+
+    # Filtering with end=2026-12-14 must still retain post-midnight fills stamped 2026/12/14 and display them as 2026-12-15.
+    view_end_14 = native.adapter.query(
+        query('futopt_matched_pnl', FUTURE, start=date(2026, 12, 14), end=date(2026, 12, 14))
+    )
+    assert [r['date'] for r in view_end_14['rows']] == ['2026-12-14', '2026-12-15', '2026-12-15']
+    assert view_end_14['rows'][2]['exit_at'] == '2026-12-15 夜盤 01:17:44.950'

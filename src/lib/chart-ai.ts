@@ -296,13 +296,17 @@ export function resolveModelAndEffort(
             }
         }
     }
+    if (models.length > 0 && model && !models.some((m) => m.id === model)) {
+        model = '';
+    }
 
     let availableEfforts: ChartAiEffort[] = [];
     if (providerInfo?.supports_effort) {
-        if (!model) {
+        const lookupId = model || providerInfo.default_model || '';
+        if (!lookupId) {
             availableEfforts = ['low', 'medium', 'high', 'xhigh'];
         } else {
-            const matched = models.find((m) => m.id === model);
+            const matched = models.find((m) => m.id === lookupId);
             availableEfforts = matched?.efforts ? [...matched.efforts] : [];
         }
     }
@@ -621,12 +625,22 @@ try {
     // Ignore non-browser environments without window storage events.
 }
 
-export function loadChartAiPrefs(): ChartAiPrefs {
+export function loadChartAiPrefs(storageKey = PREFS_STORAGE_KEY): ChartAiPrefs {
+    if (storageKey !== PREFS_STORAGE_KEY) {
+        try {
+            const raw = localStorage.getItem(storageKey);
+            if (raw !== null) return parseChartAiPrefs(raw);
+        } catch { /* Fall back to chart preferences when storage is unavailable. */ }
+    }
     return getChartAiPrefsSnapshot();
 }
 
-export function saveChartAiPrefs(prefs: ChartAiPrefs): void {
+export function saveChartAiPrefs(prefs: ChartAiPrefs, storageKey = PREFS_STORAGE_KEY): void {
     const serialized = JSON.stringify(prefs);
+    if (storageKey !== PREFS_STORAGE_KEY) {
+        try { localStorage.setItem(storageKey, serialized); } catch { /* Memory-only preferences. */ }
+        return;
+    }
     cachedPrefsSnapshot = prefs;
     try {
         localStorage.setItem(PREFS_STORAGE_KEY, serialized);
@@ -650,7 +664,7 @@ export function useChartAiPrefs(): ChartAiPrefs {
     );
 }
 
-async function parseErrorMessage(res: Response): Promise<string> {
+export async function parseAiErrorMessage(res: Response, fallback = 'AI 分析請求失敗'): Promise<string> {
     let text = '';
     try {
         const data = (await res.json()) as {
@@ -680,7 +694,21 @@ async function parseErrorMessage(res: Response): Promise<string> {
     } catch {
         // Non-JSON response body.
     }
-    return text.trim() || `${res.status} ${res.statusText}`.trim() || 'AI 分析請求失敗';
+    return text.trim() || `${res.status} ${res.statusText}`.trim() || fallback;
+}
+
+export const AI_PROVIDERS_CHANGED_EVENT = 'fubon:ai-providers-changed';
+
+export function notifyAiProvidersChanged(): void {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent(AI_PROVIDERS_CHANGED_EVENT));
+}
+
+export function onAiProvidersChanged(listener: () => void): () => void {
+    if (typeof window === 'undefined') return () => {};
+    const handler = () => listener();
+    window.addEventListener(AI_PROVIDERS_CHANGED_EVENT, handler);
+    return () => window.removeEventListener(AI_PROVIDERS_CHANGED_EVENT, handler);
 }
 
 export async function fetchChartAiProviders(signal?: AbortSignal): Promise<ChartAiProvidersResponse> {
@@ -688,7 +716,7 @@ export async function fetchChartAiProviders(signal?: AbortSignal): Promise<Chart
         method: 'GET',
         signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAiProvidersResponse>;
 }
 
@@ -702,7 +730,7 @@ export async function requestChartAnalysis(
         body: JSON.stringify(payload),
         signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAnalysisResponse>;
 }
 
@@ -722,7 +750,7 @@ export async function fetchChartAnalysisRecords(
     const qs = params.toString();
     const url = `${getApiBase()}/api/v1/ai/chart-analyses${qs ? `?${qs}` : ''}`;
     const res = await fetch(url, { method: 'GET', signal });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAnalysisRecordListResponse>;
 }
 
@@ -734,7 +762,7 @@ export async function fetchChartAnalysisRecord(
         method: 'GET',
         signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAnalysisRecordDetail>;
 }
 
@@ -748,7 +776,7 @@ export async function saveChartAnalysisRecord(
         body: JSON.stringify(payload),
         signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAnalysisRecordDetail>;
 }
 
@@ -763,7 +791,7 @@ export async function updateChartAnalysisRecord(
         body: JSON.stringify(patch),
         signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAnalysisRecordSummary>;
 }
 
@@ -776,6 +804,6 @@ export async function deleteChartAnalysisRecord(
         headers: { 'Content-Type': 'application/json' },
         signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res));
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<{ deleted: boolean; id: string }>;
 }

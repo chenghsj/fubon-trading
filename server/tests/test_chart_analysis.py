@@ -11,6 +11,7 @@ import pytest
 from fubon_bridge.app import create_app
 from fubon_bridge.chart_analysis import (
     CSV_MAX_BARS,
+    GEMINI_API_MODELS,
     MAX_SCREENSHOT_BYTES,
     ChartAnalysisError,
     ChartAnalysisRequest,
@@ -24,6 +25,7 @@ from fubon_bridge.chart_analysis import (
     ChartQuoteSummary,
     ChartVisibleRange,
     _detect_swing_pivots,
+    _parse_gemini_api_models,
     build_chart_prompt,
     decode_png_data_url,
     extract_structured_response,
@@ -1367,8 +1369,6 @@ def test_review_fixes_utc_wallclock_csv_commas_prompt_fencing_and_validation(tmp
         assert huge_offset.json() == {"total": 0, "items": []}
 
 
-
-
 def test_structured_levels_survive_auto_and_manual_history(tmp_path):
     from fubon_bridge.chart_analysis_store import ChartAnalysisRecordCreate
 
@@ -1405,3 +1405,393 @@ def test_structured_levels_survive_auto_and_manual_history(tmp_path):
     assert empty_summary["levels"] == []
     record = store.save_from_exchange(req, dict(provider="codex", summary=empty_summary))
     assert store.get(record["id"])["summary"] == empty_summary
+
+
+def test_parse_gemini_api_models_filters_disambiguates_and_sorts():
+    assert _parse_gemini_api_models(None) == []
+    assert _parse_gemini_api_models({"models": []}) == []
+    assert _parse_gemini_api_models(
+        {"models": [{"name": "models/imagen-3.0-generate-002", "supportedGenerationMethods": ["predict"]}]}
+    ) == []
+
+    # 1. Mixed catalog -> keeps only latest generation models per tier (Pro -> Flash -> Flash-Lite)
+    payload = {
+        "models": [
+            {"name": "models/gemini-2.0-flash", "displayName": "Gemini 2.0 Flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash-lite", "displayName": "Gemini 2.5 Flash-Lite", "supportedGenerationMethods": ["generateContent"], "thinking": True},
+            {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "supportedGenerationMethods": ["generateContent"], "thinking": True},
+            {"name": "models/gemini-2.5-pro", "displayName": "Gemini 2.5 Pro", "supportedGenerationMethods": ["generateContent"], "thinking": True},
+            {"name": "models/gemini-3-pro-preview", "displayName": "Gemini 3 Pro Preview", "supportedGenerationMethods": ["generateContent"], "thinking": True},
+            {"name": "models/gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview", "supportedGenerationMethods": ["generateContent"], "thinking": True},
+            {"name": "models/gemini-3.1-pro-preview", "displayName": "Gemini 3.1 Pro Preview", "supportedGenerationMethods": ["generateContent"], "thinking": True},
+            {"name": "models/gemini-3.1-flash-lite-preview", "displayName": "Gemini 3.1 Flash-Lite Preview", "supportedGenerationMethods": ["generateContent"], "thinking": True},
+            {"name": "models/gemini-flash-latest", "displayName": "Gemini Flash Latest", "supportedGenerationMethods": ["generateContent"]},
+            # Filtered legacy / specialized / dated / invalid
+            {"name": "models/gemini-1.5-pro", "displayName": "Gemini 1.5 Pro", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-pro", "displayName": "Gemini Pro", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.0-flash-001", "displayName": "Gemini 2.0 Flash 001", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash-preview-09-2025", "displayName": "Dated Flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-pro-exp-03-25", "displayName": "Exp Pro", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash-preview-tts", "displayName": "Flash TTS", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash-image", "displayName": "Flash Image", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash-native-audio-preview-12-2025", "displayName": "Native Audio", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-live-2.5-flash-preview", "displayName": "Live", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-robotics-er-1.5-preview", "displayName": "Robotics", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-computer-use-preview-10-2025", "displayName": "Computer Use", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.1-pro-preview-customtools", "displayName": "Custom Tools", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemma-3-27b-it", "displayName": "Gemma 3", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-embedding-001", "displayName": "Embedding", "supportedGenerationMethods": ["embedContent"]},
+            {"name": "models/gemini-3-bad/model", "displayName": "Bad", "supportedGenerationMethods": ["generateContent"]},
+        ]
+    }
+    parsed = _parse_gemini_api_models(payload)
+    assert parsed == [
+        {"id": "gemini-3.1-pro-preview", "label": "Gemini 3.1 Pro Preview", "efforts": ["low", "medium", "high"]},
+        {"id": "gemini-3-flash-preview", "label": "Gemini 3 Flash Preview", "efforts": ["low", "medium", "high"]},
+        {"id": "gemini-3.1-flash-lite-preview", "label": "Gemini 3.1 Flash-Lite Preview", "efforts": ["low", "medium", "high"]},
+    ]
+
+    # 2. Gemini 3 Pro only exposes low/high; thinking: False clears efforts; duplicate displayNames disambiguate
+    special_parsed = _parse_gemini_api_models({
+        "models": [
+            {"name": "models/gemini-3-pro-preview", "displayName": "Gemini 3 Preview", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3-flash-preview", "displayName": "Gemini 3 Preview", "supportedGenerationMethods": ["generateContent"], "thinking": False},
+        ]
+    })
+    assert special_parsed == [
+        {"id": "gemini-3-pro-preview", "label": "Gemini 3 Preview (gemini-3-pro-preview)", "efforts": ["low", "high"]},
+        {"id": "gemini-3-flash-preview", "label": "Gemini 3 Preview (gemini-3-flash-preview)", "efforts": []},
+    ]
+
+    # 3. Legacy key with only 2.5 + 2.0 keeps only latest 2.5 per tier; 2.0-flash keeps empty efforts
+    gen25_parsed = _parse_gemini_api_models({
+        "models": [
+            {"name": "models/gemini-2.0-flash", "displayName": "Gemini 2.0 Flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-pro", "displayName": "Gemini 2.5 Pro", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash-lite", "displayName": "Gemini 2.5 Flash-Lite", "supportedGenerationMethods": ["generateContent"]},
+        ]
+    })
+    assert [m["id"] for m in gen25_parsed] == ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    assert all(m["efforts"] == ["low", "medium", "high"] for m in gen25_parsed)
+
+    assert _parse_gemini_api_models({
+        "models": [
+            {"name": "models/gemini-2.0-flash", "displayName": "Gemini 2.0 Flash", "supportedGenerationMethods": ["generateContent"]},
+        ]
+    }) == [{"id": "gemini-2.0-flash", "label": "Gemini 2.0 Flash", "efforts": []}]
+
+    # 4. Single model in max_major keeps previous-major tiers; unversioned aliases preserved only when no versioned models exist
+    mixed_fallback = _parse_gemini_api_models({
+        "models": [
+            {"name": "models/gemini-4-neon", "displayName": "Gemini 4 Neon", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview", "supportedGenerationMethods": ["generateContent"]},
+        ]
+    })
+    assert mixed_fallback == [
+        {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"]},
+        {"id": "gemini-3-flash-preview", "label": "Gemini 3 Flash Preview", "efforts": ["low", "medium", "high"]},
+    ]
+    assert _parse_gemini_api_models({
+        "models": [
+            {"name": "models/gemini-pro-latest", "displayName": "Gemini Pro Latest", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-flash-latest", "displayName": "Gemini Flash Latest", "supportedGenerationMethods": ["generateContent"]},
+        ]
+    }) == [
+        {"id": "gemini-pro-latest", "label": "Gemini Pro Latest", "efforts": []},
+        {"id": "gemini-flash-latest", "label": "Gemini Flash Latest", "efforts": []},
+    ]
+
+
+def test_list_providers_fetches_live_gemini_models_caches_by_key_and_falls_back(monkeypatch):
+    monkeypatch.delenv("FUBON_GEMINI_API_MODEL", raising=False)
+    active_key = "AIzaLiveDiscoveryKeyOne123"
+    mode = "key1"
+    requests_seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests_seen.append({
+            "url": str(request.url),
+            "headers": dict(request.headers),
+        })
+        if mode == "fail_500":
+            return httpx.Response(500, json={"error": {"message": "upstream failure"}})
+        if mode == "fail_net":
+            raise httpx.ConnectError("network down", request=request)
+        if mode == "key2":
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-3.1-pro-preview", "displayName": "Gemini 3.1 Pro Preview", "supportedGenerationMethods": ["generateContent"]},
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-3.1-pro-preview", "displayName": "Gemini 3.1 Pro Preview", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-2.5-flash-preview-tts", "displayName": "Gemini 2.5 Flash TTS", "supportedGenerationMethods": ["generateContent"]},
+                ]
+            },
+        )
+
+    analyzer = ChartAnalyzer(
+        binary_finder=lambda _n, _e: None,
+        gemini_key_reader=lambda: active_key,
+        http_client_factory=lambda timeout: httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            timeout=timeout,
+        ),
+    )
+
+    first = asyncio.run(analyzer.list_providers())
+    gemini_first = next(p for p in first["providers"] if p["id"] == "gemini_api")
+    assert len(requests_seen) == 1
+    assert requests_seen[0]["url"] == "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
+    assert requests_seen[0]["headers"]["x-goog-api-key"] == active_key
+    assert gemini_first["supports_effort"] is True
+    assert [m["id"] for m in gemini_first["models"]] == ["gemini-3.1-pro-preview", "gemini-2.5-flash"]
+    assert gemini_first["default_model"] == "gemini-2.5-flash"
+
+    # Cache hit within 300s for same API key
+    cached = asyncio.run(analyzer.list_providers())
+    assert len(requests_seen) == 1
+    assert next(p for p in cached["providers"] if p["id"] == "gemini_api")["models"] == gemini_first["models"]
+
+    # Switching key invalidates cache immediately and resolves latest-only 3.x models & default_model
+    active_key = "AIzaLiveDiscoveryKeyTwo456"
+    mode = "key2"
+    second = asyncio.run(analyzer.list_providers())
+    gemini_second = next(p for p in second["providers"] if p["id"] == "gemini_api")
+    assert len(requests_seen) == 2
+    assert requests_seen[1]["headers"]["x-goog-api-key"] == active_key
+    assert gemini_second["supports_effort"] is True
+    assert [m["id"] for m in gemini_second["models"]] == ["gemini-3.1-pro-preview", "gemini-3-flash-preview"]
+    assert gemini_second["default_model"] == "gemini-3-flash-preview"
+
+    # Error falls back without caching failure; subsequent recovery fetches live list
+    active_key = "AIzaLiveDiscoveryKeyThree789"
+    for fail_mode in ("fail_500", "fail_net"):
+        mode = fail_mode
+        fallback = asyncio.run(analyzer.list_providers())
+        gemini_fb = next(p for p in fallback["providers"] if p["id"] == "gemini_api")
+        assert gemini_fb["supports_effort"] is True
+        assert [m["id"] for m in gemini_fb["models"]] == [m["id"] for m in GEMINI_API_MODELS]
+        assert gemini_fb["default_model"] == "gemini-3-flash-preview"
+
+    mode = "key1"
+    recovered = asyncio.run(analyzer.list_providers())
+    gemini_rec = next(p for p in recovered["providers"] if p["id"] == "gemini_api")
+    assert [m["id"] for m in gemini_rec["models"]] == ["gemini-3.1-pro-preview", "gemini-2.5-flash"]
+
+
+def test_gemini_api_thinking_config_and_thought_part_filtering(monkeypatch):
+    monkeypatch.delenv("FUBON_GEMINI_API_MODEL", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaThinkingTestKey12345")
+    captured_requests: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_requests.append({"url": str(request.url), "body": body})
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"thought": True, "text": "INTERNAL_THOUGHT_CHAIN"},
+                                {"text": "### 結論\n偏多防守 **25,000**"},
+                            ]
+                        }
+                    }
+                ],
+                "usageMetadata": {"totalTokenCount": 321},
+            },
+        )
+
+    analyzer = ChartAnalyzer(
+        binary_finder=lambda _n, _e: None,
+        http_client_factory=lambda timeout: httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            timeout=timeout,
+        ),
+    )
+
+    # 1. Gemini 3 Flash + xhigh clamps to high thinkingLevel; filters thought summary parts
+    res_3_flash = asyncio.run(
+        analyzer.analyze(
+            ChartAnalysisRequest.model_validate(
+                _sample_payload(provider="gemini_api", model="gemini-3-flash-preview", effort="xhigh")
+            )
+        )
+    )
+    assert captured_requests[-1]["body"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "high"}
+    assert "INTERNAL_THOUGHT_CHAIN" not in res_3_flash["analysis"]
+    assert "偏多防守" in res_3_flash["analysis"]
+
+    # 2. Gemini 3 Pro clamps medium -> low thinkingLevel
+    asyncio.run(
+        analyzer.analyze(
+            ChartAnalysisRequest.model_validate(
+                _sample_payload(provider="gemini_api", model="gemini-3-pro-preview", effort="medium")
+            )
+        )
+    )
+    assert captured_requests[-1]["body"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+
+    # 3. Gemini 4 allows xhigh thinkingLevel
+    asyncio.run(
+        analyzer.analyze(
+            ChartAnalysisRequest.model_validate(
+                _sample_payload(provider="gemini_api", model="gemini-4-neon", effort="xhigh")
+            )
+        )
+    )
+    assert captured_requests[-1]["body"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "xhigh"}
+
+    # 4. Gemini 2.5 maps efforts -> thinkingBudget and never mixes thinkingLevel
+    for eff, expected_budget in [("low", 1024), ("medium", 4096), ("high", 16384)]:
+        asyncio.run(
+            analyzer.analyze(
+                ChartAnalysisRequest.model_validate(
+                    _sample_payload(provider="gemini_api", model="gemini-2.5-flash", effort=eff)
+                )
+            )
+        )
+        tc = captured_requests[-1]["body"]["generationConfig"]["thinkingConfig"]
+        assert tc == {"thinkingBudget": expected_budget}
+        assert "thinkingLevel" not in tc
+
+    # 5. Gemini 2.0 omits thinkingConfig cleanly
+    asyncio.run(
+        analyzer.analyze(
+            ChartAnalysisRequest.model_validate(
+                _sample_payload(provider="gemini_api", model="gemini-2.0-flash", effort="high")
+            )
+        )
+    )
+    assert "thinkingConfig" not in captured_requests[-1]["body"]["generationConfig"]
+
+    # 6. run_text_prompt (Trade Review path) forwards effort -> thinkingConfig too
+    review_res = asyncio.run(
+        analyzer.run_text_prompt(
+            provider="gemini_api",
+            model="gemini-3.1-pro-preview",
+            effort="high",
+            system_prompt="檢討系統",
+            user_prompt="檢討今天成交",
+        )
+    )
+    assert captured_requests[-1]["body"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "high"}
+    assert "INTERNAL_THOUGHT_CHAIN" not in review_res["raw_text"]
+    assert "偏多防守" in review_res["raw_text"]
+
+
+def test_default_model_prefers_gemini_4_hydrogen_for_agy_and_live_gemini_api(monkeypatch):
+    monkeypatch.delenv("FUBON_AGY_MODEL", raising=False)
+    monkeypatch.delenv("FUBON_GEMINI_API_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    seen_cmds: list[list[str]] = []
+
+    class _FakeProc:
+        def __init__(self, stdout: bytes):
+            self.returncode = 0
+            self._stdout = stdout
+
+        async def communicate(self):
+            return self._stdout, b""
+
+        def kill(self):
+            pass
+
+        async def wait(self):
+            return 0
+
+    async def fake_exec(*cmd, **_kwargs):
+        seen_cmds.append(list(cmd))
+        if len(cmd) >= 2 and cmd[1] == "models":
+            return _FakeProc(
+                (
+                    "gemini-4-neon-low\tGemini 4 Neon (Low)\n"
+                    "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+                    "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"
+                    "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
+                    "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
+                    "gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n"
+                ).encode("utf-8")
+            )
+        return _FakeProc(
+            json.dumps({
+                "status": "SUCCESS",
+                "response": "### 結論\n以 gemini-4-hydrogen 完成分析",
+                "duration_seconds": 1.2,
+            }).encode("utf-8")
+        )
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    def gemini_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {"name": "models/gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-4-neon", "displayName": "Gemini 4 Neon", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen", "supportedGenerationMethods": ["generateContent"]},
+                ]
+            },
+        )
+
+    analyzer = ChartAnalyzer(
+        binary_finder=lambda name, _e: "/usr/local/bin/agy" if name == "agy" else None,
+        gemini_key_reader=lambda: "AIzaHydrogenPrefKey12345",
+        http_client_factory=lambda timeout: httpx.AsyncClient(
+            transport=httpx.MockTransport(gemini_handler),
+            timeout=timeout,
+        ),
+    )
+
+    providers = asyncio.run(analyzer.list_providers())
+    agy_info = next(p for p in providers["providers"] if p["id"] == "agy")
+    gemini_info = next(p for p in providers["providers"] if p["id"] == "gemini_api")
+    assert agy_info["default_model"] == "gemini-4-hydrogen"
+    assert gemini_info["default_model"] == "gemini-4-hydrogen"
+
+    chart_res = asyncio.run(
+        analyzer.analyze(
+            ChartAnalysisRequest.model_validate(_sample_payload(provider="agy", model="", effort="medium"))
+        )
+    )
+    assert seen_cmds[-1][seen_cmds[-1].index("--model") + 1] == "gemini-4-hydrogen-medium"
+    assert "--effort" not in seen_cmds[-1]
+    assert chart_res["model"] == "gemini-4-hydrogen-medium"
+
+    review_res = asyncio.run(
+        analyzer.run_text_prompt(
+            provider="agy",
+            model="",
+            effort="high",
+            system_prompt="檢討",
+            user_prompt="檢討內容",
+        )
+    )
+    assert seen_cmds[-1][seen_cmds[-1].index("--model") + 1] == "gemini-4-hydrogen-high"
+    assert "--effort" not in seen_cmds[-1]
+    assert review_res["model"] == "gemini-4-hydrogen-high"
+
+    monkeypatch.setenv("FUBON_AGY_MODEL", "gemini-4-neon")
+    providers_override = asyncio.run(analyzer.list_providers())
+    agy_override = next(p for p in providers_override["providers"] if p["id"] == "agy")
+    assert agy_override["default_model"] == "gemini-4-neon"
+
+
+
+
+

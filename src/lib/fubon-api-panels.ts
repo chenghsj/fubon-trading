@@ -1,7 +1,7 @@
 /** Purpose-based native API panels. All requests use the authenticated bridge. */
 export const FUBON_API_PANELS = {
     fuboncredit: { label: '資券與當沖配額', description: '融資、融券額度與個股當沖資格' },
-    fubonaccount: { label: '券商交割與損益', description: '交割明細、已實現損益與期權平倉紀錄' },
+    fubonaccount: { label: '券商交割與損益', description: '交割明細、已實現損益、期權平倉／配對損益與權益持倉' },
     fuboncondition: { label: '富邦智慧條件單', description: '編輯券商觸發條件、停損停利與移動鎖利' },
     fubonownership: { label: '法人與股權分布', description: '三大法人、董監、ETF 持股與集保分布' },
     fuboncorporate: { label: '股務行事曆', description: '除權息與資本變動的日期檢視' },
