@@ -84,15 +84,17 @@ export async function prepareFubonSession(): Promise<boolean> {
     return false;
 }
 
+function lockLocalSession() {
+    accessToken = '';
+    try { sessionStorage.removeItem(STORAGE_KEY); } catch { /* unavailable */ }
+    location.reload();
+}
+
 export async function logoutFubonSession() {
     // Revoke this token on the server; an offline failure still clears this tab.
     try { await fetch('/api/v1/session/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', redirect: 'error', signal: AbortSignal.timeout(3000) }); }
     catch { /* Local lock must work even if the bridge is unavailable. */ }
-    finally {
-        accessToken = '';
-        try { sessionStorage.removeItem(STORAGE_KEY); } catch { /* unavailable */ }
-        location.reload();
-    }
+    finally { lockLocalSession(); }
 }
 
 /** Native EventSource cannot attach Authorization. REST and SSE must enforce
@@ -112,9 +114,16 @@ class AuthorizedEventSource extends EventTarget {
 
     private async read(url: string) {
         try {
+            const session = accessToken;
             const response = await fetch(url, { headers: { Accept: 'text/event-stream' }, signal: this.controller.signal });
-            if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream') || !response.body) throw new Error('Stream unavailable');
             if (this.controller.signal.aborted) return;
+            // A restarted bridge rejects the previous tab's token permanently.
+            // Return to the gate so navigation releases the shared SSE Web Lock.
+            if (response.status === 401 && session && session === accessToken) {
+                lockLocalSession();
+                return;
+            }
+            if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream') || !response.body) throw new Error('Stream unavailable');
             this.onopen?.(new Event('open'));
             const reader = response.body.getReader();
             const parser = new SseParser((name, data) => {
