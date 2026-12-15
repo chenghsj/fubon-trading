@@ -9,6 +9,7 @@ type Envelope = StreamWire | { kind: 'alive'; id: string; main: boolean } | { ki
 
 export function createSharedStream(options: {
     name: string;
+    instance?: string;
     main: boolean;
     onOwn: () => void;
     onRelease: () => void;
@@ -16,7 +17,10 @@ export function createSharedStream(options: {
     onMissing: () => void;
     snapshot: () => Extract<StreamWire, { kind: 'status' }>;
 }) {
-    const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(options.name);
+    // A suspended tab can retain its Web Lock past a bridge restart. Scope both
+    // the lock and the broadcast channel to the authenticated bridge instance.
+    const name = options.instance ? `${options.name}:${options.instance}` : options.name;
+    const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(name);
     const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
     const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
     let owner = false;
@@ -71,7 +75,7 @@ export function createSharedStream(options: {
             return;
         }
         claiming = true;
-        void locks.request(options.name, { ifAvailable: true }, async lock => {
+        void locks.request(name, { ifAvailable: true }, async lock => {
             claiming = false;
             if (!lock || closed) return;
             owner = true;

@@ -5,7 +5,7 @@
 import { getApiBase, getStreamBase } from './runtime';
 import { serverUrlBlocked } from './server-read-gate';
 import { apiPost } from './api';
-import { openFubonEventSource } from './fubon-session';
+import { fubonBridgeInstance, openFubonEventSource } from './fubon-session';
 import type { SseBidAsk, SseIndexQuote, SseTick } from './types/market';
 import { rememberIndexClose } from './index-close-quote';
 import {
@@ -854,6 +854,7 @@ export function ensureStream() {
         started = true;
         shared = createSharedStream({
             name: `sj-market-stream:${typeof location === 'undefined' ? 'test' : location.origin}:${getApiBase()}:${getStreamBase()}`,
+            instance: fubonBridgeInstance(),
             main: !isChildWindow(),
             onOwn: () => {
                 if (isChildWindow()) invalidateTradingMirror();

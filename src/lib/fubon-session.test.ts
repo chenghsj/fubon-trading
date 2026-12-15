@@ -47,6 +47,14 @@ describe('Fubon session boundary', () => {
         expect(native.mock.calls.at(-1)).toEqual(['https://example.com/collect', undefined]);
     });
 
+    it('uses the verified bridge identity across tabs, independent of the session token', async () => {
+        browser('', token);
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ broker: 'fubon', instance_id: 'bridge-A' })));
+        const { prepareFubonSession, fubonBridgeInstance } = await import('./fubon-session');
+        expect(await prepareFubonSession()).toBe(true);
+        expect(fubonBridgeInstance()).toBe('bridge-A');
+    });
+
     it('removes stale session authority after restart and never unlocks without a capability', async () => {
         const storage = browser('', token);
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 401 })));

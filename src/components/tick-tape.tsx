@@ -12,6 +12,7 @@ import { useMarketSessionVersion } from '../lib/market-session';
 import type { ContractBase } from '../lib/types/contract';
 import type { HistoryTicks } from '../lib/types/tick';
 import { fmtInt, fmtPrice } from '../lib/utils/format';
+import { twTimeHM } from '../lib/utils/date';
 import { dateStrOffset } from '../lib/utils/kbars';
 import { AsyncStatus } from './async-status';
 import * as panel from './panel.css';
@@ -36,15 +37,15 @@ function fmtTickTime(t: string): string {
     return `${hms}.${frac.padEnd(6, '0').slice(0, 6)}`;
 }
 
-// futures night-session ticks are filed under the NEXT trading date —
-// try tomorrow first for FUT/OPT, fall back to today.
+// Before midnight the evening session can be filed under the next date.
+// During the day and after midnight, querying tomorrow causes a rejected request.
 async function loadHistory(
     contract: ContractBase,
     count: number,
 ): Promise<HistoryTicks> {
     const isFop =
         contract.security_type === 'FUT' || contract.security_type === 'OPT';
-    if (isFop) {
+    if (isFop && twTimeHM(Date.now()) >= '15:00') {
         try {
             const next = await fetchLastTicks(
                 contract,

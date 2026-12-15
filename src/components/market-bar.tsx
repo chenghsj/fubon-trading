@@ -1,5 +1,6 @@
 // src/components/market-bar.tsx — index / futures basis strip in the header
 
+import { fubonBridgeInstance } from '../lib/fubon-session';
 import { useCallback } from 'react';
 import { useQuery } from '../hooks/use-query';
 import { useQuote } from '../hooks/use-stream';
@@ -14,7 +15,8 @@ import * as panel from './panel.css';
 export function MarketBar() {
     // 頂欄自訂：加權/基差 chips 可各自關閉（settings → 外觀 → 頂欄顯示）
     const headerItems = useHeaderItems();
-    if (!headerItems.marketIndex && !headerItems.marketBasis) return null;
+    // The Fubon contract endpoint supports STK/FUT/OPT only. Both chips need IX0001.
+    if (fubonBridgeInstance() || (!headerItems.marketIndex && !headerItems.marketBasis)) return null;
     return <VisibleMarketBar />;
 }
 function VisibleMarketBar() {

@@ -5,6 +5,10 @@ const STORAGE_KEY = 'fubon-trading-session';
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 let accessToken = '';
 let installed = false;
+let bridgeInstance = '';
+
+// Stable through reconnects even when the general server-info cache is cleared.
+export function fubonBridgeInstance() { return bridgeInstance; }
 
 export function isLocalApi(input: RequestInfo | URL, origin: string): boolean {
     const url = new URL(input instanceof Request ? input.url : String(input), origin);
@@ -36,11 +40,16 @@ export async function sessionRequest(path: string, body?: unknown, enrollment = 
 
 export async function activateSession(value: unknown): Promise<boolean> {
     if (typeof value !== 'string' || !TOKEN.test(value)) return false;
+    bridgeInstance = '';
     accessToken = value;
     const response = await transport()('/api/v1/info', {
         headers: { Authorization: `Bearer ${accessToken}` }, credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) { accessToken = ''; return false; }
+    const info = await response.json() as { broker?: string; instance_id?: string };
+    if (info.broker === 'fubon' && typeof info.instance_id === 'string') {
+        bridgeInstance = info.instance_id;
+    }
     try { sessionStorage.setItem(STORAGE_KEY, value); } catch { /* Memory-only session. */ }
     if (!installed) {
         globalThis.fetch = (input, init) => {
@@ -85,6 +94,7 @@ export async function prepareFubonSession(): Promise<boolean> {
 }
 
 function lockLocalSession() {
+    bridgeInstance = '';
     accessToken = '';
     try { sessionStorage.removeItem(STORAGE_KEY); } catch { /* unavailable */ }
     location.reload();
