@@ -8,6 +8,7 @@ import {
     formatAnalysisRecordMarkdown,
     formatRecordTimestamp,
     loadChartAiPrefs,
+    saveChartAiPrefs,
     saveChartAnalysisRecord,
     stripInlineMarkdown,
     updateChartAnalysisRecord,
@@ -20,6 +21,16 @@ afterEach(() => {
 });
 
 describe('chart-ai helpers & record API client', () => {
+    it('keeps the Codex selection separate from other engines', () => {
+        const prefs = {
+            ...loadChartAiPrefs(),
+            provider: 'codex' as const,
+            modelByProvider: { codex: 'gpt-6.2-sol', agy: 'gemini-4-neon' },
+        };
+        saveChartAiPrefs(prefs);
+        expect(loadChartAiPrefs()).toEqual(prefs);
+    });
+
     it('loads legacy prefs without autoSave defaulting to true, and preserves autoSave=false', () => {
         localStorage.setItem(
             'fubon.chartAi.prefs.v1',

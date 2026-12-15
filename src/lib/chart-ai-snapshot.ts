@@ -243,7 +243,7 @@ function buildDrawingSnapshots(drawings: readonly Drawing[]): ChartAiDrawingSnap
     const out: ChartAiDrawingSnapshot[] = [];
     for (const d of drawings) {
         if (out.length >= MAX_DRAWINGS) break;
-        if (d.hidden) continue;
+        if (d.hidden || d.aiLevel) continue;
         const anchors = d.anchors
             .slice(0, 6)
             .filter((a) => Number.isFinite(a.time) && Number.isFinite(a.price))

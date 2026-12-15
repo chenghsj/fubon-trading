@@ -20,6 +20,7 @@ from .chart_analysis import (
     ChartAnalysisError,
     ChartAnalysisRequest,
     decode_png_data_url,
+    normalize_chart_details,
     validate_model_name,
 )
 
@@ -66,6 +67,7 @@ def _sanitize_summary(value: Any) -> dict[str, Any] | None:
         "direction": direction,
         "short_plan": short_plan,
         "long_plan": long_plan,
+        **normalize_chart_details(value),
     }
 
 
@@ -157,7 +159,7 @@ class ChartAnalysisRecordCreate(BaseModel):
     exchange: str = Field(default="", max_length=16)
     interval: str = Field(min_length=1, max_length=16)
     session_mode: Literal["all", "day"] = "all"
-    provider: Literal["agy", "gemini_api"]
+    provider: Literal["agy", "gemini_api", "codex"]
     provider_label: str = Field(default="", max_length=80)
     model: str = Field(default="", max_length=80)
     effort: Literal["low", "medium", "high", "xhigh"] = "low"

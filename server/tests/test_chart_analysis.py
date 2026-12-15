@@ -184,7 +184,7 @@ def test_provider_detection_priority_and_agy_models_parsing(monkeypatch):
     analyzer_all = ChartAnalyzer(binary_finder=lambda name, _e: f"/usr/local/bin/{name}")
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaDummySecretKey12345")
     res = asyncio.run(analyzer_all.list_providers())
-    assert [p["id"] for p in res["providers"]] == ["agy", "gemini_api"]
+    assert [p["id"] for p in res["providers"]] == ["agy", "gemini_api", "codex"]
     assert res["default_provider"] == "agy"
     agy_info = next(p for p in res["providers"] if p["id"] == "agy")
     assert agy_info["models"] == [
@@ -330,6 +330,58 @@ def test_extract_structured_summary_parses_three_line_json_and_strips_prefixes()
     summary3, remaining3 = extract_structured_summary("## 一般分析\n僅文字報告")
     assert summary3 is None
     assert remaining3 == "## 一般分析\n僅文字報告"
+
+
+def test_codex_cli_auto_and_explicit(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    analyzer = ChartAnalyzer(binary_finder=lambda name, _: "/bin/codex" if name == "codex" else None)
+    info = asyncio.run(analyzer.list_providers())
+    assert info["default_provider"] == "codex"
+    provider = next(p for p in info["providers"] if p["id"] == "codex")
+    assert provider["default_model"] == "gpt-6.3-astra"
+    assert len(provider["models"]) == 9
+    dirs = []
+
+    async def run(cmd, *, cwd, stdin, **kwargs):
+        dirs.append(Path(cwd))
+        assert cmd[:2] == ["/bin/codex", "exec"]
+        assert "--ephemeral" in cmd and "--ignore-user-config" in cmd
+        assert cmd[cmd.index("--sandbox") + 1] == "read-only"
+        assert cmd[-1] == "-" and "問題" in stdin.decode() and "問題" not in str(cmd)
+        assert 'model_reasoning_effort="high"' in cmd
+        if "--image" in cmd:
+            assert Path(cmd[cmd.index("--image") + 1]).read_bytes() == SAMPLE_PNG_BYTES
+            assert "含附圖" in stdin.decode()
+            assert cmd[cmd.index("--model") + 1] == "gpt-6.2-sol"
+        else:
+            assert cmd[cmd.index("--model") + 1] == provider["default_model"]
+        Path(cmd[cmd.index("--output-last-message") + 1]).write_text(
+            '{"bias":"bullish","direction":"短線偏多","short_plan":"觀望","long_plan":"守支撐"}'
+        )
+        return 0, "transcript", "", 1.0
+
+    monkeypatch.setattr(analyzer, "_run_subprocess", run)
+    for opts in ({}, dict(provider="codex", model="gpt-6.2-sol", screenshot_data_url=SAMPLE_PNG_DATA_URL)):
+        req = ChartAnalysisRequest(**_sample_payload(**opts, effort="high", custom_prompt="問題"))
+        result = asyncio.run(analyzer.analyze(req))
+        assert result["provider"] == "codex"
+        assert result["used_screenshot"] == bool(opts)
+        assert result["summary"]["bias"] == "bullish"
+        assert not dirs[-1].exists()
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_codex_cli_missing_or_failed(monkeypatch, code):
+    req = ChartAnalysisRequest(**_sample_payload(provider="codex"))
+    analyzer = ChartAnalyzer(binary_finder=lambda *_: None)
+    with pytest.raises(ChartAnalysisError, match="找不到 codex"):
+        asyncio.run(analyzer.analyze(req))
+    analyzer = ChartAnalyzer(binary_finder=lambda *_: "/bin/codex")
+    monkeypatch.setattr(analyzer, "_run_subprocess", AsyncMock(return_value=(code, "secret", "secret", 1.0)))
+    with pytest.raises(ChartAnalysisError, match="Codex CLI") as error:
+        asyncio.run(analyzer.analyze(req))
+    assert "secret" not in str(error.value)
 
 
 def test_agy_model_effort_resolution_and_timeout(monkeypatch):
@@ -1315,3 +1367,41 @@ def test_review_fixes_utc_wallclock_csv_commas_prompt_fencing_and_validation(tmp
         assert huge_offset.json() == {"total": 0, "items": []}
 
 
+
+
+def test_structured_levels_survive_auto_and_manual_history(tmp_path):
+    from fubon_bridge.chart_analysis_store import ChartAnalysisRecordCreate
+
+    valid = [
+        dict(kind="resistance", price=104, upper=105, label="均線"),
+        dict(kind="invalidation", price=103, side="short", label="收盤站上"),
+        dict(kind="key", price=100, label="前高"),
+        dict(kind="support", price=98, upper=99, label="前低"),
+    ]
+    malformed = [
+        dict(kind="support", price=101, upper=99, label="反向"),
+        dict(kind="key", price=True, label="錯誤"),
+        dict(kind="key", price="100", label="錯誤"),
+        dict(kind="invalidation", price=101, label="無方向"),
+        dict(kind="key", price=-1, label="錯誤"),
+        dict(kind="key", price=float("inf"), label="錯誤"),
+        None, valid[0],
+    ]
+    raw = dict(bias="neutral", direction="整理", long_plan="觀察", short_plan="等待",
+               long_target="前高", short_target="前低", levels=malformed + valid[::-1])
+    summary, _ = extract_structured_summary(json.dumps(raw))
+    assert summary["levels"] == valid
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "levels.db"))
+    req = ChartAnalysisRequest(**_sample_payload(provider="codex"))
+    assert '"levels"' in build_chart_prompt(req)[1]
+    auto = store.save_from_exchange(req, dict(provider="codex", summary=summary))
+    manual = store.save_manual(ChartAnalysisRecordCreate(
+        symbol=req.symbol, interval=req.interval, provider="codex", summary=raw))
+    for record in (auto, manual):
+        assert store.get(record["id"])["summary"] == summary
+
+    empty = dict(raw, long_target="", short_target="", levels=[])
+    empty_summary, _ = extract_structured_summary(json.dumps(empty))
+    assert empty_summary["levels"] == []
+    record = store.save_from_exchange(req, dict(provider="codex", summary=empty_summary))
+    assert store.get(record["id"])["summary"] == empty_summary

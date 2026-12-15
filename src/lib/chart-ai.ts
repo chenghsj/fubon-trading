@@ -1,9 +1,10 @@
+import { levelPrice, levelTitle, type ChartLevel } from './chart-ai-levels';
 import { useSyncExternalStore } from 'react';
 import { fibLevelPrice } from './chart-drawing-fib';
 import { getApiBase } from './runtime';
 
-export type ChartAiProviderId = 'auto' | 'agy' | 'gemini_api';
-export type ChartAiConcreteProviderId = 'agy' | 'gemini_api';
+export type ChartAiProviderId = 'auto' | 'agy' | 'gemini_api' | 'codex';
+export type ChartAiConcreteProviderId = 'agy' | 'gemini_api' | 'codex';
 export type ChartAiEffort = 'low' | 'medium' | 'high' | 'xhigh';
 export type ChartAiFocus = 'overview' | 'entry_exit' | 'structure' | 'risk';
 
@@ -115,6 +116,9 @@ export interface ChartAnalysisRequest {
 }
 
 export interface ChartAiSummary {
+    levels?: ChartLevel[];
+    long_target?: string;
+    short_target?: string;
     bias: 'bullish' | 'bearish' | 'neutral';
     direction: string;
     short_plan: string;
@@ -264,7 +268,7 @@ export const CHART_AI_EFFORT_OPTIONS: { id: ChartAiEffort; label: string }[] = [
 ];
 
 const PREFS_STORAGE_KEY = 'fubon.chartAi.prefs.v1';
-const VALID_PROVIDERS: ChartAiProviderId[] = ['auto', 'agy', 'gemini_api'];
+const VALID_PROVIDERS: ChartAiProviderId[] = ['auto', 'agy', 'gemini_api', 'codex'];
 const VALID_EFFORTS: ChartAiEffort[] = ['low', 'medium', 'high', 'xhigh'];
 const VALID_FOCUSES: ChartAiFocus[] = ['overview', 'entry_exit', 'structure', 'risk'];
 
@@ -324,6 +328,16 @@ export function formatFibPrice(value: number): string {
     return Number(value.toFixed(4)).toString();
 }
 
+function detailLines(summary: ChartAiSummary): string[] {
+    const lines = [];
+    if (summary.long_target) lines.push(`- 多方目標：${summary.long_target}`);
+    if (summary.short_target) lines.push(`- 空方目標：${summary.short_target}`);
+    for (const level of summary.levels ?? []) {
+        lines.push(`- ${levelTitle(level)}：${levelPrice(level)} · ${level.label}`);
+    }
+    return lines;
+}
+
 export function formatAnalysisForCopy(result: ChartAnalysisResponse): string {
     const lines: string[] = [];
     const s = result.summary;
@@ -336,6 +350,7 @@ export function formatAnalysisForCopy(result: ChartAnalysisResponse): string {
             if (s.long_plan) lines.push(`- 做多：${s.long_plan}`);
             if (s.short_plan) lines.push(`- 做空：${s.short_plan}`);
         }
+        lines.push(...detailLines(s));
     } else if (!result.fib_retracement) {
         return result.analysis;
     }
@@ -455,6 +470,7 @@ export function formatAnalysisRecordMarkdown(args: FormatAnalysisRecordMarkdownA
             if (args.summary.long_plan) lines.push(`- 做多：${args.summary.long_plan}`);
             if (args.summary.short_plan) lines.push(`- 做空：${args.summary.short_plan}`);
         }
+        lines.push(...detailLines(args.summary));
     }
 
     if (args.fib_retracement) {
@@ -538,7 +554,7 @@ function parseChartAiPrefs(raw: string | null): ChartAiPrefs {
         if (!parsed || typeof parsed !== 'object') return fallback;
         const modelByProvider: Partial<Record<ChartAiConcreteProviderId, string>> = {};
         if (parsed.modelByProvider && typeof parsed.modelByProvider === 'object') {
-            for (const key of ['agy', 'gemini_api'] as const) {
+            for (const key of ['agy', 'gemini_api', 'codex'] as const) {
                 const value = parsed.modelByProvider[key];
                 if (typeof value === 'string') modelByProvider[key] = value;
             }

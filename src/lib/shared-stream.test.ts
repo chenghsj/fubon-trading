@@ -32,11 +32,11 @@ beforeEach(() => {
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-const make = (main: boolean) => {
+const make = (main: boolean, instance = '') => {
     const own = vi.fn();
     const release = vi.fn();
     const wire = vi.fn();
-    const stream = createSharedStream({ name: 'fixture', main, onOwn: own, onRelease: release, onWire: wire, onMissing: vi.fn(), snapshot: () => ({ kind: 'status', status: 'live', heartbeat: 1 }) });
+    const stream = createSharedStream({ name: 'fixture', instance, main, onOwn: own, onRelease: release, onWire: wire, onMissing: vi.fn(), snapshot: () => ({ kind: 'status', status: 'live', heartbeat: 1 }) });
     return { stream, own, release, wire };
 };
 
@@ -53,6 +53,21 @@ it('keeps one owner across nine windows and transfers within seconds on close', 
     await vi.advanceTimersByTimeAsync(2500);
     expect(children.filter(child => child.stream.isOwner())).toHaveLength(1);
     children.forEach(child => child.stream.close());
+});
+
+it('isolates a restarted bridge from an old owner still holding its lock', async () => {
+    const old = make(true, 'old');
+    const current = make(true, 'new');
+    const peer = make(true, 'new');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(old.stream.isOwner()).toBe(true);
+    expect(current.stream.isOwner()).toBe(true);
+    expect(peer.stream.isOwner()).toBe(false);
+    old.stream.publish({ kind: 'status', status: 'down', heartbeat: 0 });
+    await Promise.resolve();
+    expect(peer.wire).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'down' }));
+    expect(peer.wire).toHaveBeenCalledWith(expect.objectContaining({ status: 'live' }));
+    for (const tab of [old, current, peer]) tab.stream.close();
 });
 
 it('hands a child-owned stream to a newly opened main window', async () => {

@@ -144,6 +144,7 @@ export interface Segment {
 
 // 形狀需要的物件資料（控制點以外）
 export interface ShapeExtra {
+    aiLevel?: boolean;
     text?: string;
     fib?: FibOptions;
     anchors?: DrawingAnchor[];
@@ -293,7 +294,7 @@ export function shapeOf(
             return {
                 kind: 'rect',
                 left: Math.min(a.x, b.x),
-                right: Math.max(a.x, b.x),
+                right: extra?.aiLevel ? Math.max(size.width, a.x, b.x) : Math.max(a.x, b.x),
                 top: Math.min(a.y, b.y),
                 bottom: Math.max(a.y, b.y),
             };

@@ -1,3 +1,4 @@
+import { levelTitle, validLevel, type SetChartLevels } from '../lib/chart-ai-levels';
 import { isFormControlTarget } from '../lib/keyboard-target';
 // src/hooks/use-chart-drawings.ts — K 線圖畫圖工具的互動控制
 //
@@ -184,6 +185,11 @@ export interface Box {
     bottom: number;
 }
 
+function canReplaceAiFib(drawing: Drawing): boolean {
+    // Old drawings used a name prefix. Only explicitly AI-owned drawings may bypass a lock.
+    return isAiFibDrawing(drawing) && (drawing.aiFib === true || !drawing.locked);
+}
+
 export interface ChartDrawingsApi {
     // UI 根節點的 capture 防線；序號也供下單入口核對本次武裝。
     onInteraction: () => void;
@@ -223,6 +229,9 @@ export interface ChartDrawingsApi {
     // 斐波那契選項（比例、色帶、標籤、延伸、反轉…）
     setFib: (id: string, patch: Partial<FibOptions>) => void;
     // AI 自動畫出／清除費波那契回撤（保留手動畫線與已鎖定物件）
+    hasAiLevels: boolean;
+    setAiLevels: SetChartLevels;
+    setAiGroupFlag: (flag: 'locked' | 'hidden', value: boolean) => void;
     hasAiFib: boolean;
     applyAiFib: (anchors: [DrawingAnchor, DrawingAnchor], opts?: { name?: string }) => Drawing | null;
     clearAiFib: () => number;
@@ -1737,6 +1746,52 @@ export function useChartDrawings(opts: {
         [patchOne],
     );
 
+    const setAiGroupFlag = useCallback((flag: 'locked' | 'hidden', value: boolean) => {
+        tx(() => {
+            const key = stateRef.current.symbolKey;
+            const list = getDrawings(key);
+            if (!list.some(d => d.aiLevel && !!d[flag] !== value)) return;
+            replaceDrawings(key, list.map(d =>
+                d.aiLevel && !!d[flag] !== value ? { ...d, [flag]: value } : d,
+            ));
+        });
+    }, [tx]);
+
+    const hasAiLevels = drawings.some(d => d.aiLevel);
+    const setAiLevels = useCallback<SetChartLevels>((levels) => {
+        const times = getTimesRef.current();
+        const start = times[Math.max(0, times.length - 80)];
+        const end = times.at(-1);
+        // Only an explicit clear (null) may remove levels without a replacement.
+        if (levels && (!levels.length || levels.length > 8 || !levels.every(validLevel) ||
+            start == null || end == null || !Number.isFinite(start) || !Number.isFinite(end))) return false;
+        const colors = { support: '#16966c', resistance: '#dc505a', key: '#4985d6', invalidation: '#dc841f' };
+        let removed: string[] = [];
+        let applied = false;
+        tx(() => {
+            const key = stateRef.current.symbolKey;
+            const current = getDrawings(key);
+            const ids = current.filter(d => d.aiLevel).map(d => d.id);
+            if (current.length - ids.length + (levels?.length ?? 0) > MAX_DRAWINGS_PER_SYMBOL) return;
+            if (ids.length) removeDrawings(key, ids, { includeLocked: true });
+            removed = ids;
+            for (const level of levels ?? []) {
+                const zone = level.upper !== undefined;
+                const anchors = zone
+                    ? [{ time: start!, price: level.price }, { time: end!, price: level.upper! }]
+                    : [{ time: end!, price: level.price }];
+                const name = `AI ${levelTitle(level)} · ${level.label}`.slice(0, MAX_NAME_LENGTH);
+                addDrawing(key, zone ? 'box' : 'horizontal', anchors, {
+                    color: colors[level.kind], width: 1, opacity: 1,
+                    dash: zone ? 'solid' : 'dashed', fillOpacity: zone ? 0.24 : 0,
+                }, { name, aiLevel: true, locked: true, behind: zone });
+            }
+            applied = true;
+        });
+        if (removed.length) setSelectedIds(ids => ids.filter(id => !removed.includes(id)));
+        return applied;
+    }, [tx]);
+
     const hasAiFib = drawings.some(isAiFibDrawing);
 
     const applyAiFib = useCallback(
@@ -1756,11 +1811,11 @@ export function useChartDrawings(opts: {
                 const { symbolKey: key, settings: curSettings, themeMode: mode } = stateRef.current;
                 const current = getDrawings(key);
                 const candidateRemovedIds = current
-                    .filter((d) => isAiFibDrawing(d) && !d.locked)
+                    .filter(canReplaceAiFib)
                     .map((d) => d.id);
                 if (current.length - candidateRemovedIds.length >= MAX_DRAWINGS_PER_SYMBOL) return;
                 if (candidateRemovedIds.length) {
-                    removeDrawings(key, candidateRemovedIds);
+                    removeDrawings(key, candidateRemovedIds, { includeLocked: true });
                     removedIds = candidateRemovedIds;
                 }
                 const style = defaultStyleFor(curSettings, 'fib', mode);
@@ -1775,6 +1830,8 @@ export function useChartDrawings(opts: {
                     style,
                     {
                         name,
+                        locked: true,
+                        aiFib: true,
                         fib: { ...defaultFibOptions(), extendRight: true },
                     },
                 );
@@ -1791,10 +1848,10 @@ export function useChartDrawings(opts: {
     const clearAiFib = useCallback(() => {
         const key = stateRef.current.symbolKey;
         const ids = getDrawings(key)
-            .filter((d) => isAiFibDrawing(d) && !d.locked)
+            .filter(canReplaceAiFib)
             .map((d) => d.id);
         if (!ids.length) return 0;
-        tx(() => removeDrawings(key, ids));
+        tx(() => removeDrawings(key, ids, { includeLocked: true }));
         const removedSet = new Set(ids);
         setSelectedIds((cur) => (cur.some((id) => removedSet.has(id)) ? cur.filter((id) => !removedSet.has(id)) : cur));
         return ids.length;
@@ -1991,6 +2048,9 @@ export function useChartDrawings(opts: {
         setSelectedPrice,
         setAnchor,
         setFib,
+        hasAiLevels,
+        setAiLevels,
+        setAiGroupFlag,
         hasAiFib,
         applyAiFib,
         clearAiFib,

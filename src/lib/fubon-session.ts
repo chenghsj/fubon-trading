@@ -5,6 +5,10 @@ const STORAGE_KEY = 'fubon-trading-session';
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 let accessToken = '';
 let installed = false;
+let bridgeInstance = '';
+
+// Stable through reconnects even when the general server-info cache is cleared.
+export function fubonBridgeInstance() { return bridgeInstance; }
 
 export function isLocalApi(input: RequestInfo | URL, origin: string): boolean {
     const url = new URL(input instanceof Request ? input.url : String(input), origin);
@@ -36,11 +40,16 @@ export async function sessionRequest(path: string, body?: unknown, enrollment = 
 
 export async function activateSession(value: unknown): Promise<boolean> {
     if (typeof value !== 'string' || !TOKEN.test(value)) return false;
+    bridgeInstance = '';
     accessToken = value;
     const response = await transport()('/api/v1/info', {
         headers: { Authorization: `Bearer ${accessToken}` }, credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) { accessToken = ''; return false; }
+    const info = await response.json() as { broker?: string; instance_id?: string };
+    if (info.broker === 'fubon' && typeof info.instance_id === 'string') {
+        bridgeInstance = info.instance_id;
+    }
     try { sessionStorage.setItem(STORAGE_KEY, value); } catch { /* Memory-only session. */ }
     if (!installed) {
         globalThis.fetch = (input, init) => {
@@ -84,15 +93,18 @@ export async function prepareFubonSession(): Promise<boolean> {
     return false;
 }
 
+function lockLocalSession() {
+    bridgeInstance = '';
+    accessToken = '';
+    try { sessionStorage.removeItem(STORAGE_KEY); } catch { /* unavailable */ }
+    location.reload();
+}
+
 export async function logoutFubonSession() {
     // Revoke this token on the server; an offline failure still clears this tab.
     try { await fetch('/api/v1/session/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', redirect: 'error', signal: AbortSignal.timeout(3000) }); }
     catch { /* Local lock must work even if the bridge is unavailable. */ }
-    finally {
-        accessToken = '';
-        try { sessionStorage.removeItem(STORAGE_KEY); } catch { /* unavailable */ }
-        location.reload();
-    }
+    finally { lockLocalSession(); }
 }
 
 /** Native EventSource cannot attach Authorization. REST and SSE must enforce
@@ -112,9 +124,16 @@ class AuthorizedEventSource extends EventTarget {
 
     private async read(url: string) {
         try {
+            const session = accessToken;
             const response = await fetch(url, { headers: { Accept: 'text/event-stream' }, signal: this.controller.signal });
-            if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream') || !response.body) throw new Error('Stream unavailable');
             if (this.controller.signal.aborted) return;
+            // A restarted bridge rejects the previous tab's token permanently.
+            // Return to the gate so navigation releases the shared SSE Web Lock.
+            if (response.status === 401 && session && session === accessToken) {
+                lockLocalSession();
+                return;
+            }
+            if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream') || !response.body) throw new Error('Stream unavailable');
             this.onopen?.(new Event('open'));
             const reader = response.body.getReader();
             const parser = new SseParser((name, data) => {

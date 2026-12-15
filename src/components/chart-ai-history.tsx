@@ -1,3 +1,4 @@
+import type { SetChartLevels } from '../lib/chart-ai-levels';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     AlertTriangle,
@@ -53,6 +54,8 @@ export interface ChartAiHistoryProps {
     selectedRecordId: string | null;
     onSelectRecordId: (id: string | null) => void;
     onApplyFib?: (fib: ChartAiFibProposal) => boolean;
+    hasAiLevels?: boolean;
+    setAiLevels?: SetChartLevels;
     hasAiFib?: boolean;
     onClearAiFib?: () => number;
     onRecordDeleted?: (id: string) => void;
@@ -66,6 +69,8 @@ export function ChartAiHistory({
     currentContextKey,
     selectedRecordId,
     onSelectRecordId,
+    setAiLevels,
+    hasAiLevels,
     onApplyFib,
     hasAiFib = false,
     onClearAiFib,
@@ -513,6 +518,9 @@ export function ChartAiHistory({
                             )}
 
                             <ChartAiSummaryView
+                                key={detail.id}
+                                hasAiLevels={hasAiLevels}
+                                setAiLevels={detail.context_key === currentContextKey ? setAiLevels : undefined}
                                 summary={detail.summary}
                                 analysis={detail.analysis}
                                 showDetails={showDetails}
@@ -530,7 +538,7 @@ export function ChartAiHistory({
                                                 ok
                                                     ? {
                                                         kind: 'applied',
-                                                        text: '已於圖表畫出 AI 費波那契（可拖曳微調或按 Cmd/Ctrl+Z 復原）',
+                                                        text: '已於圖表畫出 AI 費波那契（已自動鎖定，可解鎖微調或按 Cmd/Ctrl+Z 復原）',
                                                     }
                                                     : {
                                                         kind: 'warn',

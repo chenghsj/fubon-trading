@@ -2318,6 +2318,8 @@ export function CandleChart({
             interval,
             sessionMode: dayOnly ? 'day' : 'all',
             hasBars: hasChartBars,
+            hasAiLevels: drawings.hasAiLevels,
+            setAiLevels: drawings.setAiLevels,
             hasAiFib: drawings.hasAiFib,
             captureSnapshot: (options) => captureAiSnapshotRef.current(options),
             applyFib: (fib) => applyAiFibRef.current(fib),
@@ -2331,6 +2333,8 @@ export function CandleChart({
         interval,
         dayOnly,
         hasChartBars,
+        drawings.hasAiLevels,
+        drawings.setAiLevels,
         drawings.hasAiFib,
     ]);
 

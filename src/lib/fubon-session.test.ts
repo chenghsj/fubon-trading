@@ -47,6 +47,14 @@ describe('Fubon session boundary', () => {
         expect(native.mock.calls.at(-1)).toEqual(['https://example.com/collect', undefined]);
     });
 
+    it('uses the verified bridge identity across tabs, independent of the session token', async () => {
+        browser('', token);
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ broker: 'fubon', instance_id: 'bridge-A' })));
+        const { prepareFubonSession, fubonBridgeInstance } = await import('./fubon-session');
+        expect(await prepareFubonSession()).toBe(true);
+        expect(fubonBridgeInstance()).toBe('bridge-A');
+    });
+
     it('removes stale session authority after restart and never unlocks without a capability', async () => {
         const storage = browser('', token);
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 401 })));
@@ -62,6 +70,23 @@ describe('Fubon session boundary', () => {
         expect(await prepareFubonSession()).toBe(false);
         expect(native).not.toHaveBeenCalled();
         expect(history.replaceState).toHaveBeenCalled();
+    });
+
+    it.each([401, 503])('locks the stream owner only on expired authority (HTTP %i)', async status => {
+        const storage = browser('', token);
+        const reload = vi.fn();
+        vi.stubGlobal('location', { ...location, reload });
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({}))
+            .mockResolvedValueOnce(new Response('', { status })));
+        const { prepareFubonSession, openFubonEventSource } = await import('./fubon-session');
+        expect(await prepareFubonSession()).toBe(true);
+        const source = openFubonEventSource('/api/v1/stream/data');
+        const retry = vi.fn();
+        source.onerror = retry;
+        await vi.waitFor(() => expect(status === 401 ? reload : retry).toHaveBeenCalledOnce());
+        expect(status === 401 ? retry : reload).not.toHaveBeenCalled();
+        expect(storage.size).toBe(status === 401 ? 0 : 1);
+        source.close();
     });
 
     it('authenticates streaming requests and never places tokens in the stream URL', async () => {

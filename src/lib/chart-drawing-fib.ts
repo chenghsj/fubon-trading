@@ -7,8 +7,8 @@
 
 export const AI_FIB_NAME_PREFIX = 'AI 費波那契';
 
-export function isAiFibDrawing(d: { tool: string; name?: string }): boolean {
-    return d.tool === 'fib' && typeof d.name === 'string' && d.name.startsWith(AI_FIB_NAME_PREFIX);
+export function isAiFibDrawing(d: { tool: string; name?: string; aiFib?: boolean }): boolean {
+    return d.tool === 'fib' && (d.aiFib ?? d.name?.startsWith(AI_FIB_NAME_PREFIX) ?? false);
 }
 
 export type FibThemeMode = 'dark' | 'light';

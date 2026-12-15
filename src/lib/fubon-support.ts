@@ -32,7 +32,7 @@ const limitations: Partial<Record<BlockType, string>> = {
     backtest: '本機日內研究與回測',
     grid: '多筆個別委託，沒有原子批次保證',
     dock: '帳務部分支援；未轉接的欄位會停用',
-    assistant: '本機 AGY／Gemini K 線技術分析助理（不執行自動下單）',
+    assistant: '本機 AGY／Gemini／Codex K 線技術分析助理（不執行自動下單）',
 };
 
 export function panelUnavailable(type: BlockType, info = knownServerInfo()): string | undefined {

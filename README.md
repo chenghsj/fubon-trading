@@ -64,11 +64,7 @@ pnpm 12 若阻擋 esbuild 安裝腳本，可執行 `pnpm approve-builds esbuild 
 brew install libomp
 ```
 
-`pnpm start` 會帶入 `learning` Python extra；缺原生依賴時，面板會顯示訓練不可用原因。
-
-```sh
-uv sync --directory server --extra fubon
-```
+`pnpm start` 會自動安裝 `learning` 和 `fubon` 兩組 Python 依賴。從展示模式切換至 Paper 時可直接使用富邦 SDK，無須另外執行 `uv sync`。缺少 OpenMP 時，面板會顯示訓練不可用原因。
 
 登入資料僅儲存至 **macOS Keychain**，目前不提供其他作業系統的秘密儲存後端，也沒有明文備援。
 

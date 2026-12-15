@@ -1,3 +1,4 @@
+import type { SetChartLevels } from '../lib/chart-ai-levels';
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import {
     AlertTriangle,
@@ -90,6 +91,8 @@ export interface ChartAiWorkspaceProps {
     captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
     cachedResult: ChartAiCachedEntry | null;
     onResult: (entry: ChartAiCachedEntry) => void;
+    hasAiLevels?: boolean;
+    setAiLevels?: SetChartLevels;
     hasAiFib?: boolean;
     onApplyFib?: (fib: ChartAiFibProposal) => boolean;
     onClearAiFib?: () => number;
@@ -108,6 +111,8 @@ export interface ChartAiDialogProps {
     captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
     cachedResult: ChartAiCachedEntry | null;
     onResult: (entry: ChartAiCachedEntry) => void;
+    hasAiLevels?: boolean;
+    setAiLevels?: SetChartLevels;
     hasAiFib?: boolean;
     onApplyFib?: (fib: ChartAiFibProposal) => boolean;
     onClearAiFib?: () => number;
@@ -134,6 +139,8 @@ export function ChartAiWorkspace({
     cachedResult,
     onResult,
     hasAiFib = false,
+    setAiLevels,
+    hasAiLevels,
     onApplyFib,
     onClearAiFib,
     abortActionRef,
@@ -195,7 +202,7 @@ export function ChartAiWorkspace({
         const ok = onApplyFibRef.current?.(fib) ?? false;
         setFibStatus(
             ok
-                ? { kind: 'applied', text: '已於圖表畫出 AI 費波那契（可拖曳微調或按 Cmd/Ctrl+Z 復原）' }
+                ? { kind: 'applied', text: '已於圖表畫出 AI 費波那契（已自動鎖定，可解鎖微調或按 Cmd/Ctrl+Z 復原）' }
                 : { kind: 'warn', text: '畫圖物件已達上限，請先刪除部分畫線後再套用。' },
         );
     }, []);
@@ -744,6 +751,8 @@ export function ChartAiWorkspace({
                     selectedRecordId={selectedRecordId}
                     onSelectRecordId={setSelectedRecordId}
                     onApplyFib={onApplyFib}
+                    hasAiLevels={hasAiLevels}
+                    setAiLevels={setAiLevels}
                     hasAiFib={hasAiFib}
                     onClearAiFib={onClearAiFib}
                     onRecordDeleted={handleRecordDeleted}
@@ -770,6 +779,7 @@ export function ChartAiWorkspace({
                             </SelectOption>
                             {(providersResp?.providers ?? [
                                 { id: 'agy', label: 'AGY (Antigravity CLI)', available: true },
+                                { id: 'codex', label: 'Codex CLI', available: false },
                                 { id: 'gemini_api', label: 'Gemini API', available: false },
                             ]).map((p) => (
                                 <SelectOption key={p.id} value={p.id}>
@@ -912,12 +922,17 @@ export function ChartAiWorkspace({
                                 <ChartNoAxesGantt size={12} aria-hidden />
                                 AI 畫費波那契
                             </Button>
+                            {hasAiLevels && setAiLevels && !result?.summary?.levels?.length && (
+                                <Button size="compact" variant="ghost" onClick={() => setAiLevels(null)}>
+                                    <Trash2 size={12} aria-hidden />清除 AI 價位
+                                </Button>
+                            )}
                             {hasAiFib && onClearAiFib && (
                                 <Button
                                     size="compact"
                                     variant="ghost"
                                     disabled={analyzing}
-                                    title="清除圖表上未鎖定的 AI 費波那契"
+                                    title="清除圖表上的 AI 費波那契"
                                     onClick={handleClearAiFib}
                                 >
                                     <Trash2 size={12} aria-hidden />
@@ -1109,6 +1124,9 @@ export function ChartAiWorkspace({
                         )}
 
                         <ChartAiSummaryView
+                            key={contextKey + result.generated_at}
+                            hasAiLevels={hasAiLevels}
+                            setAiLevels={setAiLevels}
                             summary={result.summary}
                             analysis={result.analysis}
                             showDetails={showDetails}
@@ -1209,6 +1227,8 @@ export function ChartAiDialog({
     cachedResult,
     onResult,
     hasAiFib,
+    setAiLevels,
+    hasAiLevels,
     onApplyFib,
     onClearAiFib,
     defaultExpanded = false,
@@ -1298,6 +1318,8 @@ export function ChartAiDialog({
                 captureSnapshot={captureSnapshot}
                 cachedResult={cachedResult}
                 onResult={onResult}
+                hasAiLevels={hasAiLevels}
+                setAiLevels={setAiLevels}
                 hasAiFib={hasAiFib}
                 onApplyFib={onApplyFib}
                 onClearAiFib={onClearAiFib}

@@ -1055,3 +1055,92 @@ export const fibMismatchHint = style({
     color: vars.color.mutedForeground,
     lineHeight: 1.4,
 });
+
+export const levelFilters = style({
+    display: 'flex', flexWrap: 'wrap', gap: '4px 12px',
+    fontSize: '0.75rem', color: vars.color.mutedForeground,
+});
+globalStyle(`${levelFilters} label`, { whiteSpace: 'nowrap', flexShrink: 0 });
+export const levelList = style({ fontSize: '0.8rem', fontVariantNumeric: 'tabular-nums' });
+export const levelRow = style({
+    display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '2px 10px',
+    borderTop: `1px solid ${vars.color.border}`, padding: '6px 0',
+});
+const levelTag = style({ minWidth: '4.5em', fontWeight: 600, fontSize: '0.75rem' });
+export const levelType = styleVariants({
+    support: [levelTag, { color: vars.color.down }],
+    resistance: [levelTag, { color: vars.color.up }],
+    key: [levelTag, { color: vars.color.foreground }],
+    invalidation: [levelTag, { color: vars.color.amber }],
+});
+export const levelPrice = style({ fontFamily: vars.font.mono, minWidth: '13ch', overflowWrap: 'anywhere' });
+export const levelBasis = style({ flex: '1 1 9em', color: vars.color.mutedForeground, overflowWrap: 'anywhere' });
+export const planWrap = style({
+    flexShrink: 0,
+    containerType: 'inline-size',
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.md,
+    overflow: 'clip',
+    background: vars.color.panelRaised,
+});
+
+const compactPlan = '(max-width: 680px)';
+export const planGrid = style({
+    display: 'grid',
+    gridAutoFlow: 'column',
+    gridAutoColumns: 'minmax(0, 1fr)',
+    '@container': { [compactPlan]: { gridAutoFlow: 'row' } },
+});
+
+export const planColumn = style({
+    display: 'grid',
+    gridTemplateRows: 'subgrid',
+    minWidth: 0,
+    selectors: { '& + &': { borderLeft: `1px solid ${vars.color.border}` } },
+    '@container': { [compactPlan]: {
+        selectors: { '& + &': { borderLeft: 0, borderTop: `1px solid ${vars.color.border}` } },
+    } },
+});
+
+export const planHeading = style({
+    display: 'flex',
+    alignItems: 'center',
+    gap: 7,
+    margin: 0,
+    padding: '8px 14px',
+    fontSize: '0.86rem',
+    fontWeight: 650,
+    background: 'color-mix(in srgb, currentColor 6%, transparent)',
+    selectors: {
+        '&[data-side="long"]': { color: vars.color.up },
+        '&[data-side="short"]': { color: vars.color.down },
+    },
+});
+
+export const planRow = style({
+    display: 'grid',
+    gridTemplateColumns: '4.4em minmax(0, 1fr)',
+    alignItems: 'baseline',
+    gap: 10,
+    borderTop: `1px solid ${vars.color.border}`,
+    padding: '9px 14px',
+    fontSize: '0.83rem',
+    lineHeight: 1.65,
+    '@container': { [compactPlan]: { padding: '7px 10px', gap: 6 } },
+});
+
+export const planField = style({
+    color: vars.color.mutedForeground,
+    fontSize: '0.74rem',
+    whiteSpace: 'nowrap',
+});
+
+globalStyle(`${planRow} strong`, {
+    fontSize: '1.04em',
+    whiteSpace: 'normal',
+    wordBreak: 'keep-all',
+    overflowWrap: 'anywhere',
+    background: vars.color.muted,
+    padding: '1px 3px',
+    borderRadius: 3,
+});

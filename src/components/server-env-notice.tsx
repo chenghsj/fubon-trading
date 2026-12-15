@@ -30,7 +30,7 @@ export function WebServerHint({ status }: { status: StreamStatus }) {
     return (
         <span className={styles.webServerHint} role='status'>
             <CircleAlert size={13} aria-hidden />
-            伺服器未連線；切換模擬／正式環境後，請重新啟動本機富邦服務（pnpm start）
+            即時串流中斷，正在自動重連。報價可能延遲。
         </span>
     );
 }

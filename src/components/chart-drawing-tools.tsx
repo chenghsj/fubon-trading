@@ -20,6 +20,8 @@ import { Checkbox } from '@/components/ui/checkbox';
 import {
     BringToFront,
     ChartNoAxesGantt,
+    ChevronDown,
+    ChevronRight,
     Copy,
     Equal,
     Eye,
@@ -1304,6 +1306,7 @@ const FIB_COLOR_CHOICES: Record<'dark' | 'light', string[]> = {
 // ── 物件列表 ─────────────────────────────────────────────────────────
 
 export function ChartObjectList({ api }: { api: ChartDrawingsApi }) {
+    const [aiExpanded, setAiExpanded] = useState(true);
     const [renaming, setRenaming] = useState<string | null>(null);
     const [dragId, setDragId] = useState<string | null>(null);
     const [overId, setOverId] = useState<string | null>(null);
@@ -1394,7 +1397,11 @@ export function ChartObjectList({ api }: { api: ChartDrawingsApi }) {
     };
 
     // 最上層（陣列尾端）排在最上面
-    const rows = [...api.drawings].reverse();
+    const ordered = [...api.drawings].reverse();
+    const levels = ordered.filter(d => d.aiLevel);
+    const locked = levels.every(d => d.locked);
+    const hidden = levels.every(d => d.hidden);
+    const rows = [...(aiExpanded ? levels : []), ...ordered.filter(d => !d.aiLevel)];
     const indexOf = (id: string) => api.drawings.findIndex((d) => d.id === id);
 
     return (
@@ -1434,13 +1441,35 @@ export function ChartObjectList({ api }: { api: ChartDrawingsApi }) {
                 </Button>
             </div>
             <div className={styles.listBody}>
-                {rows.length === 0 && <div className={styles.empty}>這個商品還沒有畫圖物件。從左側工具列選一個工具開始畫。</div>}
+                {levels.length > 0 && (
+                    <div className={styles.aiGroup} role="group" aria-label="AI 價位">
+                        <button type="button" className={styles.aiToggle} aria-expanded={aiExpanded}
+                            onClick={() => setAiExpanded(open => !open)}>
+                            {aiExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                            AI 價位 <span className={styles.listCount}>{levels.length}</span>
+                        </button>
+                        <Button size="compact-icon" variant="ghost" className={styles.iconBtn}
+                            aria-label={hidden ? '顯示整組 AI 價位' : '隱藏整組 AI 價位'}
+                            aria-pressed={hidden || (levels.some(d => d.hidden) ? 'mixed' : false)}
+                            onClick={() => api.setAiGroupFlag('hidden', !hidden)}>
+                            {hidden ? <EyeOff size={12} /> : <Eye size={12} />}
+                        </Button>
+                        <Button size="compact-icon" variant="ghost" className={styles.iconBtn}
+                            aria-label={locked ? '解鎖整組 AI 價位' : '鎖定整組 AI 價位'}
+                            aria-pressed={locked || (levels.some(d => d.locked) ? 'mixed' : false)}
+                            onClick={() => api.setAiGroupFlag('locked', !locked)}>
+                            {locked ? <Lock size={12} /> : <LockOpen size={12} />}
+                        </Button>
+                    </div>
+                )}
+                {ordered.length === 0 && <div className={styles.empty}>這個商品還沒有畫圖物件。從左側工具列選一個工具開始畫。</div>}
                 {rows.map((d) => {
                     const sel = api.selectedIds.includes(d.id);
                     return (
                         <div
                             key={d.id}
                             className={styles.listRow[overId === d.id && dragId && dragId !== d.id ? 'dropTarget' : sel ? 'selected' : 'normal']}
+                            style={d.aiLevel ? { paddingLeft: 12 } : undefined}
                             role='option'
                             aria-selected={sel}
                             aria-label={drawingLabel(d)}
@@ -1462,7 +1491,8 @@ export function ChartObjectList({ api }: { api: ChartDrawingsApi }) {
                                 const id = dragId ?? e.dataTransfer?.getData?.('text/plain');
                                 setDragId(null);
                                 setOverId(null);
-                                if (id && id !== d.id) api.reorder(id, indexOf(d.id));
+                                const source = ordered.find(item => item.id === id);
+                                if (source && id !== d.id && !!source.aiLevel === !!d.aiLevel) api.reorder(source.id, indexOf(d.id));
                             }}
                             onClick={(e) => api.select(d.id, e.shiftKey)}
                             onDoubleClick={() => setRenaming(d.id)}
