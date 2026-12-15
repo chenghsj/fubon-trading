@@ -770,6 +770,7 @@ export function ChartAiWorkspace({
                             </SelectOption>
                             {(providersResp?.providers ?? [
                                 { id: 'agy', label: 'AGY (Antigravity CLI)', available: true },
+                                { id: 'codex', label: 'Codex CLI', available: false },
                                 { id: 'gemini_api', label: 'Gemini API', available: false },
                             ]).map((p) => (
                                 <SelectOption key={p.id} value={p.id}>

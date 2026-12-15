@@ -157,7 +157,7 @@ class ChartAnalysisRecordCreate(BaseModel):
     exchange: str = Field(default="", max_length=16)
     interval: str = Field(min_length=1, max_length=16)
     session_mode: Literal["all", "day"] = "all"
-    provider: Literal["agy", "gemini_api"]
+    provider: Literal["agy", "gemini_api", "codex"]
     provider_label: str = Field(default="", max_length=80)
     model: str = Field(default="", max_length=80)
     effort: Literal["low", "medium", "high", "xhigh"] = "low"

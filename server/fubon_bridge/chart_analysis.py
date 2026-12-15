@@ -46,6 +46,20 @@ AGY_FALLBACK_MODELS: list[dict[str, Any]] = [
     {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "efforts": ["low", "medium", "high"]},
 ]
 
+CODEX_MODELS = {
+    "gpt-6.3-astra": "GPT-6.3 Astra",
+    "gpt-6.2-sol": "GPT-6.2 Sol",
+    "gpt-6.2-astra": "GPT-6.2 Astra",
+    "gpt-6.1-terra": "GPT-6.1 Terra",
+    "gpt-6.1-sol": "GPT-6.1 Sol",
+    "gpt-6-astra": "GPT-6 Astra",
+    "gpt-6-sol": "GPT-6 Sol",
+    "gpt-6-luna": "GPT-6 Luna",
+    "gpt-5.6-luna": "GPT-5.6 Luna",
+}
+DEFAULT_CODEX_MODEL = "gpt-6.3-astra"
+CODEX_UNAVAILABLE = "找不到 codex 指令，請安裝 Codex CLI 並執行 codex login"
+
 GEMINI_API_MODELS: list[dict[str, Any]] = [
     {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash（快速多模態）", "efforts": []},
     {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro（深度推理）", "efforts": []},
@@ -228,7 +242,7 @@ class ChartAnalysisRequest(BaseModel):
     exchange: str = Field(default="", max_length=16)
     interval: str = Field(min_length=1, max_length=16)
     session_mode: Literal["all", "day"] = "all"
-    provider: Literal["auto", "agy", "gemini_api"] = "auto"
+    provider: Literal["auto", "agy", "gemini_api", "codex"] = "auto"
     model: str = Field(default="", max_length=80)
     effort: Literal["low", "medium", "high", "xhigh"] = "low"
     focus: Literal["overview", "entry_exit", "structure", "risk"] = "overview"
@@ -306,7 +320,7 @@ def find_binary(name: str, env_var: str) -> str | None:
         Path("/opt/homebrew/bin") / name,
         Path("/usr/local/bin") / name,
     ]
-    if name == "gemini":
+    if name in {"gemini", "codex"}:
         candidates.extend(_nvm_node_bins(name))
     for path in candidates:
         if path.is_file() and os.access(path, os.X_OK):
@@ -1135,7 +1149,7 @@ def _copy_fallback_models() -> list[dict[str, Any]]:
 
 
 class ChartAnalyzer:
-    """Orchestrates chart AI analysis across local AGY CLI and Gemini API."""
+    """Orchestrates chart AI analysis across local CLIs and Gemini API."""
 
     def __init__(
         self,
@@ -1230,6 +1244,7 @@ class ChartAnalyzer:
         return req.model, None
 
     async def list_providers(self) -> dict[str, Any]:
+        codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN")
         agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
         api_key = self._gemini_api_key()
         agy_models = await self._fetch_agy_models(agy_bin) if agy_bin else _copy_fallback_models()
@@ -1256,6 +1271,19 @@ class ChartAnalyzer:
                 "models": self._gemini_api_models(),
                 "reason": "" if api_key else "未設定 GEMINI_API_KEY（或 GOOGLE_API_KEY）環境變數",
             },
+            {
+                "id": "codex",
+                "label": "Codex CLI",
+                "available": bool(codex_bin),
+                "supports_vision": True,
+                "supports_effort": True,
+                "default_model": DEFAULT_CODEX_MODEL,
+                "models": [
+                    {"id": model, "label": label, "efforts": list(EFFORT_ORDER)}
+                    for model, label in CODEX_MODELS.items()
+                ],
+                "reason": "" if codex_bin else CODEX_UNAVAILABLE,
+            },
         ]
         default_provider = next((p["id"] for p in providers if p["available"]), None)
         return {"default_provider": default_provider, "providers": providers}
@@ -1265,6 +1293,7 @@ class ChartAnalyzer:
         if req.screenshot_data_url:
             screenshot = decode_png_data_url(req.screenshot_data_url)
 
+        codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN")
         agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
         api_key = self._gemini_api_key()
 
@@ -1274,10 +1303,12 @@ class ChartAnalyzer:
                 target = "agy"
             elif api_key:
                 target = "gemini_api"
+            elif codex_bin:
+                target = "codex"
             else:
                 raise ChartAnalysisError(
                     503,
-                    "目前沒有可用的 AI 分析引擎。請確認本機已登入 agy CLI，或在 .env 設定 GEMINI_API_KEY。",
+                    "目前沒有可用的 AI 分析引擎。請確認本機已登入 AGY 或 Codex CLI，或在 .env 設定 GEMINI_API_KEY。",
                 )
 
         if target == "agy" and not agy_bin:
@@ -1290,6 +1321,10 @@ class ChartAnalyzer:
             if target == "agy":
                 assert agy_bin is not None
                 return await self._run_agy(req, agy_bin, screenshot, timeout)
+            if target == "codex":
+                if not codex_bin:
+                    raise ChartAnalysisError(503, CODEX_UNAVAILABLE)
+                return await self._run_codex(req, codex_bin, screenshot, timeout)
             return await self._run_gemini_api(req, api_key, screenshot, timeout)
 
     async def _run_subprocess(
@@ -1299,6 +1334,7 @@ class ChartAnalyzer:
         cwd: str,
         timeout: int,
         provider_label: str,
+        stdin: bytes | None = None,
     ) -> tuple[int, str, str, float]:
         started = time.monotonic()
         proc: asyncio.subprocess.Process | None = None
@@ -1306,11 +1342,13 @@ class ChartAnalyzer:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 cwd=cwd,
+                stdin=asyncio.subprocess.PIPE if stdin is not None else None,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=_sanitized_subprocess_env(),
             )
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=timeout + 5)
+            communicate = proc.communicate(stdin) if stdin is not None else proc.communicate()
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(communicate, timeout=timeout + 5)
             elapsed = time.monotonic() - started
             return (
                 proc.returncode or 0,
@@ -1336,6 +1374,55 @@ class ChartAnalyzer:
             raise
         except OSError as exc:
             raise ChartAnalysisError(502, f"無法啟動 {provider_label}：{_sanitize_error_text(str(exc))}") from exc
+
+    async def _run_codex(
+        self,
+        req: ChartAnalysisRequest,
+        codex_bin: str,
+        screenshot: tuple[bytes, str] | None,
+        timeout: int,
+    ) -> dict[str, Any]:
+        model = req.model or DEFAULT_CODEX_MODEL
+        system, user = build_chart_prompt(req, has_inline_image=screenshot is not None)
+        with tempfile.TemporaryDirectory(prefix="fubon_chart_codex_") as tmpdir:
+            result = Path(tmpdir) / "answer.txt"
+            cmd = [
+                os.path.abspath(codex_bin), "exec", "--skip-git-repo-check", "--ephemeral",
+                "--ignore-user-config", "--sandbox", "read-only", "--disable", "shell_tool",
+                "--disable", "apps", "-c", 'web_search="disabled"',
+                "--model", model, "-c", f'model_reasoning_effort="{req.effort}"',
+                "--output-last-message", str(result),
+            ]
+            if screenshot is not None:
+                image = Path(tmpdir) / "chart.png"
+                image.write_bytes(screenshot[0])
+                cmd.extend(["--image", str(image)])
+            # The CLI transcript can echo the prompt. Only expose the final answer.
+            code, _, _, elapsed = await self._run_subprocess(
+                [*cmd, "-"], cwd=tmpdir, timeout=timeout, provider_label="Codex CLI",
+                stdin=f"{system}\n\n{user}".encode(),
+            )
+            if code:
+                raise ChartAnalysisError(502, "Codex CLI 分析失敗，請檢查 codex login、CLI 版本、模型權限與額度")
+            raw = result.read_text(encoding="utf-8").strip() if result.is_file() else ""
+
+        summary, fib, analysis = _extract_structured_for_request(raw, req)
+        if not summary and not fib and not analysis:
+            raise ChartAnalysisError(502, "Codex CLI 未回傳分析內容，請重試")
+        return {
+            "provider": "codex",
+            "provider_label": "Codex CLI",
+            "model": model,
+            "summary": summary,
+            "fib_retracement": fib,
+            "analysis": analysis,
+            "used_screenshot": screenshot is not None,
+            "bar_count": len(req.candles),
+            "duration_seconds": round(elapsed, 2),
+            "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
+            "usage": None,
+            "warnings": [],
+        }
 
     async def _run_agy(
         self,

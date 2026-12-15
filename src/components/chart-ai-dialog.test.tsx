@@ -319,6 +319,27 @@ describe('ChartAiDialog', () => {
         expect(labels).toEqual(['方向：', '做多：', '做空：']);
     });
 
+    it('sends the chosen Codex model from the live analysis panel', async () => {
+        mocks.fetchProviders.mockResolvedValueOnce({
+            ...providersFixture,
+            providers: [...providersFixture.providers, {
+                id: 'codex', label: 'Codex CLI', available: true, supports_vision: true,
+                supports_effort: true, default_model: 'gpt-6.3-astra', reason: '',
+                models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', efforts: ['low', 'high'] }],
+            }],
+        });
+        const user = userEvent.setup();
+        render(<Harness />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        await user.click(screen.getByRole('combobox', { name: 'AI 引擎' }));
+        await user.click(await screen.findByRole('option', { name: 'Codex CLI' }));
+        await user.click(screen.getByRole('combobox', { name: 'AI 模型' }));
+        await user.click(await screen.findByRole('option', { name: 'GPT-6.2 Sol' }));
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis.mock.calls[0]![0]).toMatchObject({ provider: 'codex', model: 'gpt-6.2-sol' });
+    });
+
     it('filters effort options per model and hides effort selector for models without effort variants', async () => {
         const user = userEvent.setup();
         render(<Harness />);
