@@ -454,8 +454,10 @@ class NativePanels:
             deadline=deadline,
         )
         raw = raw_data if isinstance(raw_data, list) else []
-        if start_d >= end_d or len(raw) < bisect_threshold:
+        if len(raw) < bisect_threshold:
             return raw, False
+        if start_d >= end_d:
+            return raw, True
         if budget.get('extra_calls', 0) < 2 or (deadline is not None and time.monotonic() >= deadline):
             return raw, True
         mid = start_d + timedelta(days=(end_d - start_d).days // 2)
@@ -481,7 +483,9 @@ class NativePanels:
         from .trade_review import (
             _active_taifex_trading_date,
             _actual_futopt_fill_date,
+            _convert_futopt_symbol,
             _extract_hms,
+            _futopt_symbol_terms,
             _load_future_products,
             _octype_label,
             _parse_date_opt,
@@ -551,7 +555,7 @@ class NativePanels:
 
         close_list = close_raw if isinstance(close_raw, list) else []
         has_opt = any(
-            isinstance(r, dict) and (r.get('position_kind') == 2 or bool(r.get('call_put')))
+            isinstance(r, dict) and _futopt_symbol_terms(r)[2] == 'OPT'
             for r in close_list
         )
         opt_day_raw: list[Any] = []
@@ -582,46 +586,49 @@ class NativePanels:
                 )
             incomplete_warning = incomplete_warning or opt_night_warn
 
-        # Backfill any trading date present in close_position_record but absent from filled_history results.
-        close_dates = {
-            d
-            for row in close_list
-            if isinstance(row, dict)
-            and (d := _parse_date_opt(row.get('date'))) is not None
-            and q.start <= d <= effective_end
+        # A futures fill, or a fill for a different strike, cannot cover a missing
+        # close for this contract. Close records may lack a day/night label.
+        def covered_contracts(rows):
+            return {
+                (trading_day, _futopt_symbol_terms(row))
+                for row in rows
+                if isinstance(row, dict) and not row.get('symbol_leg2')
+                and (trading_day := _parse_date_opt(row.get('date'))) is not None
+                and q.start <= trading_day <= effective_end
+            }
+
+        close_contracts = covered_contracts(close_list)
+        backfill_markets = {
+            'FUT': [(day_mkt, q.end, day_raw), (night_mkt, effective_end, night_raw)],
         }
-        fill_dates = {
-            d
-            for row in (day_raw + night_raw + opt_day_raw + opt_night_raw)
-            if isinstance(row, dict) and (d := _parse_date_opt(row.get('date'))) is not None
-        }
-        for md in sorted(close_dates - fill_dates):
-            if budget['extra_calls'] < 2 or time.monotonic() >= budget['deadline']:
-                incomplete_warning = True
-                break
-            budget['extra_calls'] -= 2
-            md_ymd = md.strftime('%Y%m%d')
-            if md <= q.end:
-                if self._pacing_seconds > 0:
-                    time.sleep(self._pacing_seconds)
-                try:
-                    extra_day = self._call_sdk_optional(
-                        sdk.futopt.filled_history, account, day_mkt, md_ymd, md_ymd, deadline=budget['deadline']
-                    )
-                    if isinstance(extra_day, list):
-                        day_raw.extend(extra_day)
-                except ValueError:
-                    pass
-            if self._pacing_seconds > 0:
-                time.sleep(self._pacing_seconds)
-            try:
-                extra_night = self._call_sdk_optional(
-                    sdk.futopt.filled_history, account, night_mkt, md_ymd, md_ymd, deadline=budget['deadline']
-                )
-                if isinstance(extra_night, list):
-                    night_raw.extend(extra_night)
-            except ValueError:
-                pass
+        if has_opt:
+            backfill_markets['OPT'] = [(opt_day_mkt, q.end, opt_day_raw), (opt_night_mkt, effective_end, opt_night_raw)]
+        for security_type, markets in backfill_markets.items():
+            expected = {pair for pair in close_contracts if pair[1][2] == security_type}
+            present = set().union(*(covered_contracts(rows) for _, _, rows in markets))
+            for missing_day in sorted({day for day, _ in expected - present}):
+                for market, batch_end, rows in markets:
+                    if missing_day > batch_end:
+                        continue
+                    if budget['extra_calls'] == 0 or time.monotonic() >= budget['deadline']:
+                        break
+                    budget['extra_calls'] -= 1
+                    if self._pacing_seconds > 0:
+                        time.sleep(self._pacing_seconds)
+                    try:
+                        extra, capped = self._fetch_futopt_fills_complete(
+                            sdk, account, market, missing_day, missing_day, budget=budget
+                        )
+                    except ValueError:
+                        continue
+                    incomplete_warning = incomplete_warning or capped
+                    if extra and (covered_contracts(extra) & (expected - present)):
+                        rows[:] = [
+                            row for row in rows
+                            if not isinstance(row, dict) or _parse_date_opt(row.get('date')) != missing_day
+                        ] + extra
+                present = set().union(*(covered_contracts(rows) for _, _, rows in markets))
+            incomplete_warning = incomplete_warning or bool(expected - present)
 
         fill_batches: list[tuple[str, date, list[Any]]] = [
             ('regular', q.end, day_raw),
@@ -636,27 +643,11 @@ class NativePanels:
         sym_cache: dict[tuple, tuple[str, str]] = {}
 
         def resolve_code(row: dict) -> tuple[str, str]:
-            base = str(row.get('symbol') or '').strip()
-            exp = str(row.get('expiry_date') or '').strip()
-            pos_kind = row.get('asset_type', row.get('position_kind', 1))
-            is_opt = pos_kind == 2 or (row.get('strike_price') is not None and row.get('call_put') is not None)
-            sec = 'OPT' if is_opt else 'FUT'
-            if not base:
-                return '', sec
-            ckey = (base, exp, sec, row.get('strike_price') if is_opt else None, str(row.get('call_put') or '') if is_opt else '')
+            ckey = _futopt_symbol_terms(row)
             if ckey in sym_cache:
                 return sym_cache[ckey]
-            kw = {'strike_price': row.get('strike_price'), 'call_put': row.get('call_put')} if is_opt else {}
-            code = ''
-            try:
-                with self.broker.lock:
-                    converted = sdk.futopt.convert_symbol(base, exp, **kw)
-                if isinstance(converted, str) and converted.strip():
-                    code = converted.strip()
-            except Exception:
-                pass
-            if not code:
-                code = f'{base}{exp}'.strip()
+            code = _convert_futopt_symbol(self.broker, ckey, lambda name: self._constant('CallPut', name))
+            sec = ckey[2]
             sym_cache[ckey] = (code, sec)
             return code, sec
 
@@ -752,7 +743,8 @@ class NativePanels:
         if missing_mult > 0:
             note += f' 另有 {missing_mult} 段缺契約乘數未計入毛利總計。'
         if incomplete_warning:
-            note += ' 部分日期成交明細可能達單次查詢上限且超過補抓預算，建議縮短日期區間查詢。'
+            summary['estimated_net_pnl'] = None
+            note += ' 部分成交明細可能達查詢上限，或平倉紀錄缺少同契約的成交；結果僅涵蓋已取得的成交。'
 
         return {
             'summary': summary,

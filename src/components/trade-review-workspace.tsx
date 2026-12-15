@@ -61,6 +61,7 @@ import * as styles from './trade-review-workspace.css';
 
 const DEFAULT_MODEL_VALUE = '__default__';
 const ALL_ACCOUNTS_VALUE = '__all__';
+const REVIEW_PREFS_KEY = 'fubon.tradeReview.prefs.v1';
 const REVIEW_MONEY_SORT_KEYS = new Set(['quantity', 'estimated_gross_pnl', 'unrealized_pnl', 'filled_quantity']);
 const REVIEW_DEFAULT_SORT_DIR: Record<string, SortDir> = {
     time: 'desc',
@@ -174,7 +175,10 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
     const [includeMarketContext, setIncludeMarketContext] = useState(true);
     const [focus, setFocus] = useState<TradeReviewFocus>('comprehensive');
     const [userNotes, setUserNotes] = useState('');
-    const [prefs, setPrefs] = useState<ChartAiPrefs>(loadChartAiPrefs);
+    const [prefs, setPrefs] = useState<ChartAiPrefs>(() => {
+        const saved = loadChartAiPrefs(REVIEW_PREFS_KEY);
+        return saved.provider === 'codex' ? { ...saved, provider: 'auto' } : saved;
+    });
 
     const [providersResp, setProvidersResp] = useState<ChartAiProvidersResponse | null>(null);
     const [providersError, setProvidersError] = useState<string | null>(null);
@@ -200,12 +204,20 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
     const updatePrefs = useCallback((updater: (prev: ChartAiPrefs) => ChartAiPrefs) => {
         setPrefs((prev) => {
             const next = updater(prev);
-            saveChartAiPrefs(next);
+            saveChartAiPrefs(next, REVIEW_PREFS_KEY);
             return next;
         });
     }, []);
 
     const setSource = useCallback((next: TradeSource) => {
+        summaryAbortRef.current?.abort();
+        summaryAbortRef.current = null;
+        reviewAbortRef.current?.abort();
+        reviewAbortRef.current = null;
+        setSnapshot(null);
+        setSummaryError(null);
+        setAnalyzing(false);
+        setFailedProvider(null);
         sourceInitializedRef.current = true;
         setSourceInitialized(true);
         setSourceState(next);
@@ -264,7 +276,11 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
             void fetchChartAiProviders(nextController.signal)
                 .then((data) => {
                     if (disposed || nextController.signal.aborted) return;
-                    setProvidersResp(data);
+                    const providers = data.providers.filter(provider => provider.id !== 'codex');
+                    setProvidersResp({
+                        providers,
+                        default_provider: providers.find(provider => provider.available)?.id ?? null,
+                    });
                     setLoadingProviders(false);
                 })
                 .catch((err) => {
@@ -361,7 +377,8 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         const controller = new AbortController();
         reviewAbortRef.current = controller;
 
-        const targetProvider = overrideProvider ?? prefs.provider;
+        const requestedProvider = overrideProvider ?? prefs.provider;
+        const targetProvider = requestedProvider === 'codex' ? 'auto' : requestedProvider;
         const concreteProviderId: ChartAiConcreteProviderId | null = targetProvider === 'auto'
             ? (providersResp?.default_provider ?? null)
             : targetProvider;
@@ -440,7 +457,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         providersResp,
         providersError,
         loadingProviders,
-        snapshot,
+        snapshot: snapshot?.source === source && snapshot.date === date ? snapshot : null,
         loadingSummary,
         summaryError,
         refreshSummary: loadSummary,
@@ -611,11 +628,15 @@ export function TradeReviewView({
 
     const selectCls = compact ? dialogStyles.panelSelectTrigger : dialogStyles.selectTrigger;
     const canAnalyze = hasSnapshotActivity(snapshot) && !loadingSummary && !analyzing;
-    const m = snapshot?.metrics ?? review?.metrics ?? null;
+    const m = snapshot?.metrics ?? (review?.source === source && review.date === date ? review.metrics : null);
+    const sectionStatus = Object.entries(snapshot?.section_status ?? {});
+    const sectionUnavailable = (section: string) => sectionStatus.some(
+        ([key, status]) => key.endsWith(`:${section}`) && ['error', 'partial', 'unavailable'].includes(status),
+    );
 
     const handleCopy = async () => {
-        if (!review) return;
-        const text = formatTradeReviewForCopy(review);
+        if (!review || privMoney) return;
+        const text = sanitizeText(formatTradeReviewForCopy(review));
         if (!text) return;
         try {
             await navigator.clipboard?.writeText(text);
@@ -641,8 +662,8 @@ export function TradeReviewView({
             ? { label: '盤中配對毛利估', value: m.estimated_intraday_gross_pnl, sub: '未扣費稅／不含隔夜' }
             : { label: '已實現損益', value: null, sub: '無已實現紀錄' };
 
-    const feeTaxTotal = m && (m.total_fee !== null || m.total_tax !== null)
-        ? (m.total_fee ?? 0) + (m.total_tax ?? 0)
+    const feeTaxTotal = m && m.total_fee !== null && m.total_tax !== null
+        ? m.total_fee + m.total_tax
         : null;
 
     return (
@@ -936,7 +957,7 @@ export function TradeReviewView({
                         </div>
                         <div className={styles.kpiCard}>
                             <span className={styles.kpiLabel}>{realizedPrimary.label}</span>
-                            <span className={styles.kpiValue[dirTone(realizedPrimary.value)]}>
+                            <span className={styles.kpiValue[privMoney ? 'neutral' : dirTone(realizedPrimary.value)]}>
                                 {realizedPrimary.value !== null
                                     ? maskMoney(fmtSigned(realizedPrimary.value, 0), privMoney)
                                     : '—'}
@@ -945,7 +966,7 @@ export function TradeReviewView({
                         </div>
                         <div className={styles.kpiCard}>
                             <span className={styles.kpiLabel}>未實現損益</span>
-                            <span className={styles.kpiValue[dirTone(m.authoritative_unrealized_pnl)]}>
+                            <span className={styles.kpiValue[privMoney ? 'neutral' : dirTone(m.authoritative_unrealized_pnl)]}>
                                 {m.authoritative_unrealized_pnl !== null
                                     ? maskMoney(fmtSigned(m.authoritative_unrealized_pnl, 0), privMoney)
                                     : '—'}
@@ -953,13 +974,13 @@ export function TradeReviewView({
                             <span className={styles.kpiSub}>{snapshot?.is_today ? '現有部位' : '歷史日不提供'}</span>
                         </div>
                         <div className={styles.kpiCard}>
-                            <span className={styles.kpiLabel}>費稅合計</span>
+                            <span className={styles.kpiLabel}>來源費稅</span>
                             <span className={styles.kpiValue.neutral}>
                                 {feeTaxTotal !== null ? maskMoney(fmtMoney(Math.round(feeTaxTotal)), privMoney) : '—'}
                             </span>
                             <span className={styles.kpiSub}>
                                 {m.total_fee !== null || m.total_tax !== null
-                                    ? `費 ${maskMoney(fmtMoney(Math.round(m.total_fee ?? 0)), privMoney)} / 稅 ${maskMoney(fmtMoney(Math.round(m.total_tax ?? 0)), privMoney)}`
+                                    ? `費 ${m.total_fee === null ? '—' : maskMoney(fmtMoney(Math.round(m.total_fee)), privMoney)} / 稅 ${m.total_tax === null ? '—' : maskMoney(fmtMoney(Math.round(m.total_tax)), privMoney)}`
                                     : '來源未提供'}
                             </span>
                         </div>
@@ -1077,10 +1098,10 @@ export function TradeReviewView({
                                         </thead>
                                         <tbody>
                                             {sortedFills.length === 0 ? (
-                                                <tr><td className={styles.td} colSpan={7}>當日無成交明細</td></tr>
+                                                <tr><td className={styles.td} colSpan={7}>{sectionUnavailable('fills') ? '成交明細取得不完整' : '當日無成交明細'}</td></tr>
                                             ) : sortedFills.map((f) => (
                                                 <tr key={f.id}>
-                                                    <td className={styles.td}>{f.time || '—'}</td>
+                                                    <td className={styles.td}>{[f.date, f.time].filter(Boolean).join(' ') || '—'}</td>
                                                     <td className={styles.td}>{f.code}</td>
                                                     <td className={styles.tdDir[f.side === 'Buy' ? 'up' : 'down']}>
                                                         {f.side === 'Buy' ? '買' : '賣'}
@@ -1122,10 +1143,10 @@ export function TradeReviewView({
                                                         {rt.direction === 'long' ? '做多' : '做空'}
                                                     </td>
                                                     <td className={styles.td}>{maskMoney(`${rt.quantity} ${rt.unit}`, privMoney)}</td>
-                                                    <td className={styles.td}>{rt.entry_time} @ {fmtPrice(rt.entry_price)}</td>
-                                                    <td className={styles.td}>{rt.exit_time} @ {fmtPrice(rt.exit_price)}</td>
+                                                    <td className={styles.td}>{rt.entry_at || rt.entry_time} @ {fmtPrice(rt.entry_price)}</td>
+                                                    <td className={styles.td}>{rt.exit_at || rt.exit_time} @ {fmtPrice(rt.exit_price)}</td>
                                                     <td className={styles.td}>{rt.holding_minutes !== null ? `${rt.holding_minutes} 分` : '—'}</td>
-                                                    <td className={styles.tdDir[dirTone(rt.estimated_gross_pnl)]}>
+                                                    <td className={styles.tdDir[privMoney ? 'neutral' : dirTone(rt.estimated_gross_pnl)]}>
                                                         {rt.estimated_gross_pnl !== null
                                                             ? maskMoney(fmtSigned(rt.estimated_gross_pnl, 0), privMoney)
                                                             : '—'}
@@ -1151,10 +1172,10 @@ export function TradeReviewView({
                                         </thead>
                                         <tbody>
                                             {sortedOrders.length === 0 ? (
-                                                <tr><td className={styles.td} colSpan={7}>當日無委託紀錄</td></tr>
+                                                <tr><td className={styles.td} colSpan={7}>{sectionUnavailable('orders') ? '委託紀錄取得不完整' : '當日無委託紀錄'}</td></tr>
                                             ) : sortedOrders.map((o) => (
                                                 <tr key={o.id}>
-                                                    <td className={styles.td}>{o.time || '—'}</td>
+                                                    <td className={styles.td}>{[o.date, o.time].filter(Boolean).join(' ') || '—'}</td>
                                                     <td className={styles.td}>{o.code}</td>
                                                     <td className={styles.tdDir[o.side === 'Buy' ? 'up' : 'down']}>
                                                         {o.side === 'Buy' ? '買' : '賣'}
@@ -1194,7 +1215,7 @@ export function TradeReviewView({
                                                     <td className={styles.td}>{maskMoney(`${p.quantity} ${p.unit}`, privMoney)}</td>
                                                     <td className={styles.td}>{fmtPrice(p.cost_price)}</td>
                                                     <td className={styles.td}>{p.market_price !== null ? fmtPrice(p.market_price) : '—'}</td>
-                                                    <td className={styles.tdDir[dirTone(p.unrealized_pnl)]}>
+                                                    <td className={styles.tdDir[privMoney ? 'neutral' : dirTone(p.unrealized_pnl)]}>
                                                         {p.unrealized_pnl !== null
                                                             ? maskMoney(fmtSigned(p.unrealized_pnl, 0), privMoney)
                                                             : '—'}
@@ -1212,7 +1233,9 @@ export function TradeReviewView({
 
                 {snapshot && !hasSnapshotActivity(snapshot) && !loadingSummary && !summaryError && (
                     <div className={dialogStyles.emptyState}>
-                        {snapshot.date} 查無任何委託、成交或持倉資料；可切換日期或資料來源後重新讀取。
+                        {sectionUnavailable('fills') || sectionUnavailable('orders') || sectionUnavailable('positions')
+                            ? `${snapshot.date} 交易資料取得不完整，請參考查詢提示。`
+                            : `${snapshot.date} 查無任何委託、成交或持倉資料；可切換日期或資料來源後重新讀取。`}
                     </div>
                 )}
 
@@ -1227,14 +1250,16 @@ export function TradeReviewView({
                                 <span>{review.duration_seconds}s</span>
                             </div>
                             <div className={dialogStyles.metaActions}>
-                                <Button size="compact" variant="outline" onClick={() => void handleCopy()}>
+                                <Button size="compact" variant="outline" disabled={privMoney} onClick={() => void handleCopy()}>
                                     {copied ? <Check size={12} /> : <Copy size={12} />}
                                     {copied ? '已複製' : '複製檢討報告'}
                                 </Button>
                             </div>
                         </div>
 
-                        {review.review ? (
+                        {privMoney ? (
+                            <div className={dialogStyles.emptyState}>金額遮罩已開啟，AI 檢討內容已隱藏。</div>
+                        ) : review.review ? (
                             <>
                                 <div className={styles.verdictCard} data-testid="trade-review-verdict">
                                     <span
@@ -1375,7 +1400,7 @@ export function TradeReviewView({
                                             <span>{item.date}</span>
                                             <span>{item.review?.grade ? `[${item.review.grade}]` : ''}</span>
                                             <span className={styles.historyVerdict}>
-                                                {sanitizeText(item.review?.verdict || item.analysis.slice(0, 60) || '檢討報告')}
+                                                {privMoney ? '檢討報告' : sanitizeText(item.review?.verdict || item.analysis.slice(0, 60) || '檢討報告')}
                                             </span>
                                         </Button>
                                         <Button

@@ -274,7 +274,7 @@ export interface TradeReviewRequestPayload {
     include_market_context: boolean;
     focus: TradeReviewFocus;
     user_notes: string;
-    provider: ChartAiProviderId;
+    provider: Exclude<ChartAiProviderId, 'codex'>;
     model: string;
     effort: ChartAiEffort;
     save: boolean;

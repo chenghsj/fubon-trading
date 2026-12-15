@@ -625,12 +625,22 @@ try {
     // Ignore non-browser environments without window storage events.
 }
 
-export function loadChartAiPrefs(): ChartAiPrefs {
+export function loadChartAiPrefs(storageKey = PREFS_STORAGE_KEY): ChartAiPrefs {
+    if (storageKey !== PREFS_STORAGE_KEY) {
+        try {
+            const raw = localStorage.getItem(storageKey);
+            if (raw !== null) return parseChartAiPrefs(raw);
+        } catch { /* Fall back to chart preferences when storage is unavailable. */ }
+    }
     return getChartAiPrefsSnapshot();
 }
 
-export function saveChartAiPrefs(prefs: ChartAiPrefs): void {
+export function saveChartAiPrefs(prefs: ChartAiPrefs, storageKey = PREFS_STORAGE_KEY): void {
     const serialized = JSON.stringify(prefs);
+    if (storageKey !== PREFS_STORAGE_KEY) {
+        try { localStorage.setItem(storageKey, serialized); } catch { /* Memory-only preferences. */ }
+        return;
+    }
     cachedPrefsSnapshot = prefs;
     try {
         localStorage.setItem(PREFS_STORAGE_KEY, serialized);

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TradeReviewWorkspace } from './trade-review-workspace';
@@ -249,6 +249,7 @@ const reviewFixture: TradeReviewResponse = {
 };
 
 beforeEach(() => {
+    vi.setSystemTime(new Date('2026-12-14T10:30:00+08:00'));
     localStorage.clear();
     setPrivacyMode(false);
     setPrivacyMoney(false);
@@ -266,6 +267,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.useRealTimers();
     setPrivacyMode(false);
     setPrivacyMoney(false);
     cleanup();
@@ -351,6 +353,33 @@ describe('TradeReviewWorkspace', () => {
                 expect.anything(),
             ),
         );
+        expect(screen.queryByTestId('trade-review-kpis')).toBeNull();
+    });
+
+    it('keeps a Codex chart preference out of trade review and protects a late broker result', async () => {
+        const user = userEvent.setup();
+        localStorage.setItem('fubon.chartAi.prefs.v1', JSON.stringify({ provider: 'codex', modelByProvider: { codex: 'gpt-6-sol' } }));
+        mocks.fetchProviders.mockResolvedValue({
+            default_provider: 'codex',
+            providers: [
+                { ...providersFixture.providers[0]!, id: 'codex', label: 'Codex CLI', available: true },
+                ...providersFixture.providers,
+            ],
+        });
+        let resolveReview!: (item: TradeReviewResponse) => void;
+        mocks.requestReview.mockImplementationOnce(() => new Promise(resolve => { resolveReview = resolve; }));
+        render(<TradeReviewWorkspace active />);
+        await screen.findByTestId('trade-review-kpis');
+        await user.click(screen.getByRole('button', { name: '開始 AI 檢討' }));
+        expect(mocks.requestReview.mock.calls[0]?.[0]).toMatchObject({ provider: 'auto' });
+        const signal = mocks.requestReview.mock.calls[0]?.[1] as AbortSignal;
+        await user.click(screen.getByRole('combobox', { name: '交易資料來源' }));
+        await user.click(await screen.findByRole('option', { name: 'Paper 模擬帳簿' }));
+        expect(signal.aborted).toBe(true);
+        await act(async () => { resolveReview(reviewFixture); });
+        expect(screen.queryByTestId('trade-review-kpis')).toBeNull();
+        expect(screen.queryByTestId('trade-review-verdict')).toBeNull();
+        expect(JSON.parse(localStorage.getItem('fubon.chartAi.prefs.v1')!).provider).toBe('codex');
     });
 
     it('supports quick-sort and column-header sorting in detail tables and blocks money sort under privacy mode', async () => {

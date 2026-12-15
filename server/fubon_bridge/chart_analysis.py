@@ -1498,7 +1498,7 @@ class ChartAnalyzer:
             return flash_default, result
         return (result[0]["id"] if result else DEFAULT_GEMINI_API_MODEL), result
 
-    def _resolve_gemini_model_for_run(self, requested_model: str, api_key: str) -> str:
+    async def _resolve_gemini_model_for_run(self, requested_model: str, api_key: str) -> str:
         if requested_model:
             return validate_model_name(requested_model)
         env_model = os.getenv("FUBON_GEMINI_API_MODEL", "").strip()
@@ -1507,16 +1507,8 @@ class ChartAnalyzer:
                 return validate_model_name(env_model)
             except ValueError:
                 pass
-        if api_key and self._gemini_models_cache:
-            cached_at, cached_hash, cached_models = self._gemini_models_cache
-            key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
-            if (
-                cached_hash == key_hash
-                and time.monotonic() - cached_at < GEMINI_MODELS_CACHE_TTL_SECONDS
-            ):
-                resolved, _ = self._apply_default_gemini_model(cached_models)
-                return resolved
-        return DEFAULT_GEMINI_API_MODEL
+        catalog = await self._fetch_gemini_api_models(api_key)
+        return self._apply_default_gemini_model(catalog)[0]
 
     async def _fetch_gemini_api_models(self, api_key: str) -> list[dict[str, Any]]:
         if not api_key or (_DISABLE_LIVE_MODEL_DISCOVERY and self._http_client_factory is None):
@@ -1632,12 +1624,12 @@ class ChartAnalyzer:
     ) -> tuple[str | None, str | None]:
         return await self._resolve_agy_model_and_effort_args(req.model, req.effort, agy_bin)
 
-    def _resolve_target(
+    async def _resolve_target(
         self, provider: Literal["auto", "agy", "gemini_api", "codex"], *, allow_codex: bool = False
     ) -> tuple[Literal["agy", "gemini_api", "codex"], str | None, str]:
         agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
         codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN") if allow_codex else None
-        api_key = self._gemini_api_key()
+        api_key = await asyncio.to_thread(self._gemini_api_key)
         target = provider
         if target == "auto":
             if agy_bin:
@@ -1665,7 +1657,7 @@ class ChartAnalyzer:
     async def list_providers(self) -> dict[str, Any]:
         codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN")
         agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
-        api_key = self._gemini_api_key()
+        api_key = await asyncio.to_thread(self._gemini_api_key)
 
         async def _get_agy_models() -> list[dict[str, Any]]:
             return await self._fetch_agy_models(agy_bin) if agy_bin else _copy_fallback_models()
@@ -1726,7 +1718,7 @@ class ChartAnalyzer:
     ) -> dict[str, Any]:
         """Run a text-only prompt across AGY CLI or Gemini API under the shared concurrency gate."""
         validated_model = validate_model_name(model)
-        target, agy_bin, api_key = self._resolve_target(provider)
+        target, agy_bin, api_key = await self._resolve_target(provider)
         timeout = _timeout_seconds()
         async with self._semaphore:
             if target == "agy":
@@ -1745,7 +1737,7 @@ class ChartAnalyzer:
                     "provider_label": "AGY (Antigravity CLI)",
                     **result,
                 }
-            resolved_model = self._resolve_gemini_model_for_run(validated_model, api_key)
+            resolved_model = await self._resolve_gemini_model_for_run(validated_model, api_key)
             result = await self._invoke_gemini_raw(
                 system_prompt=system_prompt,
                 parts=[{"text": user_prompt}],
@@ -1766,7 +1758,7 @@ class ChartAnalyzer:
         if req.screenshot_data_url:
             screenshot = decode_png_data_url(req.screenshot_data_url)
 
-        target, cli_bin, api_key = self._resolve_target(req.provider, allow_codex=True)
+        target, cli_bin, api_key = await self._resolve_target(req.provider, allow_codex=True)
         timeout = _timeout_seconds()
         async with self._semaphore:
             if target == "agy":
@@ -1914,9 +1906,10 @@ class ChartAnalyzer:
                 or stdout_text
                 or "未知錯誤"
             )
+            secret = await asyncio.to_thread(self._gemini_api_key)
             raise ChartAnalysisError(
                 502,
-                f"AGY 分析失敗：{_sanitize_error_text(str(raw_err), self._gemini_api_key())}",
+                f"AGY 分析失敗：{_sanitize_error_text(str(raw_err), secret)}",
             )
 
         raw_text = str(payload.get("response") or "").strip()
@@ -1990,7 +1983,14 @@ class ChartAnalyzer:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         generation_config: dict[str, Any] = {"temperature": temperature}
         thinking_config = _build_gemini_thinking_config(model, effort)
-        if thinking_config is not None:
+        catalog = self._gemini_models_cache
+        catalog_disables_thinking = (
+            catalog is not None
+            and time.monotonic() - catalog[0] < GEMINI_MODELS_CACHE_TTL_SECONDS
+            and catalog[1] == hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+            and any(item["id"] == model and not item["efforts"] for item in catalog[2])
+        )
+        if thinking_config is not None and not catalog_disables_thinking:
             generation_config["thinkingConfig"] = thinking_config
         body = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
@@ -2077,7 +2077,7 @@ class ChartAnalyzer:
         screenshot: tuple[bytes, str] | None,
         timeout: int,
     ) -> dict[str, Any]:
-        model = self._resolve_gemini_model_for_run(req.model, api_key)
+        model = await self._resolve_gemini_model_for_run(req.model, api_key)
         system_prompt, user_prompt = build_chart_prompt(req, has_inline_image=screenshot is not None)
         parts: list[dict[str, Any]] = [{"text": user_prompt}]
         if screenshot is not None:

@@ -398,6 +398,34 @@ def _format_fill_at(fill: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+def _futopt_symbol_terms(row: dict[str, Any]) -> tuple[str, str, str, float | None, str]:
+    base = str(row.get("symbol") or "").strip()
+    expiry = str(row.get("expiry_date") or "").strip()
+    strike = _safe_float(row.get("strike_price"))
+    side = str(row.get("call_put") or "").strip().lower()
+    is_option = row.get("asset_type", row.get("position_kind")) in (2, "2") or bool(side and strike)
+    if not is_option:
+        return base, expiry, "FUT", None, ""
+    return base, expiry, "OPT", strike, {"c": "Call", "call": "Call", "p": "Put", "put": "Put"}.get(side, "")
+
+
+def _convert_futopt_symbol(broker, terms, call_put_constant: Callable[[str], Any]) -> str:
+    base, expiry, security_type, strike, right = terms
+    if not base or (security_type == "OPT" and (not expiry or not strike or not right)):
+        return ""
+    try:
+        kwargs = {"strike_price": strike, "call_put": call_put_constant(right)} if right else {}
+        with broker.lock:
+            converted = broker.sdk.futopt.convert_symbol(base, expiry, **kwargs)
+        if isinstance(converted, str) and converted.strip():
+            return converted.strip()
+    except Exception:
+        pass
+    if strike is not None:
+        return f"{base}:{expiry}:{strike:g}:{right}"
+    return f"{base}{expiry}"
+
+
 def _virtual_minutes(fill: dict[str, Any]) -> float | None:
     ts = _safe_float(fill.get("ts"))
     if ts is not None:
@@ -544,6 +572,7 @@ def _compute_round_trips(
         pnl_basis=pnl_basis,
         future_products=future_products,
         sort_key=sort_key,
+        skip_unmatched_close=pnl_basis == "intraday_fifo_estimate",
     )
     return round_trips, unmatched_count
 
@@ -580,7 +609,8 @@ def match_futopt_range_pnl(
     estimated_net_pnl: float | None = None
     if (
         matched_gross_pnl is not None
-        and (total_fee is not None or total_tax is not None)
+        and total_fee is not None
+        and total_tax is not None
         and unmatched_close_lots == 0
         and missing_multiplier_count == 0
     ):
@@ -843,18 +873,16 @@ def _match_bar_index(bars: list[dict[str, Any]], fill: dict[str, Any], target_da
     if not match:
         return None
     hh, mm = int(match.group(1)), int(match.group(2))
+    fill_date = _parse_date_opt(fill.get("date")) or target_date
     target_hm = hh * 60 + mm
     candidates: list[tuple[int, int]] = []
     for idx, bar in enumerate(bars):
         dt = bar["dt"]
-        # Match regular day bars on target_date or afterhours bars around target_date/target_date-1
-        if dt.date() == target_date or (
-            str(fill.get("session")) == "afterhours" and abs((target_date - dt.date()).days) <= 1
-        ):
+        if dt.date() == fill_date:
             bar_hm = dt.hour * 60 + dt.minute
             diff = abs(bar_hm - target_hm)
             if diff <= 10:
-                candidates.append((diff + (0 if dt.date() == target_date else 1), idx))
+                candidates.append((diff, idx))
     if not candidates:
         return None
     candidates.sort()
@@ -993,7 +1021,7 @@ def build_trade_review_prompt(
             hold_txt = f"{rt['holding_minutes']}分" if rt.get("holding_minutes") is not None else "—"
             rt_lines.append(
                 f"{i}. [{rt['anonymized_account']}] {rt['code']} {dir_zh} {rt['quantity']}{rt['unit']}｜"
-                f"{rt['entry_time']} @ {rt['entry_price']} → {rt['exit_time']} @ {rt['exit_price']}｜"
+                f"{rt.get('entry_at') or rt['entry_time']} @ {rt['entry_price']} → {rt.get('exit_at') or rt['exit_time']} @ {rt['exit_price']}｜"
                 f"點數 {_fmt_signed(rt['points'], 2)}｜持有 {hold_txt}｜毛利估 {_fmt_signed(rt.get('estimated_gross_pnl'))}"
             )
         sections.append("\n".join(rt_lines))
@@ -1012,9 +1040,9 @@ def build_trade_review_prompt(
                 ctx_parts.append(f"30m後 {_fmt_signed(f['after_30m_move'], 2)}")
             ctx_txt = f"（{' / '.join(ctx_parts)}）" if ctx_parts else ""
             fill_lines.append(
-                f"{i}. [{f.get('anonymized_account')}] {f.get('time') or '—'} {f.get('code')} {side_zh} "
+                f"{i}. [{f.get('anonymized_account')}] {_format_fill_at(f) or '—'} {f.get('code')} {side_zh} "
                 f"{f.get('quantity')}{f.get('unit')} @ {f.get('price')} [{f.get('octype') or ''}]"
-                f"{' 夜盤' if f.get('session') == 'afterhours' else ''}{ctx_txt}"
+                f"{ctx_txt}"
             )
         sections.append("\n".join(fill_lines))
 
@@ -1025,7 +1053,7 @@ def build_trade_review_prompt(
             side_zh = "買" if o.get("side") == "Buy" else "賣"
             msg_txt = f" · 訊息：{_redact_accounts(str(o['message']), accounts)}" if o.get("message") else ""
             ord_lines.append(
-                f"{i}. [{o.get('anonymized_account')}] {o.get('time') or '—'} {o.get('code')} {side_zh} "
+                f"{i}. [{o.get('anonymized_account')}] {_format_fill_at(o) or '—'} {o.get('code')} {side_zh} "
                 f"{o.get('quantity')}{o.get('unit')} @ {o.get('price')} ({o.get('price_type')}/{o.get('time_in_force')}) "
                 f"→ 狀態 {o.get('status')}{msg_txt}"
             )
@@ -1432,37 +1460,19 @@ class TradeReviewService:
         return resolved, scope_label
 
     def _resolve_futopt_code(self, row: dict[str, Any]) -> tuple[str, str]:
-        base_symbol = str(row.get("symbol") or "").strip()
-        expiry = str(row.get("expiry_date") or "").strip()
-        pos_kind = row.get("asset_type", row.get("position_kind", 1))
-        is_opt = pos_kind == 2 or (row.get("strike_price") is not None and row.get("call_put") is not None)
-        sec_type = "OPT" if is_opt else "FUT"
-        if not base_symbol:
-            return "", sec_type
-        cache_key = (
-            base_symbol,
-            expiry,
-            sec_type,
-            row.get("strike_price") if is_opt else None,
-            str(row.get("call_put") or "") if is_opt else "",
-        )
+        cache_key = _futopt_symbol_terms(row)
         cached = self._symbol_cache.get(cache_key)
         if cached is not None:
             return cached
-        kwargs: dict[str, Any] = {}
-        if is_opt:
-            kwargs["strike_price"] = row.get("strike_price")
-            kwargs["call_put"] = row.get("call_put")
-        resolved: tuple[str, str] | None = None
-        try:
-            with self.broker.lock:
-                converted = self.broker.sdk.futopt.convert_symbol(base_symbol, expiry, **kwargs)
-            if isinstance(converted, str) and converted.strip():
-                resolved = (converted.strip(), sec_type)
-        except Exception:
-            pass
-        if resolved is None:
-            resolved = (f"{base_symbol}{expiry}".strip(), sec_type)
+
+        def call_put_constant(name):
+            if self.dto_loader is not None:
+                return self.dto_loader("constant", "CallPut", name)
+            from fubon_neo import constant
+
+            return getattr(constant.CallPut, name)
+
+        resolved = (_convert_futopt_symbol(self.broker, cache_key, call_put_constant), cache_key[2])
         if len(self._symbol_cache) >= 512:
             self._symbol_cache.clear()
         self._symbol_cache[cache_key] = resolved
@@ -1577,23 +1587,16 @@ class TradeReviewService:
             price = _safe_float(raw.get("filled_price")) or _safe_float(raw.get("filled_avg_price")) or 0.0
             if not code or qty <= 0 or price <= 0:
                 continue
-            filled_no = str(raw.get("filled_no") or "")
+            raw_filled_no = str(raw.get("filled_no") or "").strip()
+            filled_no = raw_filled_no if raw_filled_no.strip("0") else ""
             order_no = str(raw.get("order_no") or "")
             time_str = _extract_hms(raw.get("filled_time") or raw.get("time") or "")
             actual_date = _actual_futopt_fill_date(rec_date, session, time_str)
             out.append(
                 {
                     "id": f"{acct['account_key']}:{market_type_name or 'STK'}:{filled_no or order_no or idx}:{idx}",
-                    "dedupe_key": (
-                        acct["account_key"],
-                        code,
-                        filled_no,
-                        order_no,
-                        time_str,
-                        str(raw.get("buy_sell") or ""),
-                        qty,
-                        price,
-                    ),
+                    "dedupe_key": (actual_date, market_type_name, code, order_no, filled_no, time_str, qty, price)
+                    if filled_no else None,
                     "account_key": acct["account_key"],
                     "anonymized_account": acct["anonymized_label"],
                     "date": actual_date.isoformat() if actual_date else target_date.isoformat(),
@@ -1648,8 +1651,6 @@ class TradeReviewService:
                     warnings.append(f"目前已進入夜盤時段，已同步納入帳務日 {active_td.isoformat()} 之夜盤資料。")
 
                 # 1. Orders
-                seen_markets: set[str] = {"Future", "FutureNight"}
-                orders_failed = False
                 if is_today:
                     try:
                         raw_orders = self._read_sdk(sdk.futopt.get_order_results, raw_acct)
@@ -1660,14 +1661,8 @@ class TradeReviewService:
                             allowed_dates=fut_allowed_dates,
                         )
                         orders.extend(norm_orders)
-                        for o in norm_orders:
-                            mt = o.get("market_type")
-                            if mt in {"Future", "FutureNight", "Option", "OptionNight"}:
-                                seen_markets.add(mt)
                         section_status[f"{acct_key}:orders"] = "ok" if norm_orders else "empty"
                     except Exception as exc:
-                        orders_failed = True
-                        seen_markets.update({"Option", "OptionNight"})
                         section_status[f"{acct_key}:orders"] = "error"
                         warnings.append(f"{acct['anonymized_label']} 當日委託查詢失敗：{exc}")
                 elif days_ago <= 1:
@@ -1675,14 +1670,8 @@ class TradeReviewService:
                         raw_orders = self._read_sdk(sdk.futopt.order_history, raw_acct, yyyymmdd, yyyymmdd)
                         norm_orders = self._normalize_broker_orders(raw_orders, acct, target_date)
                         orders.extend(norm_orders)
-                        for o in norm_orders:
-                            mt = o.get("market_type")
-                            if mt in {"Future", "FutureNight", "Option", "OptionNight"}:
-                                seen_markets.add(mt)
                         section_status[f"{acct_key}:orders"] = "ok" if norm_orders else "empty"
                     except Exception as exc:
-                        orders_failed = True
-                        seen_markets.update({"Option", "OptionNight"})
                         section_status[f"{acct_key}:orders"] = "error"
                         warnings.append(f"{acct['anonymized_label']} 歷史委託查詢失敗：{exc}")
                 else:
@@ -1692,7 +1681,7 @@ class TradeReviewService:
                 # 2. Filled history (iterate distinct market types, deduplicate)
                 deduped: dict[tuple[Any, ...], dict[str, Any]] = {}
                 fill_errors: list[str] = []
-                for mt_name in sorted(seen_markets):
+                for mt_name in ("Future", "FutureNight", "Option", "OptionNight"):
                     try:
                         mt_const = self._futopt_market_type(mt_name)
                         is_night_mkt = "Night" in mt_name
@@ -1717,14 +1706,14 @@ class TradeReviewService:
                             market_type_name=mt_name,
                             allowed_dates=row_allowed,
                         ):
-                            dkey = item.pop("dedupe_key")
+                            dkey = item.pop("dedupe_key") or (item["id"],)
                             deduped.setdefault(dkey, item)
                     except Exception as exc:
                         fill_errors.append(f"{mt_name}: {exc}")
                 fills.extend(deduped.values())
                 if deduped:
-                    section_status[f"{acct_key}:fills"] = "ok"
-                elif fill_errors and orders_failed:
+                    section_status[f"{acct_key}:fills"] = "partial" if fill_errors else "ok"
+                elif fill_errors:
                     section_status[f"{acct_key}:fills"] = "error"
                 else:
                     section_status[f"{acct_key}:fills"] = "empty"
@@ -2174,7 +2163,7 @@ class TradeReviewService:
 
         sec_by_code = {f["code"]: f.get("security_type", "FUT") for f in fills if f.get("code")}
         start_str = (target_date - timedelta(days=3)).isoformat()
-        end_str = target_date.isoformat()
+        end_str = max((target_date, *(_parse_date_opt(f.get("date")) or target_date for f in fills))).isoformat()
         market_context: list[dict[str, Any]] = []
 
         with self.broker.lock:
@@ -2209,41 +2198,39 @@ class TradeReviewService:
             if not bars:
                 continue
 
-            # Compute day-level summary over bars matching target_date (or all bars if target_date has none)
-            day_bars = [b for b in bars if b["dt"].date() == target_date] or bars[-60:]
-            day_open = day_bars[0]["open"]
-            day_high = max(b["high"] for b in day_bars)
-            day_low = min(b["low"] for b in day_bars)
-            day_close = day_bars[-1]["close"]
-            day_range = max(0.0, day_high - day_low)
-            market_context.append(
-                {
+            bars.sort(key=lambda bar: bar["ts"])
+            bars_by_time = {bar["ts"]: bar for bar in bars}
+            day_bars = [b for b in bars if b["dt"].date() == target_date]
+            if day_bars:
+                day_high = max(b["high"] for b in day_bars)
+                day_low = min(b["low"] for b in day_bars)
+                market_context.append({
                     "code": code,
                     "security_type": sec_type,
                     "bar_count": len(day_bars),
-                    "day_open": day_open,
+                    "day_open": day_bars[0]["open"],
                     "day_high": day_high,
                     "day_low": day_low,
-                    "day_close": day_close,
-                    "day_range": round(day_range, 4),
+                    "day_close": day_bars[-1]["close"],
+                    "day_range": round(day_high - day_low, 4),
                     "multiplier": _infer_multiplier(code, sec_type, catalog_snapshot, future_products=future_products),
-                }
-            )
+                })
 
             for fill in fills:
                 if fill.get("code") != code:
                     continue
-                if day_range > 0:
-                    pct = (float(fill["price"]) - day_low) / day_range * 100.0
+                fill_date = _parse_date_opt(fill.get("date")) or target_date
+                if day_bars and fill_date == target_date and day_high > day_low:
+                    pct = (float(fill["price"]) - day_low) / (day_high - day_low) * 100.0
                     fill["range_pct"] = round(max(0.0, min(100.0, pct)), 1)
                 idx = _match_bar_index(bars, fill, target_date)
                 if idx is not None:
                     sign = 1.0 if fill.get("side") == "Buy" else -1.0
                     fill_price = float(fill["price"])
-                    if idx + 3 < len(bars):
-                        fill["after_15m_move"] = round((bars[idx + 3]["close"] - fill_price) * sign, 4)
-                    if idx + 6 < len(bars):
-                        fill["after_30m_move"] = round((bars[idx + 6]["close"] - fill_price) * sign, 4)
+                    for minutes in (15, 30):
+                        later = bars_by_time.get(bars[idx]["ts"] + minutes * 60)
+                        if later is not None:
+                            fill[f"after_{minutes}m_move"] = round((later["close"] - fill_price) * sign, 4)
 
         return market_context
 

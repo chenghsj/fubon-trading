@@ -29,9 +29,12 @@ from fubon_bridge.trade_review import (
     _active_taifex_trading_date,
     _actual_futopt_fill_date,
     _compute_round_trips,
+    _convert_futopt_symbol,
     _format_fill_at,
+    _futopt_symbol_terms,
     _infer_multiplier,
     _load_future_products,
+    _match_bar_index,
     _multi_day_sort_key,
     build_trade_review_prompt,
     extract_trade_review_response,
@@ -88,6 +91,41 @@ def _sample_5m_kbars(day: date = TODAY) -> dict:
         c.append(price)
         v.append(100 + i)
     return {"datetime": dts, "Open": o, "High": h, "Low": l, "Close": c, "Volume": v, "Amount": [0] * len(dts)}
+
+
+def test_daily_review_does_not_pair_an_overnight_close_with_a_new_open():
+    common = dict(account_key="test", code="TMFL6", security_type="FUT", date="2026-12-14", quantity=1)
+    fills = [
+        dict(common, time="09:00:00", price=23000, side="Sell", octype="Cover"),
+        dict(common, time="09:05:00", price=22950, side="Buy", octype="New"),
+    ]
+    rows, unmatched = _compute_round_trips(fills, {}, pnl_basis="intraday_fifo_estimate")
+    assert rows == []
+    assert unmatched == 1
+
+
+def test_option_conversion_and_fallback_preserve_strike_and_right():
+    import threading
+
+    convert = Mock(side_effect=ValueError("SDK could not convert this contract"))
+    broker = NS(lock=threading.RLock(), sdk=NS(futopt=NS(convert_symbol=convert)))
+    call = _futopt_symbol_terms(dict(symbol="TXO", expiry_date="202612", strike_price=23000, call_put="Call"))
+    put = _futopt_symbol_terms(dict(symbol="TXO", expiry_date="202612", strike_price=23500, call_put="Put"))
+    enum_call, enum_put = object(), object()
+    enum = {"Call": enum_call, "Put": enum_put}
+    assert _convert_futopt_symbol(broker, call, enum.__getitem__) != _convert_futopt_symbol(broker, put, enum.__getitem__)
+    assert convert.call_args_list[0].kwargs == {"strike_price": 23000, "call_put": enum_call}
+    assert convert.call_args_list[1].kwargs == {"strike_price": 23500, "call_put": enum_put}
+
+
+def test_market_context_matches_midnight_fill_on_its_actual_date():
+    bars = []
+    for day in (14, 15):
+        stamp = datetime(2026, 12, day, 0, 5, tzinfo=TAIPEI)
+        bars.append({"dt": stamp, "ts": stamp.timestamp()})
+    fill = {"date": "2026-12-15", "time": "00:05:00", "session": "afterhours"}
+    assert _match_bar_index(bars, fill, date(2026, 12, 14)) == 1
+    assert _match_bar_index(bars[:1], fill, date(2026, 12, 14)) is None
 
 
 def _build_paper_broker_with_readonly_sdk(monkeypatch):
