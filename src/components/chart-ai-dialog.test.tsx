@@ -1,3 +1,4 @@
+import type { SetChartLevels } from '../lib/chart-ai-levels';
 // @vitest-environment jsdom
 import { useState } from 'react';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
@@ -90,11 +91,24 @@ function makeResponse(overrides?: Partial<ChartAnalysisResponse>): ChartAnalysis
     };
 }
 
+const structured = {
+    ...makeResponse().summary!,
+    long_target: '測試前高',
+    levels: [
+        { kind: 'resistance' as const, price: 104, upper: 105, label: '均線壓力' },
+        { kind: 'support' as const, price: 95, upper: 96, label: '前低支撐' },
+        { kind: 'key' as const, price: 100, label: '中線' },
+        { kind: 'invalidation' as const, side: 'long' as const, price: 94, label: '收盤跌破' },
+    ],
+};
+
 function Harness({
     open = true,
     hasBars = true,
     initialCache = null,
     contextKey = '2330|5m|all',
+    hasAiLevels = false,
+    setAiLevels,
     hasAiFib = false,
     onApplyFib,
     onClearAiFib,
@@ -104,6 +118,8 @@ function Harness({
     hasBars?: boolean;
     initialCache?: ChartAiCachedEntry | null;
     contextKey?: string;
+    hasAiLevels?: boolean;
+    setAiLevels?: SetChartLevels;
     hasAiFib?: boolean;
     onApplyFib?: (fib: ChartAiFibProposal) => boolean;
     onClearAiFib?: () => number;
@@ -123,6 +139,8 @@ function Harness({
             hasBars={hasBars}
             cachedResult={cached}
             onResult={setCached}
+            hasAiLevels={hasAiLevels}
+            setAiLevels={setAiLevels}
             hasAiFib={hasAiFib}
             onApplyFib={onApplyFib}
             onClearAiFib={onClearAiFib}
@@ -317,6 +335,26 @@ describe('ChartAiDialog', () => {
             .map((el) => el.textContent)
             .filter((txt): txt is string => ['方向：', '做空：', '做多：'].includes(txt ?? ''));
         expect(labels).toEqual(['方向：', '做多：', '做空：']);
+    });
+
+    it('renders scenarios and applies only selected chart layers on explicit request', async () => {
+        const user = userEvent.setup();
+        const apply = vi.fn(() => true);
+        const initialCache = { key: '2330|5m|all', result: makeResponse({ summary: structured }), screenshot: null };
+        const view = render(<Harness initialCache={initialCache} setAiLevels={apply} />);
+        expect(await screen.findByText('盤勢摘要')).toBeDefined();
+        expect(screen.getByText('做多劇本')).toBeDefined();
+        expect(screen.getByText('測試前高')).toBeDefined();
+        expect(screen.getByText('104–105')).toBeDefined();
+        await user.click(screen.getByRole('checkbox', { name: '壓力區' }));
+        expect(apply).not.toHaveBeenCalled();
+        await user.click(screen.getByRole('button', { name: '套用至 K 線圖' }));
+        expect(apply).toHaveBeenCalledWith(structured.levels.slice(1));
+        view.rerender(<Harness initialCache={initialCache} setAiLevels={apply} hasAiLevels />);
+        await user.click(screen.getByRole('button', { name: '更新圖層' }));
+        await user.click(screen.getByRole('button', { name: '清除 AI 價位' }));
+        expect(apply).toHaveBeenLastCalledWith(null);
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
     });
 
     it('sends the chosen Codex model from the live analysis panel', async () => {
@@ -631,6 +669,7 @@ describe('ChartAiDialog', () => {
             id: 'rec-match',
             symbol: '2330',
             context_key: '2330|5m|all',
+            summary: structured,
             fib_retracement: fibProposal,
         });
         const otherRec = makeRecordSummary({
@@ -639,10 +678,12 @@ describe('ChartAiDialog', () => {
             name: '台指期',
             interval: '15m',
             context_key: 'TXFR1|15m|all',
+            summary: structured,
             fib_retracement: fibProposal,
         });
         mocks.fetchRecords.mockResolvedValue({ total: 2, items: [matchRec, otherRec] });
         const onApplyFib = vi.fn(() => true);
+        const setLevels = vi.fn(() => true);
 
         render(
             <Harness
@@ -651,6 +692,7 @@ describe('ChartAiDialog', () => {
                     result: makeResponse({ record_id: 'rec-match', saved_at: '2026-12-14T10:30:00+08:00' }),
                     screenshot: null,
                 }}
+                setAiLevels={setLevels}
                 onApplyFib={onApplyFib}
             />,
         );
@@ -689,6 +731,8 @@ describe('ChartAiDialog', () => {
         expect(await screen.findByText(/目前圖表商品或週期與此記錄不同/)).toBeDefined();
         expect(screen.queryByRole('button', { name: '套用費波那契到圖表' })).toBeNull();
 
+        expect(screen.queryByRole('button', { name: '套用至 K 線圖' })).toBeNull();
+
         // Back to list and open matching record -> can apply Fib
         await user.click(screen.getByRole('button', { name: '返回清單' }));
         mocks.fetchRecord.mockResolvedValueOnce(makeRecordDetail(matchRec));
@@ -696,6 +740,8 @@ describe('ChartAiDialog', () => {
         await user.click(within(listEl).getByText(/2330 台積電/));
         await user.click(await screen.findByRole('button', { name: '套用費波那契到圖表' }));
         expect(onApplyFib).toHaveBeenCalledWith(fibProposal);
+        await user.click(screen.getByRole('button', { name: '套用至 K 線圖' }));
+        expect(setLevels).toHaveBeenCalledWith(structured.levels);
 
         // Back to list and test two-step inline delete on rec-match, verifying live cache record_id clears
         await user.click(screen.getByRole('button', { name: '返回清單' }));

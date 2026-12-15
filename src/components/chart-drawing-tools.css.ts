@@ -518,6 +518,28 @@ export const listCount = style({ color: vars.color.mutedForeground, fontWeight: 
 
 export const listBody = style({ flex: 1, minHeight: 0, overflowY: 'auto', padding: '4px' });
 
+export const aiGroup = style({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '4px',
+    padding: '3px 4px',
+    borderRadius: vars.radius.sm,
+    background: vars.color.muted,
+});
+
+export const aiToggle = style({
+    flex: 1,
+    display: 'flex',
+    alignItems: 'center',
+    gap: '4px',
+    background: 'transparent',
+    border: 0,
+    color: 'inherit',
+    fontWeight: 600,
+    padding: 0,
+    cursor: 'pointer',
+});
+
 export const listRow = styleVariants({
     normal: {
         display: 'flex',

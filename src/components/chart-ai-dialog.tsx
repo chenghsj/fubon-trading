@@ -1,3 +1,4 @@
+import type { SetChartLevels } from '../lib/chart-ai-levels';
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import {
     AlertTriangle,
@@ -90,6 +91,8 @@ export interface ChartAiWorkspaceProps {
     captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
     cachedResult: ChartAiCachedEntry | null;
     onResult: (entry: ChartAiCachedEntry) => void;
+    hasAiLevels?: boolean;
+    setAiLevels?: SetChartLevels;
     hasAiFib?: boolean;
     onApplyFib?: (fib: ChartAiFibProposal) => boolean;
     onClearAiFib?: () => number;
@@ -108,6 +111,8 @@ export interface ChartAiDialogProps {
     captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
     cachedResult: ChartAiCachedEntry | null;
     onResult: (entry: ChartAiCachedEntry) => void;
+    hasAiLevels?: boolean;
+    setAiLevels?: SetChartLevels;
     hasAiFib?: boolean;
     onApplyFib?: (fib: ChartAiFibProposal) => boolean;
     onClearAiFib?: () => number;
@@ -134,6 +139,8 @@ export function ChartAiWorkspace({
     cachedResult,
     onResult,
     hasAiFib = false,
+    setAiLevels,
+    hasAiLevels,
     onApplyFib,
     onClearAiFib,
     abortActionRef,
@@ -744,6 +751,8 @@ export function ChartAiWorkspace({
                     selectedRecordId={selectedRecordId}
                     onSelectRecordId={setSelectedRecordId}
                     onApplyFib={onApplyFib}
+                    hasAiLevels={hasAiLevels}
+                    setAiLevels={setAiLevels}
                     hasAiFib={hasAiFib}
                     onClearAiFib={onClearAiFib}
                     onRecordDeleted={handleRecordDeleted}
@@ -913,6 +922,11 @@ export function ChartAiWorkspace({
                                 <ChartNoAxesGantt size={12} aria-hidden />
                                 AI 畫費波那契
                             </Button>
+                            {hasAiLevels && setAiLevels && !result?.summary?.levels?.length && (
+                                <Button size="compact" variant="ghost" onClick={() => setAiLevels(null)}>
+                                    <Trash2 size={12} aria-hidden />清除 AI 價位
+                                </Button>
+                            )}
                             {hasAiFib && onClearAiFib && (
                                 <Button
                                     size="compact"
@@ -1110,6 +1124,9 @@ export function ChartAiWorkspace({
                         )}
 
                         <ChartAiSummaryView
+                            key={contextKey + result.generated_at}
+                            hasAiLevels={hasAiLevels}
+                            setAiLevels={setAiLevels}
                             summary={result.summary}
                             analysis={result.analysis}
                             showDetails={showDetails}
@@ -1210,6 +1227,8 @@ export function ChartAiDialog({
     cachedResult,
     onResult,
     hasAiFib,
+    setAiLevels,
+    hasAiLevels,
     onApplyFib,
     onClearAiFib,
     defaultExpanded = false,
@@ -1299,6 +1318,8 @@ export function ChartAiDialog({
                 captureSnapshot={captureSnapshot}
                 cachedResult={cachedResult}
                 onResult={onResult}
+                hasAiLevels={hasAiLevels}
+                setAiLevels={setAiLevels}
                 hasAiFib={hasAiFib}
                 onApplyFib={onApplyFib}
                 onClearAiFib={onClearAiFib}

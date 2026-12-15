@@ -136,6 +136,8 @@ export function ChartAiPanel() {
                     captureSnapshot={activeSource.captureSnapshot}
                     cachedResult={cachedEntry}
                     onResult={setCachedChartAiResult}
+                    hasAiLevels={activeSource.hasAiLevels}
+                    setAiLevels={activeSource.setAiLevels}
                     hasAiFib={activeSource.hasAiFib}
                     onApplyFib={activeSource.applyFib}
                     onClearAiFib={activeSource.clearAiFib}
@@ -160,6 +162,8 @@ export function ChartAiPanel() {
                     captureSnapshot={activeSource.captureSnapshot}
                     cachedResult={cachedEntry}
                     onResult={setCachedChartAiResult}
+                    hasAiLevels={activeSource.hasAiLevels}
+                    setAiLevels={activeSource.setAiLevels}
                     hasAiFib={activeSource.hasAiFib}
                     onApplyFib={activeSource.applyFib}
                     onClearAiFib={activeSource.clearAiFib}

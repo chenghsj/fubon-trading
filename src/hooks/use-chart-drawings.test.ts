@@ -2596,6 +2596,52 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         }
     });
 
+    it('locks all four price layers and replaces only tagged objects in one undo step', async () => {
+        const api = await setup();
+        const levels = [
+            { kind: 'support', price: 24900, upper: 24950, label: '回測' },
+            { kind: 'resistance', price: 25100, upper: 25150, label: '前高' },
+            { kind: 'key', price: 25000, label: '中線' },
+            { kind: 'invalidation', price: 24800, side: 'long', label: '收盤跌破' },
+        ] as const;
+        await act(async () => {
+            addDrawing('TXF', 'horizontal', [{ time: 1000, price: 100 }], DEFAULT_DRAWING_STYLE,
+                { name: 'AI 關鍵價位 · 中線', locked: true });
+            api().applyAiFib([{ time: 1000, price: 25000 }, { time: 1120, price: 25100 }]);
+        });
+        const other = api().drawings.map(d => d.id);
+        expect(other).toHaveLength(2);
+        await act(async () => { expect(api().setAiLevels(levels)).toBe(true); });
+        const layers = () => api().drawings.filter(d => d.aiLevel);
+        expect(layers().map(d => d.tool)).toEqual(['box', 'box', 'horizontal', 'horizontal']);
+        expect(layers().every(d => d.locked)).toBe(true);
+        expect(layers()[0]!.anchors.map(a => a.price)).toEqual([24900, 24950]);
+        expect(layers()[3]!.name).toContain('多方失效');
+        const unchanged = api().drawings.filter(d => !d.aiLevel);
+        await act(async () => api().setAiGroupFlag('hidden', true));
+        await act(async () => api().setAiGroupFlag('locked', false));
+        expect(layers().every(d => d.hidden && !d.locked)).toBe(true);
+        expect(api().drawings.filter(d => !d.aiLevel)).toEqual(unchanged);
+        await act(async () => api().undo());
+        expect(layers().every(d => d.hidden && d.locked)).toBe(true);
+        await act(async () => api().undo());
+        expect(layers().every(d => !d.hidden && d.locked)).toBe(true);
+        await act(async () => {
+            expect(api().setAiLevels([{ ...levels[0], upper: 1 }])).toBe(false);
+            expect(api().setAiLevels([])).toBe(false);
+        });
+        expect(layers()).toHaveLength(4);
+        await act(async () => { api().setAiLevels([levels[2]]); });
+        expect(layers()).toHaveLength(1);
+        await act(async () => api().undo());
+        expect(layers()).toHaveLength(4);
+        await act(async () => { api().setAiLevels(null); });
+        expect(api().drawings.map(d => d.id)).toEqual(other);
+        await act(async () => api().undo());
+        expect(layers()).toHaveLength(4);
+        expect(layers().every(d => d.locked)).toBe(true);
+    });
+
     it('applyAiFib／clearAiFib：自動鎖定 AI 費波那契、支援替換與清除並提供單步復原', async () => {
         const api = await setup();
         // 使用者手動畫的趨勢線與手動費波那契不可被 AI 動作動到

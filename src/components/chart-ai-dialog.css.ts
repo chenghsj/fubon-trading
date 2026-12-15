@@ -1055,3 +1055,31 @@ export const fibMismatchHint = style({
     color: vars.color.mutedForeground,
     lineHeight: 1.4,
 });
+
+export const levelFilters = style({
+    display: 'flex', flexWrap: 'wrap', gap: '4px 12px',
+    fontSize: '0.75rem', color: vars.color.mutedForeground,
+});
+globalStyle(`${levelFilters} label`, { whiteSpace: 'nowrap', flexShrink: 0 });
+export const levelList = style({ fontSize: '0.8rem', fontVariantNumeric: 'tabular-nums' });
+export const levelRow = style({
+    display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '2px 10px',
+    borderTop: `1px solid ${vars.color.border}`, padding: '6px 0',
+});
+const levelTag = style({ minWidth: '4.5em', fontWeight: 600, fontSize: '0.75rem' });
+export const levelType = styleVariants({
+    support: [levelTag, { color: vars.color.down }],
+    resistance: [levelTag, { color: vars.color.up }],
+    key: [levelTag, { color: vars.color.foreground }],
+    invalidation: [levelTag, { color: vars.color.amber }],
+});
+export const levelPrice = style({ fontFamily: vars.font.mono, minWidth: '13ch', overflowWrap: 'anywhere' });
+export const levelBasis = style({ flex: '1 1 9em', color: vars.color.mutedForeground, overflowWrap: 'anywhere' });
+export const planGrid = style({
+    display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 16rem), 1fr))',
+    gap: vars.space.sm,
+});
+export const planRow = style({
+    display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: vars.space.sm,
+    alignItems: 'baseline', lineHeight: 1.55, fontSize: '0.8rem',
+});

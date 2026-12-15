@@ -1367,3 +1367,35 @@ def test_review_fixes_utc_wallclock_csv_commas_prompt_fencing_and_validation(tmp
         assert huge_offset.json() == {"total": 0, "items": []}
 
 
+
+
+def test_structured_levels_survive_auto_and_manual_history(tmp_path):
+    from fubon_bridge.chart_analysis_store import ChartAnalysisRecordCreate
+
+    valid = [
+        dict(kind="resistance", price=104, upper=105, label="均線"),
+        dict(kind="invalidation", price=103, side="short", label="收盤站上"),
+        dict(kind="key", price=100, label="前高"),
+        dict(kind="support", price=98, upper=99, label="前低"),
+    ]
+    malformed = [
+        dict(kind="support", price=101, upper=99, label="反向"),
+        dict(kind="key", price=True, label="錯誤"),
+        dict(kind="key", price="100", label="錯誤"),
+        dict(kind="invalidation", price=101, label="無方向"),
+        dict(kind="key", price=-1, label="錯誤"),
+        dict(kind="key", price=float("inf"), label="錯誤"),
+        None, valid[0],
+    ]
+    raw = dict(bias="neutral", direction="整理", long_plan="觀察", short_plan="等待",
+               long_target="前高", short_target="前低", levels=malformed + valid[::-1])
+    summary, _ = extract_structured_summary(json.dumps(raw))
+    assert summary["levels"] == valid
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "levels.db"))
+    req = ChartAnalysisRequest(**_sample_payload(provider="codex"))
+    assert '"levels"' in build_chart_prompt(req)[1]
+    auto = store.save_from_exchange(req, dict(provider="codex", summary=summary))
+    manual = store.save_manual(ChartAnalysisRecordCreate(
+        symbol=req.symbol, interval=req.interval, provider="codex", summary=raw))
+    for record in (auto, manual):
+        assert store.get(record["id"])["summary"] == summary

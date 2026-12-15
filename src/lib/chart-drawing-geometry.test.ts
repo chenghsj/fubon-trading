@@ -714,3 +714,11 @@ describe('按住 Shift 強制水平線約束', () => {
         }
     });
 });
+
+it('extends AI price bands to the right edge without changing manual boxes', () => {
+    const points = [{ x: 10, y: 70 }, { x: 50, y: 20 }];
+    expect(shapeOf('box', points, SIZE, { aiLevel: true })).toEqual({
+        kind: 'rect', left: 10, right: 800, top: 20, bottom: 70,
+    });
+    expect(shapeOf('box', points, SIZE)).toMatchObject({ right: 50 });
+});

@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { levelNames, levelPrice, levelTitle, type ChartLevel, type LevelKind, type SetChartLevels } from '../lib/chart-ai-levels';
 import type { ComponentPropsWithoutRef } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -12,6 +14,7 @@ import {
     Trash2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
 import {
     formatFibPrice,
@@ -72,7 +75,66 @@ export function ChartAiTabsBar({ activeTab, onTabChange, recordsTotal }: ChartAi
     );
 }
 
-export interface ChartAiSummaryViewProps {
+interface LevelActions {
+    hasAiLevels?: boolean;
+    setAiLevels?: SetChartLevels;
+}
+
+function LevelTable({ levels, hasAiLevels, setAiLevels }: LevelActions & { levels: ChartLevel[] }) {
+    const [excluded, setExcluded] = useState<LevelKind[]>([]);
+    const [message, setMessage] = useState('');
+    const selected = levels.filter(row => !excluded.includes(row.kind));
+    const kinds = (Object.keys(levelNames) as LevelKind[]).filter(kind => levels.some(l => l.kind === kind));
+    const change = (next: ChartLevel[] | null) => {
+        if (!setAiLevels?.(next)) {
+            setMessage('未套用，請確認圖表已載入、價位有效且畫圖數量未達上限。');
+            return;
+        }
+        setMessage(next ? `已套用 ${next.length} 個價位圖層並鎖定，可在物件列表的「AI 價位」群組解鎖。` : '已清除 AI 價位圖層。');
+    };
+    return (
+        <section className={styles.fibCard} aria-label="AI 價位圖層">
+            <div className={styles.fibCardHeader}>
+                <strong className={styles.fibCardTitle}>價位與條件</strong>
+                <div className={styles.fibCardActions}>
+                    {setAiLevels && <Button size="compact" variant="outline" disabled={!selected.length}
+                        className={styles.fibActionBtn} onClick={() => change(selected)}>
+                        <ChartNoAxesGantt size={13} aria-hidden />
+                        {hasAiLevels ? '更新圖層' : '套用至 K 線圖'}
+                    </Button>}
+                    {setAiLevels && hasAiLevels && <Button size="compact" variant="ghost" onClick={() => change(null)}>
+                        <Trash2 size={12} aria-hidden />清除 AI 價位
+                    </Button>}
+                </div>
+            </div>
+            {setAiLevels && <div className={styles.levelFilters} role="group" aria-label="選擇要套用的圖層">
+                {kinds.map(kind => <label className={styles.checkboxLabel} key={kind}>
+                    <Checkbox aria-label={levelNames[kind]} checked={!excluded.includes(kind)} onCheckedChange={() => {
+                        setMessage('');
+                        setExcluded(prev => prev.includes(kind) ? prev.filter(k => k !== kind) : [...prev, kind]);
+                    }} />
+                    {levelNames[kind]}
+                </label>)}
+            </div>}
+            <div className={styles.levelList}>
+                {levels.map((level, index) => (
+                    <div key={index} className={styles.levelRow}>
+                        <span className={styles.levelType[level.kind]}>{levelTitle(level)}</span>
+                        <strong className={styles.levelPrice}>{levelPrice(level)}</strong>
+                        <span className={styles.levelBasis}>{level.label}</span>
+                    </div>
+                ))}
+            </div>
+            <div className={styles.fibReason} role="status">
+                {message || (!setAiLevels ? '切換到相同商品、週期及盤別的 K 線圖即可套用。'
+                    : hasAiLevels ? '更新會替換本商品原有的 AI 價位，保留手動畫線與費波那契。'
+                    : '勾選要畫出的類別，套用後自動鎖定。')}
+            </div>
+        </section>
+    );
+}
+
+export interface ChartAiSummaryViewProps extends LevelActions {
     summary?: ChartAiSummary | null;
     analysis: string;
     showDetails: boolean;
@@ -84,6 +146,8 @@ export function ChartAiSummaryView({
     analysis,
     showDetails,
     onToggleDetails,
+    hasAiLevels,
+    setAiLevels,
 }: ChartAiSummaryViewProps) {
     if (!summary) {
         return (
@@ -108,7 +172,42 @@ export function ChartAiSummaryView({
 
     return (
         <>
-            <div className={styles.briefList} data-testid="chart-ai-summary">
+            {summary.levels?.length || summary.long_target || summary.short_target ? (
+                <>
+                    <div className={styles.fibCard} data-testid="chart-ai-summary">
+                        <div className={styles.fibCardTitle}>
+                            盤勢摘要
+                            <span className={styles.briefLabel[dirTone]}>
+                                {dirTone === 'bull' ? '偏多' : dirTone === 'bear' ? '偏空' : '中性'}
+                            </span>
+                        </div>
+                        <div className={styles.briefContent}>
+                            <Markdown remarkPlugins={[remarkGfm]} disallowedElements={MARKDOWN_DISALLOWED} components={MARKDOWN_COMPONENTS}>{summary.direction}</Markdown>
+                        </div>
+                    </div>
+                    {!!summary.levels?.length && <LevelTable levels={summary.levels} hasAiLevels={hasAiLevels} setAiLevels={setAiLevels} />}
+                    <div className={styles.planGrid}>
+                        {rows.slice(1).map(row => {
+                            const target = row.key === 'long' ? summary.long_target : summary.short_target;
+                            const invalidations = summary.levels?.filter(l => l.kind === 'invalidation' && l.side === row.key) ?? [];
+                            const fields = [
+                                ['條件', row.text],
+                                ['目標', target],
+                                ['失效', invalidations.map(l => `${levelPrice(l)} · ${l.label}`).join('、')],
+                            ] as const;
+                            return <section key={row.key} className={styles.fibCard}>
+                                <strong className={styles.briefLabel[row.tone]}>{row.label}劇本</strong>
+                                {fields.map(([label, text]) => text ? <div className={styles.planRow} key={label}>
+                                    <span className={styles.fibReason}>{label}</span>
+                                    <div className={styles.briefContent}>
+                                        <Markdown remarkPlugins={[remarkGfm]} disallowedElements={MARKDOWN_DISALLOWED} components={MARKDOWN_COMPONENTS}>{text}</Markdown>
+                                    </div>
+                                </div> : null)}
+                            </section>;
+                        })}
+                    </div>
+                </>
+            ) : <div className={styles.briefList} data-testid="chart-ai-summary">
                 {rows.map((row) => (
                     <div key={row.key} className={styles.briefRow}>
                         <span className={styles.briefDot[row.tone]} aria-hidden />
@@ -118,7 +217,7 @@ export function ChartAiSummaryView({
                         </div>
                     </div>
                 ))}
-            </div>
+            </div>}
 
             {analysis.trim() && (
                 <>

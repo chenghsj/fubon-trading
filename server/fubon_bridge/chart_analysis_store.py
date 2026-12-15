@@ -20,6 +20,7 @@ from .chart_analysis import (
     ChartAnalysisError,
     ChartAnalysisRequest,
     decode_png_data_url,
+    normalize_chart_details,
     validate_model_name,
 )
 
@@ -66,6 +67,7 @@ def _sanitize_summary(value: Any) -> dict[str, Any] | None:
         "direction": direction,
         "short_plan": short_plan,
         "long_plan": long_plan,
+        **normalize_chart_details(value),
     }
 
 

@@ -1,3 +1,4 @@
+import type { SetChartLevels } from './chart-ai-levels';
 // src/lib/chart-ai-registry.ts — K 線圖 AI 分析來源註冊表與共享結果快取
 
 import { useSyncExternalStore } from 'react';
@@ -52,12 +53,14 @@ export interface ChartAiSourceMeta {
     interval: string;
     sessionMode: 'all' | 'day';
     hasBars: boolean;
+    hasAiLevels?: boolean;
     hasAiFib?: boolean;
 }
 
 export interface ChartAiSource extends ChartAiSourceMeta {
     captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
     applyFib?: (fib: ChartAiFibProposal) => boolean;
+    setAiLevels?: SetChartLevels;
     clearAiFib?: () => number;
 }
 
@@ -81,6 +84,7 @@ interface SourceRecord {
     meta: ChartAiSourceMeta;
     captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
     applyFib?: (fib: ChartAiFibProposal) => boolean;
+    setAiLevels?: SetChartLevels;
     clearAiFib?: () => number;
     sourceObj: ChartAiSource;
 }
@@ -127,6 +131,7 @@ function sameMeta(a: ChartAiSourceMeta, b: ChartAiSourceMeta): boolean {
         a.interval === b.interval &&
         a.sessionMode === b.sessionMode &&
         a.hasBars === b.hasBars &&
+        Boolean(a.hasAiLevels) === Boolean(b.hasAiLevels) &&
         Boolean(a.hasAiFib) === Boolean(b.hasAiFib)
     );
 }
@@ -148,16 +153,19 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
         interval: source.interval,
         sessionMode: source.sessionMode,
         hasBars: source.hasBars,
+        ...(source.hasAiLevels !== undefined ? { hasAiLevels: source.hasAiLevels } : {}),
         ...(source.hasAiFib !== undefined ? { hasAiFib: source.hasAiFib } : {}),
     };
 
     const existing = sourceMap.get(source.id);
     if (existing) {
         const capabilitiesChanged =
+            Boolean(existing.sourceObj.setAiLevels) !== Boolean(source.setAiLevels) ||
             Boolean(existing.sourceObj.applyFib) !== Boolean(source.applyFib) ||
             Boolean(existing.sourceObj.clearAiFib) !== Boolean(source.clearAiFib);
         existing.token = token;
         existing.captureSnapshot = source.captureSnapshot;
+        existing.setAiLevels = source.setAiLevels;
         existing.applyFib = source.applyFib;
         existing.clearAiFib = source.clearAiFib;
         if (sameMeta(existing.meta, meta) && !capabilitiesChanged) {
@@ -175,6 +183,7 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
         existing.sourceObj = {
             ...meta,
             captureSnapshot: (options) => existing.captureSnapshot(options),
+            ...(source.setAiLevels ? { setAiLevels: (levels) => existing.setAiLevels?.(levels) ?? false } : {}),
             ...(source.applyFib ? { applyFib: (fib) => existing.applyFib?.(fib) ?? false } : {}),
             ...(source.clearAiFib ? { clearAiFib: () => existing.clearAiFib?.() ?? 0 } : {}),
         };
@@ -183,11 +192,13 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
             token,
             meta,
             captureSnapshot: source.captureSnapshot,
+            setAiLevels: source.setAiLevels,
             applyFib: source.applyFib,
             clearAiFib: source.clearAiFib,
             sourceObj: {
                 ...meta,
                 captureSnapshot: (options) => record.captureSnapshot(options),
+                ...(source.setAiLevels ? { setAiLevels: (levels) => record.setAiLevels?.(levels) ?? false } : {}),
                 ...(source.applyFib ? { applyFib: (fib) => record.applyFib?.(fib) ?? false } : {}),
                 ...(source.clearAiFib ? { clearAiFib: () => record.clearAiFib?.() ?? 0 } : {}),
             },

@@ -5,6 +5,7 @@
 // 走 primitive 而不是另外疊一層 DOM／SVG 的理由：primitive 的 draw() 由
 // 圖表自己的重繪迴圈驅動，平移縮放時不會比 K 棒慢一拍。
 
+import { levelPrice } from './chart-ai-levels';
 import type {
     IPrimitivePaneRenderer,
     IPrimitivePaneView,
@@ -156,6 +157,7 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
             const selected = new Set(state.selectedIds);
             const multi = selected.size > 1;
             const fmt = layer.formatPrice;
+            const labelRows: number[] = [];
 
             for (const { drawing: d, part } of drawingPassPlan(state.drawings, this._pass)) {
                 const pts = projectAnchors(projector, d.anchors);
@@ -163,6 +165,22 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
                 const isSel = selected.has(d.id);
                 this._paint(ctx, hr, vr, size, d, pts, isSel, d.locked, fmt, state.editingId === d.id, part);
                 if (!front) continue;
+                if (d.aiLevel && d.name && pts[0] && d.anchors[0]) {
+                    const zone = d.tool === 'box' && pts[1] && d.anchors[1];
+                    const y = zone ? Math.min(pts[0].y, pts[1]!.y) : pts[0].y;
+                    const x = zone ? Math.max(6, Math.min(pts[0].x, pts[1]!.x) + 4) : 6;
+                    const row = [y - 9, y + 9].find(r => r >= 7 && r < size.height - 7 &&
+                        labelRows.every(other => Math.abs(other - r) >= 14));
+                    if (row !== undefined && x < size.width - 50) {
+                        labelRows.push(row);
+                        const price = levelPrice({ price: d.anchors[0].price, upper: zone ? zone.price : undefined });
+                        ctx.save();
+                        ctx.font = `600 ${11 * vr}px sans-serif`;
+                        ctx.textBaseline = 'middle';
+                        this._haloText(ctx, `${d.name}  ${price}`, x * hr, row * vr, d.style.color, hr, (size.width - x - 4) * hr);
+                        ctx.restore();
+                    }
+                }
                 // 多選時不畫控制點（拖控制點只對單一物件有意義），改畫外框提示
                 if (isSel && !d.locked && !multi) this._paintHandles(ctx, hr, vr, pts, d.style.color);
                 if (isSel && multi) this._paintHandles(ctx, hr, vr, pts, d.style.color, true);
@@ -572,10 +590,10 @@ export class DrawingLayer implements ISeriesPrimitive<Time> {
     axisLabelRows(): AxisLabelRow[] {
         const series = this._series;
         if (!series) return [];
-        const rows: { price: number; color: string }[] = [];
+        const rows: { price: number; color: string; aiLevel?: boolean }[] = [];
         for (const d of this.state.drawings) {
             if (d.tool !== 'horizontal' || d.hidden || !d.anchors[0]) continue;
-            rows.push({ price: d.anchors[0].price, color: d.style.color });
+            rows.push({ price: d.anchors[0].price, color: d.style.color, aiLevel: d.aiLevel });
         }
         const draft = this.state.draft;
         if (draft?.tool === 'horizontal' && draft.anchors[0]) {
@@ -585,7 +603,7 @@ export class DrawingLayer implements ISeriesPrimitive<Time> {
         for (const r of rows) {
             const y = series.priceToCoordinate(r.price);
             if (y === null) continue;
-            out.push({ y, text: this.formatAxis(r.price), color: r.color });
+            out.push({ y, text: r.aiLevel ? levelPrice(r).replaceAll(',', '') : this.formatAxis(r.price), color: r.color });
         }
         return out;
     }
