@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Children, useState } from 'react';
 import { levelNames, levelPrice, levelTitle, type ChartLevel, type LevelKind, type SetChartLevels } from '../lib/chart-ai-levels';
 import type { ComponentPropsWithoutRef } from 'react';
 import Markdown, { type Components } from 'react-markdown';
@@ -136,11 +136,31 @@ function LevelTable({ levels, hasAiLevels, setAiLevels }: LevelActions & { level
     );
 }
 
-// Format only explicitly emphasized numbers. Keep qualifiers and original precision.
-function formatPlan(text: string) {
-    return text.replace(/\*\*([\d.,–—~～ -]+)\*\*/g, (_, value: string) =>
-        '**' + value.replace(/(?<![\d.,])\d{4,}(?![\d,])/g, n => n.replace(/\B(?=(\d{3})+(?!\d))/g, ',')) + '**');
+// Match plain prices after Markdown parsing so adjacent Chinese text, existing
+// emphasis and link destinations do not interfere with price highlighting.
+const priceNumber = String.raw`(?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(?:\.\d+)?`;
+const planPrice = new RegExp(
+    String.raw`(?<![\w.,:#/])(${priceNumber}(?:\s*[-–—~～至]\s*${priceNumber})?)(?![\w.,:/]|\s*[%％年月日時分秒根倍口張])`,
+    'g',
+);
+
+function groupDigits(value: string) {
+    return value.replace(/(?<![\d.,])\d{4,}(?![\d,])/g, n => n.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
 }
+
+const PLAN_COMPONENTS: Components = {
+    ...MARKDOWN_COMPONENTS,
+    p: ({ children }) => (
+        <p>{Children.map(children, child => typeof child !== 'string' ? child :
+            child.split(planPrice).map((part, index) => index % 2
+                ? <strong key={index}>{groupDigits(part)}</strong>
+                : part))}</p>
+    ),
+    strong: ({ children }) => (
+        <strong>{typeof children === 'string' && /^[\d.,–—~～至 -]+$/.test(children)
+            ? groupDigits(children) : children}</strong>
+    ),
+};
 
 function PlanComparison({ summary, plans }: {
     summary: ChartAiSummary;
@@ -175,7 +195,7 @@ function PlanComparison({ summary, plans }: {
                                     <div className={styles.briefContent}>
                                         {value ? (
                                             <Markdown remarkPlugins={[remarkGfm]} disallowedElements={MARKDOWN_DISALLOWED}
-                                                components={MARKDOWN_COMPONENTS}>{formatPlan(value)}</Markdown>
+                                                components={PLAN_COMPONENTS}>{value}</Markdown>
                                         ) : <span className={styles.fibReason}>未提供</span>}
                                     </div>
                                 </div>

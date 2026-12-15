@@ -339,6 +339,21 @@ describe('ChartAiDialog', () => {
         expect(labels).toEqual(['方向：', '做多：', '做空：']);
     });
 
+    it('highlights unformatted prices next to Chinese text without marking indicators or times', async () => {
+        const summary = {
+            ...structured,
+            short_plan: '反彈至36,055～36,112受阻可觀察偏空',
+            short_target: '跌破35,967，續看區間外',
+            long_plan: '站回36,112並突破36,165才觀察反彈（3m MA20、0.382、10:30、2%）',
+            long_target: '突破36165後看36,188；再上方觀察36,296～36,324。',
+        };
+        render(<Harness initialCache={{ key: '2330|5m|all', result: makeResponse({ summary }), screenshot: null }} />);
+        const panel = await screen.findByRole('region', { name: '多空對照' });
+        expect(Array.from(panel.querySelectorAll('strong'), el => el.textContent)).toEqual([
+            '36,055～36,112', '35,967', '36,112', '36,165', '36,165', '36,188', '36,296～36,324', '94',
+        ]);
+    });
+
     it('renders scenarios and applies only selected chart layers on explicit request', async () => {
         const user = userEvent.setup();
         const apply = vi.fn(() => true);
