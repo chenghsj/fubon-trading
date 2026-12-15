@@ -588,6 +588,37 @@ def test_futopt_matched_pnl_preserves_empty_filled_no_and_queries_option_fills(n
     assert view['summary']['unmatched_close_lots'] == 0
 
 
+def test_futopt_backfill_keeps_other_contracts_from_the_same_date(native):
+    native.adapter._pacing_seconds = 0
+    day = TODAY.strftime('%Y/%m/%d')
+    native.fut_accounting.close_position_record.return_value = ok([
+        NS(date=day, position_kind=2, call_put='Call', symbol='TXO', expiry_date='202611',
+           strike_price=strike, buy_sell='Sell', price=120.0, orig_lots=1, transaction_fee=20, tax=2)
+        for strike in (23000, 23500)
+    ])
+
+    def fake_filled(_raw, mkt, start, end):
+        if mkt != 'FutOptMarketType.Option':
+            return ok([])
+        strike = 23000 if start != end else 23500
+        return ok([
+            NS(date=day, symbol='TXO', expiry_date='202611', strike_price=strike, call_put='Call',
+               buy_sell=side, filled_no=f'{strike}-{idx}', filled_lots=1, filled_price=price,
+               order_type=octype, filled_time=at)
+            for idx, (side, price, octype, at) in enumerate((
+                ('Buy', 100.0, 'New', '09:05:00'),
+                ('Sell', 120.0, 'Close', '10:15:00'),
+            ))
+        ])
+
+    native.futopt.filled_history.side_effect = fake_filled
+    view = native.adapter.query(query(
+        'futopt_matched_pnl', FUTURE, start=TODAY.replace(day=TODAY.day - 1), end=TODAY,
+    ))
+    assert view['summary']['round_trip_count'] == 2
+    assert view['metadata']['opt_fills'] == 4
+
+
 def test_futopt_matched_pnl_includes_active_night_session_and_falls_back(monkeypatch, native):
     import fubon_bridge.native_panels as module
     monkeypatch.setattr(module, 'now', lambda: datetime(2026, 12, 14, 20, 50, tzinfo=TAIPEI))

@@ -102,6 +102,10 @@ def test_daily_review_does_not_pair_an_overnight_close_with_a_new_open():
     rows, unmatched = _compute_round_trips(fills, {}, pnl_basis="intraday_fifo_estimate")
     assert rows == []
     assert unmatched == 1
+    fills[0]["octype"] = "New"
+    rows, unmatched = _compute_round_trips(fills, {}, pnl_basis="intraday_fifo_estimate")
+    assert rows == []
+    assert unmatched == 2
 
 
 def test_option_conversion_and_fallback_preserve_strike_and_right():

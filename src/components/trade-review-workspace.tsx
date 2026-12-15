@@ -170,8 +170,8 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
     const [accountsError, setAccountsError] = useState<string | null>(null);
     const [source, setSourceState] = useState<TradeSource>('broker');
     const [sourceInitialized, setSourceInitialized] = useState(false);
-    const [date, setDate] = useState<string>(() => todayStr());
-    const [accountKey, setAccountKey] = useState<string>(ALL_ACCOUNTS_VALUE);
+    const [date, setDateState] = useState<string>(() => todayStr());
+    const [accountKey, setAccountKeyState] = useState<string>(ALL_ACCOUNTS_VALUE);
     const [includeMarketContext, setIncludeMarketContext] = useState(true);
     const [focus, setFocus] = useState<TradeReviewFocus>('comprehensive');
     const [userNotes, setUserNotes] = useState('');
@@ -209,7 +209,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         });
     }, []);
 
-    const setSource = useCallback((next: TradeSource) => {
+    const resetReviewScope = useCallback(() => {
         summaryAbortRef.current?.abort();
         summaryAbortRef.current = null;
         reviewAbortRef.current?.abort();
@@ -218,13 +218,30 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         setSummaryError(null);
         setAnalyzing(false);
         setFailedProvider(null);
-        sourceInitializedRef.current = true;
-        setSourceInitialized(true);
-        setSourceState(next);
-        setAccountKey(ALL_ACCOUNTS_VALUE);
         setReview(null);
         setReviewError(null);
     }, []);
+
+    const setSource = useCallback((next: TradeSource) => {
+        if (sourceInitialized && next === source) return;
+        resetReviewScope();
+        sourceInitializedRef.current = true;
+        setSourceInitialized(true);
+        setSourceState(next);
+        setAccountKeyState(ALL_ACCOUNTS_VALUE);
+    }, [resetReviewScope, source, sourceInitialized]);
+
+    const setDate = useCallback((next: string) => {
+        if (next === date) return;
+        resetReviewScope();
+        setDateState(next);
+    }, [date, resetReviewScope]);
+
+    const setAccountKey = useCallback((next: string) => {
+        if (next === accountKey) return;
+        resetReviewScope();
+        setAccountKeyState(next);
+    }, [accountKey, resetReviewScope]);
 
     const availableAccounts = useMemo(() => {
         if (!accountsResp) return [];
@@ -235,7 +252,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         if (accountKey === ALL_ACCOUNTS_VALUE) return null;
         const found = availableAccounts.find((a) => accountKeyOf(a) === accountKey);
         return found ? { account_type: found.account_type, broker_id: found.broker_id, account_id: found.account_id } : null;
-    }, [accountKey, availableAccounts]);
+    }, [accountKey, availableAccounts, setAccountKey]);
 
     useEffect(() => {
         if (accountKey !== ALL_ACCOUNTS_VALUE && !availableAccounts.some((a) => accountKeyOf(a) === accountKey)) {

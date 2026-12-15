@@ -622,11 +622,13 @@ class NativePanels:
                     except ValueError:
                         continue
                     incomplete_warning = incomplete_warning or capped
-                    if extra and (covered_contracts(extra) & (expected - present)):
-                        rows[:] = [
-                            row for row in rows
-                            if not isinstance(row, dict) or _parse_date_opt(row.get('date')) != missing_day
-                        ] + extra
+                    missing_contracts = {terms for day, terms in expected - present if day == missing_day}
+                    rows.extend(
+                        row for row in extra
+                        if isinstance(row, dict) and not row.get('symbol_leg2')
+                        and _parse_date_opt(row.get('date')) == missing_day
+                        and _futopt_symbol_terms(row) in missing_contracts
+                    )
                 present = set().union(*(covered_contracts(rows) for _, _, rows in markets))
             incomplete_warning = incomplete_warning or bool(expected - present)
 

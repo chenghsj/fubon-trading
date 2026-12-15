@@ -422,7 +422,7 @@ def _convert_futopt_symbol(broker, terms, call_put_constant: Callable[[str], Any
     except Exception:
         pass
     if strike is not None:
-        return f"{base}:{expiry}:{strike:g}:{right}"
+        return f"{base}:{expiry}:{strike}:{right}"
     return f"{base}{expiry}"
 
 
@@ -457,7 +457,7 @@ def _match_fifo_round_trips(
     skip_unmatched_close: bool = False,
 ) -> tuple[list[dict[str, Any]], int, float, float]:
     """Match opposing fills per (account_key, code) using FIFO."""
-    queues: dict[tuple[str, str], deque[dict[str, Any]]] = defaultdict(deque)
+    queues: dict[tuple[str, str, int], deque[dict[str, Any]]] = defaultdict(deque)
     round_trips: list[dict[str, Any]] = []
     unmatched_close_lots = 0.0
 
@@ -471,10 +471,11 @@ def _match_fifo_round_trips(
 
         key = (str(fill.get("account_key", "")), str(fill.get("code", "")))
         sign = 1 if side == "Buy" else -1
+        octype = str(fill.get("octype") or "")
         remaining = qty
-        q = queues[key]
+        q = queues[(*key, -sign)]
 
-        while remaining > 1e-9 and q and q[0]["sign"] != sign:
+        while remaining > 1e-9 and q and not (skip_unmatched_close and octype == "New"):
             head = q[0]
             matched = min(remaining, head["remaining"])
             direction = "long" if head["sign"] > 0 else "short"
@@ -539,10 +540,10 @@ def _match_fifo_round_trips(
                 q.popleft()
 
         if remaining > 1e-9:
-            if skip_unmatched_close and str(fill.get("octype") or "") in {"Close", "Cover"}:
+            if skip_unmatched_close and octype in {"Close", "Cover"}:
                 unmatched_close_lots += remaining
             else:
-                q.append(
+                queues[(*key, sign)].append(
                     {
                         "sign": sign,
                         "remaining": remaining,
@@ -1681,6 +1682,7 @@ class TradeReviewService:
                 # 2. Filled history (iterate distinct market types, deduplicate)
                 deduped: dict[tuple[Any, ...], dict[str, Any]] = {}
                 fill_errors: list[str] = []
+                skipped_spreads = 0
                 for mt_name in ("Future", "FutureNight", "Option", "OptionNight"):
                     try:
                         mt_const = self._futopt_market_type(mt_name)
@@ -1699,8 +1701,10 @@ class TradeReviewService:
                             raw_fills = self._read_sdk(
                                 sdk.futopt.filled_history, raw_acct, mt_const, yyyymmdd, yyyymmdd
                             )
+                        spreads = [row for row in raw_fills if isinstance(row, dict) and row.get("symbol_leg2")]
+                        skipped_spreads += len(spreads)
                         for item in self._normalize_broker_fills(
-                            raw_fills,
+                            [row for row in raw_fills if not isinstance(row, dict) or not row.get("symbol_leg2")],
                             acct,
                             target_date,
                             market_type_name=mt_name,
@@ -1719,6 +1723,8 @@ class TradeReviewService:
                     section_status[f"{acct_key}:fills"] = "empty"
                 if fill_errors:
                     warnings.append(f"{acct['anonymized_label']} 部分成交查詢失敗：{'；'.join(fill_errors)}")
+                if skipped_spreads:
+                    warnings.append(f"{acct['anonymized_label']} 已略過 {skipped_spreads} 筆複式成交，避免以單腳估算損益。")
 
                 # 3. Close position record (fees & taxes)
                 try:
@@ -1799,9 +1805,8 @@ class TradeReviewService:
                     try:
                         raw_eq = self._read_sdk(sdk.futopt_accounting.query_margin_equity, raw_acct)
                         eq_rows = [raw_eq] if isinstance(raw_eq, dict) else (raw_eq if isinstance(raw_eq, list) else [])
-                        eq_row = next((r for r in eq_rows if isinstance(r, dict) and r.get("currency") in {"NTD", "TWD"}), None)
-                        if eq_row is None and eq_rows and isinstance(eq_rows[0], dict):
-                            eq_row = eq_rows[0]
+                        by_currency = {r.get("currency"): r for r in eq_rows if isinstance(r, dict)}
+                        eq_row = by_currency.get("NTD") or by_currency.get("TWD")
                         if eq_row:
                             equities.append(
                                 {
