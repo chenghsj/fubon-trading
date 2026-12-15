@@ -94,6 +94,8 @@ function makeResponse(overrides?: Partial<ChartAnalysisResponse>): ChartAnalysis
 const structured = {
     ...makeResponse().summary!,
     long_target: '測試前高',
+    short_plan: '反彈至 **36115–36245** 遇壓轉弱',
+    short_target: '觀察 **36013.50**',
     levels: [
         { kind: 'resistance' as const, price: 104, upper: 105, label: '均線壓力' },
         { kind: 'support' as const, price: 95, upper: 96, label: '前低支撐' },
@@ -343,7 +345,14 @@ describe('ChartAiDialog', () => {
         const initialCache = { key: '2330|5m|all', result: makeResponse({ summary: structured }), screenshot: null };
         const view = render(<Harness initialCache={initialCache} setAiLevels={apply} />);
         expect(await screen.findByText('盤勢摘要')).toBeDefined();
-        expect(screen.getByText('做多劇本')).toBeDefined();
+        const comparison = screen.getByRole('region', { name: '多空對照' });
+        const long = within(comparison).getByRole('region', { name: '做多' });
+        expect(within(long).getByText('失效條件')).toBeDefined();
+        expect(within(long).getByText('94')).toBeDefined();
+        const short = within(comparison).getByRole('region', { name: '做空' });
+        expect(within(short).getByText('36,115–36,245')).toBeDefined();
+        expect(within(short).getByText('36,013.50')).toBeDefined();
+        expect(within(short).getByText('未提供')).toBeDefined();
         expect(screen.getByText('測試前高')).toBeDefined();
         expect(screen.getByText('104–105')).toBeDefined();
         await user.click(screen.getByRole('checkbox', { name: '壓力區' }));

@@ -752,6 +752,8 @@ def build_chart_prompt(
         "  }\n"
         "}\n"
         "```\n"
+        "short_plan、long_plan 只寫觸發條件或觀望原因，保留必要限制。short_target、long_target 只寫目標價和成立前提。"
+        "各欄盡量在 30 字內，勿重複盤勢或失效條件。文字中的價位加千分位逗號，保留原始精度。\n"
         "levels 只列有資料支持的價位，每類至多兩筆，無依據留空陣列。price（單價或下緣）、upper（上緣）的 null 必須換為不含千分位的正數，區間下緣須小於上緣。"
         "label 用純文字簡述（24 字內）。失效條件分別標示失效的是多方 long 或空方 short，明確說明如何觸發，勿臆測。\n"
         "fib_retracement 填寫規則：\n"

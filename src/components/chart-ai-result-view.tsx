@@ -4,6 +4,8 @@ import type { ComponentPropsWithoutRef } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
+    TrendingDown,
+    TrendingUp,
     ChartNoAxesGantt,
     Check,
     ChevronDown,
@@ -134,6 +136,58 @@ function LevelTable({ levels, hasAiLevels, setAiLevels }: LevelActions & { level
     );
 }
 
+// Format only explicitly emphasized numbers. Keep qualifiers and original precision.
+function formatPlan(text: string) {
+    return text.replace(/\*\*([\d.,–—~～ -]+)\*\*/g, (_, value: string) =>
+        '**' + value.replace(/(?<![\d.,])\d{4,}(?![\d,])/g, n => n.replace(/\B(?=(\d{3})+(?!\d))/g, ',')) + '**');
+}
+
+function PlanComparison({ summary, plans }: {
+    summary: ChartAiSummary;
+    plans: { key: string; label: string; text: string }[];
+}) {
+    const scenarios = plans.map(plan => ({
+        ...plan,
+        target: plan.key === 'long' ? summary.long_target : summary.short_target,
+        invalid: summary.levels?.filter(l => l.kind === 'invalidation' && l.side === plan.key) ?? [],
+    }));
+    const showTarget = scenarios.some(s => s.target);
+    const showInvalid = scenarios.some(s => s.invalid.length);
+    return (
+        <section className={styles.planWrap} aria-label="多空對照">
+            <div className={styles.planGrid}>
+                {scenarios.map(({ key, label, text, target, invalid }) => {
+                    const Trend = key === 'long' ? TrendingUp : TrendingDown;
+                    const fields = [
+                        { name: '觸發條件', value: text },
+                        ...(showTarget ? [{ name: '目標', value: target }] : []),
+                        ...(showInvalid ? [{ name: '失效條件', value: invalid.map(l => `**${levelPrice(l)}** ${l.label}`).join('、') }] : []),
+                    ];
+                    return (
+                        <section key={key} className={styles.planColumn} aria-label={label}
+                            style={{ gridRow: `span ${fields.length + 1}` }}>
+                            <h4 className={styles.planHeading} data-side={key}>
+                                <Trend size={16} aria-hidden />{label}
+                            </h4>
+                            {fields.map(({ name, value }) => (
+                                <div className={styles.planRow} key={name}>
+                                    <span className={styles.planField}>{name}</span>
+                                    <div className={styles.briefContent}>
+                                        {value ? (
+                                            <Markdown remarkPlugins={[remarkGfm]} disallowedElements={MARKDOWN_DISALLOWED}
+                                                components={MARKDOWN_COMPONENTS}>{formatPlan(value)}</Markdown>
+                                        ) : <span className={styles.fibReason}>未提供</span>}
+                                    </div>
+                                </div>
+                            ))}
+                        </section>
+                    );
+                })}
+            </div>
+        </section>
+    );
+}
+
 export interface ChartAiSummaryViewProps extends LevelActions {
     summary?: ChartAiSummary | null;
     analysis: string;
@@ -186,26 +240,7 @@ export function ChartAiSummaryView({
                         </div>
                     </div>
                     {!!summary.levels?.length && <LevelTable levels={summary.levels} hasAiLevels={hasAiLevels} setAiLevels={setAiLevels} />}
-                    <div className={styles.planGrid}>
-                        {rows.slice(1).map(row => {
-                            const target = row.key === 'long' ? summary.long_target : summary.short_target;
-                            const invalidations = summary.levels?.filter(l => l.kind === 'invalidation' && l.side === row.key) ?? [];
-                            const fields = [
-                                ['條件', row.text],
-                                ['目標', target],
-                                ['失效', invalidations.map(l => `${levelPrice(l)} · ${l.label}`).join('、')],
-                            ] as const;
-                            return <section key={row.key} className={styles.fibCard}>
-                                <strong className={styles.briefLabel[row.tone]}>{row.label}劇本</strong>
-                                {fields.map(([label, text]) => text ? <div className={styles.planRow} key={label}>
-                                    <span className={styles.fibReason}>{label}</span>
-                                    <div className={styles.briefContent}>
-                                        <Markdown remarkPlugins={[remarkGfm]} disallowedElements={MARKDOWN_DISALLOWED} components={MARKDOWN_COMPONENTS}>{text}</Markdown>
-                                    </div>
-                                </div> : null)}
-                            </section>;
-                        })}
-                    </div>
+                    <PlanComparison summary={summary} plans={rows.slice(1)} />
                 </>
             ) : <div className={styles.briefList} data-testid="chart-ai-summary">
                 {rows.map((row) => (

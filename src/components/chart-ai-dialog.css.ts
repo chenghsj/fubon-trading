@@ -1075,11 +1075,72 @@ export const levelType = styleVariants({
 });
 export const levelPrice = style({ fontFamily: vars.font.mono, minWidth: '13ch', overflowWrap: 'anywhere' });
 export const levelBasis = style({ flex: '1 1 9em', color: vars.color.mutedForeground, overflowWrap: 'anywhere' });
-export const planGrid = style({
-    display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 16rem), 1fr))',
-    gap: vars.space.sm,
+export const planWrap = style({
+    flexShrink: 0,
+    containerType: 'inline-size',
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.md,
+    overflow: 'clip',
+    background: vars.color.panelRaised,
 });
+
+const compactPlan = '(max-width: 680px)';
+export const planGrid = style({
+    display: 'grid',
+    gridAutoFlow: 'column',
+    gridAutoColumns: 'minmax(0, 1fr)',
+    '@container': { [compactPlan]: { gridAutoFlow: 'row' } },
+});
+
+export const planColumn = style({
+    display: 'grid',
+    gridTemplateRows: 'subgrid',
+    minWidth: 0,
+    selectors: { '& + &': { borderLeft: `1px solid ${vars.color.border}` } },
+    '@container': { [compactPlan]: {
+        selectors: { '& + &': { borderLeft: 0, borderTop: `1px solid ${vars.color.border}` } },
+    } },
+});
+
+export const planHeading = style({
+    display: 'flex',
+    alignItems: 'center',
+    gap: 7,
+    margin: 0,
+    padding: '8px 14px',
+    fontSize: '0.86rem',
+    fontWeight: 650,
+    background: 'color-mix(in srgb, currentColor 6%, transparent)',
+    selectors: {
+        '&[data-side="long"]': { color: vars.color.up },
+        '&[data-side="short"]': { color: vars.color.down },
+    },
+});
+
 export const planRow = style({
-    display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: vars.space.sm,
-    alignItems: 'baseline', lineHeight: 1.55, fontSize: '0.8rem',
+    display: 'grid',
+    gridTemplateColumns: '4.4em minmax(0, 1fr)',
+    alignItems: 'baseline',
+    gap: 10,
+    borderTop: `1px solid ${vars.color.border}`,
+    padding: '9px 14px',
+    fontSize: '0.83rem',
+    lineHeight: 1.65,
+    '@container': { [compactPlan]: { padding: '7px 10px', gap: 6 } },
+});
+
+export const planField = style({
+    color: vars.color.mutedForeground,
+    fontSize: '0.74rem',
+    whiteSpace: 'nowrap',
+});
+
+globalStyle(`${planRow} strong`, {
+    fontSize: '1.04em',
+    whiteSpace: 'normal',
+    wordBreak: 'keep-all',
+    overflowWrap: 'anywhere',
+    background: vars.color.muted,
+    padding: '1px 3px',
+    borderRadius: 3,
 });
