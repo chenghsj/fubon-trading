@@ -171,6 +171,9 @@ const PLAN_COMPONENTS: Components = {
     p: ({ children }) => (
         <p>{Children.map(children, child => typeof child === 'string' ? highlightPlanPrices(child) : child)}</p>
     ),
+    li: ({ children }) => (
+        <li>{Children.map(children, child => typeof child === 'string' ? highlightPlanPrices(child) : child)}</li>
+    ),
     strong: ({ children }) => (
         <strong>{typeof children === 'string' && /^[\d.,–—~～至 -]+$/.test(children)
             ? groupDigits(children) : children}</strong>
