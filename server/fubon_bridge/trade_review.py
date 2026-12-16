@@ -656,10 +656,11 @@ class _FutoptCost(NamedTuple):
     tax_rate_pct: float
     fee_micro_per_lot: float | None = None
     fee_stock_per_lot: float | None = None
-    fee_index_per_lot: dict[str, float] | None = None
+    # 排序後的 (商品, 來回費率) tuple：本物件會放進快取鍵，必須可雜湊
+    fee_index_per_lot: tuple[tuple[str, float], ...] | None = None
 
     def fee_for(self, fee_class: str | None, product: str | None = None) -> float:
-        by_product = (self.fee_index_per_lot or {}).get(product or "")
+        by_product = dict(self.fee_index_per_lot or ()).get(product or "")
         if by_product is not None:
             return by_product
         specific = {"micro": self.fee_micro_per_lot, "stock": self.fee_stock_per_lot}.get(fee_class or "")
@@ -671,7 +672,7 @@ def _futopt_cost(req: Any) -> _FutoptCost | None:
         return None
     return _FutoptCost(
         req.fee_per_lot, req.tax_rate_pct, req.fee_micro_per_lot, req.fee_stock_per_lot,
-        getattr(req, "fee_index_per_lot", None),
+        tuple(sorted(index_fees.items())) if (index_fees := getattr(req, "fee_index_per_lot", None)) else None,
     )
 
 

@@ -1363,3 +1363,19 @@ def test_empty_futopt_fills_older_than_documented_window_are_not_reported_as_no_
     )
     assert snap["section_status"]["F:9800:SECRET_FUT_991122:fills"] == status
     assert any("期權成交明細僅可查最近兩日" in w for w in snap["warnings"]) is warned
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+def test_broker_summary_with_per_product_fees_is_cacheable(monkeypatch, tmp_path, refresh):
+    # 前端每次 broker 檢討都帶 fee_index_per_lot；成本設定是快取鍵的一部分，必須可雜湊
+    broker, _ = _build_paper_broker_with_readonly_sdk(monkeypatch)
+    analyzer = ChartAnalyzer(binary_finder=lambda _n, _e: None)
+    service = TradeReviewService(broker, analyzer, TradeReviewStore(ResearchStore(tmp_path / "r.db")), clock=lambda: NOW_AT)
+    req = DailyTradeSummaryRequest(source="broker", include_market_context=False, refresh=refresh,
+                                   fee_per_lot=28, fee_micro_per_lot=24, fee_stock_per_lot=40, tax_rate_pct=0.002,
+                                   fee_index_per_lot={"TXF": 30, "MXF": 28, "TMF": 24})
+    first = service.daily_summary(req)
+    again = service.daily_summary(req)
+    assert first["metrics"]["total_fee"] == again["metrics"]["total_fee"]
+    tmf = [rt for rt in first["round_trips"] if str(rt.get("code", "")).startswith("TMF")]
+    assert tmf and all(rt["fee"] == 24 * rt["quantity"] for rt in tmf)

@@ -305,7 +305,7 @@ uvicorn.run(app, host='127.0.0.1', port=int(os.environ['RESEARCH_API_PORT']), ac
     await expect(panel().getByRole('region', { name: '回測結果' })).toBeVisible();
     await expect(panel().getByRole('region', { name: '回測結果' })).toContainText('TMF 202611');
     await expect(panel().getByRole('region', { name: '回測結果' })).toContainText('2026-11-02～2026-11-04');
-    await expect(panel().getByRole('region', { name: '回測結果' })).toContainText('每口單邊手續費 $20');
+    await expect(panel().getByRole('region', { name: '回測結果' })).toContainText('每口單邊手續費 $14');
     await expect(panel().getByRole('button', { name: '匯出資料與結果', exact: true })).toBeDisabled();
     expect((await dbStats()).runs).toBe(1);
 
@@ -317,11 +317,11 @@ uvicorn.run(app, host='127.0.0.1', port=int(os.environ['RESEARCH_API_PORT']), ac
     await panel().getByRole('button', { name: '依對帳單保存費率', exact: true }).click();
     await expect(panel().getByText(/TMF 個人費率：每口單邊 \$12/)).toBeVisible();
     expect(apiWrites.slice(writesBeforeFee)).toEqual([]);
-    const feeProfile = await page.evaluate(() => JSON.parse(localStorage.getItem('fubon.contract-fees.v1')));
-    expect(feeProfile.TMF).toMatchObject({ product: 'TMF', feePerSide: 12, source: 'statement' });
+    const feeProfile = await page.evaluate(() => JSON.parse(localStorage.getItem('fubon.costs.v1')).fees);
+    expect(feeProfile.TMF.statement).toMatchObject({ perSide: 12 });
     expect(Object.keys(feeProfile)).toEqual(['TMF']);
     await productChoice.click(); await page.getByRole('option', { name: '小台 MXF · 每點 $50', exact: true }).click();
-    await expect(feeField).toHaveValue('20');
+    await expect(feeField).toHaveValue('14');
     await expect(panel().getByText(/MXF 尚未保存個人費率/)).toBeVisible();
     await productChoice.click(); await page.getByRole('option', { name: '微台 TMF · 每點 $10', exact: true }).click();
     await expect(feeField).toHaveValue('12');
@@ -339,13 +339,13 @@ uvicorn.run(app, host='127.0.0.1', port=int(os.environ['RESEARCH_API_PORT']), ac
     await page.reload();
     await expect(feeField).toHaveValue('12');
     await saved.click();
-    await expect(panel().getByRole('region', { name: '回測結果' })).toContainText('每口單邊手續費 $20');
-    expect(storedRun.result.config.feePerSide).toBe(20);
+    await expect(panel().getByRole('region', { name: '回測結果' })).toContainText('每口單邊手續費 $14');
+    expect(storedRun.result.config.feePerSide).toBe(14);
     const preservedFee = await page.evaluate(async () => {
         const response = await fetch('/api/v1/research/runs');
         return (await response.json())[0].result.config.feePerSide;
     });
-    expect(preservedFee).toBe(20);
+    expect(preservedFee).toBe(14);
 
     for (const theme of ['深色', '淺色']) {
         await setTheme(theme);

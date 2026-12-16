@@ -21,15 +21,26 @@ export const isIndexFuture = (root: string): root is IndexFuture => (INDEX_FUTUR
 export const DEFAULT_FEE_PER_SIDE: Readonly<Record<FeeKey, number>> = { TXF: 14, MXF: 14, TMF: 14, STOCK_FUT: 20, OTHER_FUT: 14 };
 /** 股價類期貨期交稅率（單邊，契約價值比例）。 */
 export const INDEX_FUTURES_TAX_RATE = 0.00002;
-/** 每口單邊手續費上限，與後端 paper／自動交易驗證一致。 */
+/** 對帳單核對費率（每口單邊）上限，與後端 paper／自動交易驗證一致。 */
 export const MAX_FEE_PER_SIDE = 1000;
+/** 交易檢討手動費率（每口單邊）上限：後端以來回計，上限 100,000。 */
+export const MAX_MANUAL_FEE_PER_SIDE = 50_000;
 /** 期交稅率上限（1%）。 */
 export const MAX_FUTURES_TAX_RATE = 0.01;
 
-/** statement：已依對帳單核對；manual：使用者在費稅設定手動輸入。 */
-export type SavedFee = { perSide: number; source: 'statement' | 'manual'; updatedAt: string };
-export type FeeSetting = { perSide: number; source: SavedFee['source'] | 'default' };
-export type CostSettings = { fees: Partial<Record<FeeKey, SavedFee>>; taxRate?: number };
+/**
+ * 每個商品保存兩個互不覆寫的值：
+ * - statement：依對帳單核對的費率，paper 下單、自動交易與策略研究使用；
+ * - manual：帳務／交易檢討「費稅設定」欄位輸入的費率，只用於配對損益與 AI 交易檢討。
+ * 兩者未保存時都使用同一組預設值，因此預設情況下 paper 與交易檢討一致。
+ */
+export type SavedFee = { perSide: number; updatedAt: string };
+export type FeeSetting = { perSide: number; source: 'statement' | 'manual' | 'default' };
+export type CostSettings = {
+    fees: Partial<Record<FeeKey, { statement?: SavedFee; manual?: SavedFee }>>;
+    /** 交易檢討使用的期交稅率；paper／自動交易一律用法定稅率。 */
+    reviewTaxRate?: number;
+};
 
 const KEY = 'fubon.costs.v1';
 // 舊版設定（遷移後保留原值，不刪除）
@@ -37,8 +48,8 @@ const LEGACY_CONTRACT_FEES = 'fubon.contract-fees.v1';
 const LEGACY_FUTURES_COST = 'fubon.futuresCost.v1';
 const LEGACY_ROUND_TRIP_DEFAULT = 28, LEGACY_STOCK_ROUND_TRIP_DEFAULT = 40, LEGACY_TAX_PCT_DEFAULT = 0.002;
 
-const validFee = (value: unknown): value is number =>
-    typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_FEE_PER_SIDE;
+const validFee = (value: unknown, max: number): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= max;
 const validTaxRate = (value: unknown): value is number =>
     typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_FUTURES_TAX_RATE;
 
@@ -46,30 +57,35 @@ function readJson(key: string): unknown {
     try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; }
 }
 
+function parseSaved(raw: unknown, max: number): SavedFee | undefined {
+    const entry = raw as Partial<SavedFee> | null | undefined;
+    return entry && validFee(entry.perSide, max) && typeof entry.updatedAt === 'string' ? { perSide: entry.perSide, updatedAt: entry.updatedAt } : undefined;
+}
+
 function parseSettings(raw: unknown): CostSettings | null {
     if (!raw || typeof raw !== 'object') return null;
-    const { fees, taxRate } = raw as { fees?: unknown; taxRate?: unknown };
+    const { fees, reviewTaxRate } = raw as { fees?: unknown; reviewTaxRate?: unknown };
     const result: CostSettings = { fees: {} };
     if (fees && typeof fees === 'object') for (const key of FEE_KEYS) {
-        const entry = (fees as Record<string, unknown>)[key] as Partial<SavedFee> | null | undefined;
-        if (entry && validFee(entry.perSide) && (entry.source === 'statement' || entry.source === 'manual') && typeof entry.updatedAt === 'string')
-            result.fees[key] = { perSide: entry.perSide, source: entry.source, updatedAt: entry.updatedAt };
+        const entry = (fees as Record<string, { statement?: unknown; manual?: unknown } | null | undefined>)[key];
+        const statement = parseSaved(entry?.statement, MAX_FEE_PER_SIDE), manual = parseSaved(entry?.manual, MAX_MANUAL_FEE_PER_SIDE);
+        if (statement || manual) result.fees[key] = { ...(statement ? { statement } : {}), ...(manual ? { manual } : {}) };
     }
-    if (validTaxRate(taxRate)) result.taxRate = taxRate;
+    if (validTaxRate(reviewTaxRate)) result.reviewTaxRate = reviewTaxRate;
     return result;
 }
 
 /**
- * 從兩份舊設定組出新設定。對帳單核對的商品費率優先；費稅設定（來回）
- * 只遷移與舊預設不同的值 — 舊版每次修改都寫入整份物件，等於舊預設的
- * 欄位分不出是否為使用者輸入，而新預設本就與之相同。
+ * 從兩份舊設定組出新設定：對帳單費率成為 statement，費稅設定（來回）除以 2
+ * 成為 manual，兩者並存。費稅設定只遷移與舊預設不同的值 — 舊版每次修改都
+ * 寫入整份物件，等於舊預設的欄位分不出是否為使用者輸入，而新預設本就相同。
  */
 export function migrateLegacyCosts(contractFees: unknown, futuresCost: unknown, now = new Date().toISOString()): CostSettings {
     const result: CostSettings = { fees: {} };
     const legacy = (futuresCost && typeof futuresCost === 'object' ? futuresCost : {}) as Record<string, unknown>;
     const roundTrip = (field: string, legacyDefault: number) => {
         const value = legacy[field];
-        return typeof value === 'number' && value !== legacyDefault && validFee(value / 2) ? value / 2 : undefined;
+        return typeof value === 'number' && value !== legacyDefault && validFee(value / 2, MAX_MANUAL_FEE_PER_SIDE) ? value / 2 : undefined;
     };
     const manual: Partial<Record<FeeKey, number | undefined>> = {
         TMF: roundTrip('fee_micro_per_lot', LEGACY_ROUND_TRIP_DEFAULT),
@@ -81,15 +97,15 @@ export function migrateLegacyCosts(contractFees: unknown, futuresCost: unknown, 
     };
     for (const key of FEE_KEYS) {
         const value = manual[key];
-        if (value !== undefined) result.fees[key] = { perSide: value, source: 'manual', updatedAt: now };
+        if (value !== undefined) result.fees[key] = { manual: { perSide: value, updatedAt: now } };
     }
     if (contractFees && typeof contractFees === 'object') for (const product of INDEX_FUTURES) {
         const p = (contractFees as Record<string, unknown>)[product] as { product?: unknown; feePerSide?: unknown; source?: unknown; updatedAt?: unknown } | null | undefined;
-        if (p?.product === product && validFee(p.feePerSide) && p.source === 'statement' && typeof p.updatedAt === 'string')
-            result.fees[product] = { perSide: p.feePerSide, source: 'statement', updatedAt: p.updatedAt };
+        if (p?.product === product && validFee(p.feePerSide, MAX_FEE_PER_SIDE) && p.source === 'statement' && typeof p.updatedAt === 'string')
+            result.fees[product] = { ...result.fees[product], statement: { perSide: p.feePerSide, updatedAt: p.updatedAt } };
     }
     const pct = legacy.tax_rate_pct;
-    if (typeof pct === 'number' && pct !== LEGACY_TAX_PCT_DEFAULT && validTaxRate(pct / 100)) result.taxRate = pct / 100;
+    if (typeof pct === 'number' && pct !== LEGACY_TAX_PCT_DEFAULT && validTaxRate(pct / 100)) result.reviewTaxRate = pct / 100;
     return result;
 }
 
@@ -119,42 +135,58 @@ if (typeof window !== 'undefined') window.addEventListener('storage', event => {
 
 export const useCostSettings = () => useSyncExternalStore(subscribe, getCostSettings, getCostSettings);
 
-/** 目前生效的每口單邊手續費與來源（保存值，否則預設值）。 */
-export function feeSetting(key: FeeKey, settings = getCostSettings()): FeeSetting {
-    const saved = settings.fees[key];
-    return saved ? { perSide: saved.perSide, source: saved.source } : { perSide: DEFAULT_FEE_PER_SIDE[key], source: 'default' };
-}
-
-/** 已依對帳單核對的費率；未核對（含手動輸入）回 null。 */
-export const statementFee = (key: FeeKey, settings = getCostSettings()): SavedFee | null =>
-    settings.fees[key]?.source === 'statement' ? settings.fees[key]! : null;
+/** 已依對帳單核對的費率；未核對回 null。 */
+export const statementFee = (key: FeeKey, settings = getCostSettings()): SavedFee | null => settings.fees[key]?.statement ?? null;
 export const useStatementFee = (key: FeeKey) => statementFee(key, useCostSettings());
 
-/** 期貨期交稅率設定（未設定時為股價類期貨法定稅率）。 */
-export const futuresTaxRateSetting = (settings = getCostSettings()) => settings.taxRate ?? INDEX_FUTURES_TAX_RATE;
-
-export function setFeePerSide(key: FeeKey, perSide: number, source: SavedFee['source']) {
-    if (!FEE_KEYS.includes(key) || !validFee(perSide)) throw new Error('請輸入有效的每口單邊手續費');
-    const current = getCostSettings();
-    if (current.fees[key]?.perSide === perSide && current.fees[key]?.source === source) return;
-    save({ ...current, fees: { ...current.fees, [key]: { perSide, source, updatedAt: new Date().toISOString() } } });
+/** paper 下單、自動交易與策略研究的費率：對帳單核對值，否則預設值。 */
+export function planFee(key: FeeKey, settings = getCostSettings()): FeeSetting {
+    const saved = statementFee(key, settings);
+    return saved ? { perSide: saved.perSide, source: 'statement' } : { perSide: DEFAULT_FEE_PER_SIDE[key], source: 'default' };
 }
 
-/** 清除保存值，回到預設。 */
-export function resetFee(key: FeeKey) {
-    const current = getCostSettings();
-    if (!current.fees[key]) return;
+/** 配對損益／AI 交易檢討的費率：費稅設定欄位的手動值，否則預設值（與舊版相同，不套用對帳單值）。 */
+export function reviewFee(key: FeeKey, settings = getCostSettings()): FeeSetting {
+    const saved = settings.fees[key]?.manual;
+    return saved ? { perSide: saved.perSide, source: 'manual' } : { perSide: DEFAULT_FEE_PER_SIDE[key], source: 'default' };
+}
+
+/** 交易檢討使用的期交稅率（未設定時為法定稅率）。 */
+export const reviewTaxRate = (settings = getCostSettings()) => settings.reviewTaxRate ?? INDEX_FUTURES_TAX_RATE;
+
+function setSlot(key: FeeKey, slot: 'statement' | 'manual', saved: SavedFee | undefined) {
+    const current = getCostSettings(), entry = { ...current.fees[key] };
+    if (saved) entry[slot] = saved; else delete entry[slot];
     const fees = { ...current.fees };
-    delete fees[key];
+    if (entry.statement || entry.manual) fees[key] = entry; else delete fees[key];
     save({ ...current, fees });
 }
 
-export function setFuturesTaxRate(rate: number | null) {
+/** 保存對帳單核對費率；不影響交易檢討的手動值。 */
+export function setStatementFee(key: FeeKey, perSide: number) {
+    if (!FEE_KEYS.includes(key) || !validFee(perSide, MAX_FEE_PER_SIDE)) throw new Error('請輸入有效的每口單邊手續費');
+    if (statementFee(key)?.perSide === perSide) return;
+    setSlot(key, 'statement', { perSide, updatedAt: new Date().toISOString() });
+}
+
+/** 保存交易檢討手動費率；不影響對帳單核對值。 */
+export function setManualFee(key: FeeKey, perSide: number) {
+    if (!FEE_KEYS.includes(key) || !validFee(perSide, MAX_MANUAL_FEE_PER_SIDE)) throw new Error('請輸入有效的手續費');
+    if (getCostSettings().fees[key]?.manual?.perSide === perSide) return;
+    setSlot(key, 'manual', { perSide, updatedAt: new Date().toISOString() });
+}
+
+/** 清除交易檢討手動費率，回到預設。 */
+export function resetManualFee(key: FeeKey) {
+    if (getCostSettings().fees[key]?.manual) setSlot(key, 'manual', undefined);
+}
+
+export function setReviewTaxRate(rate: number | null) {
     if (rate !== null && !validTaxRate(rate)) throw new Error('請輸入有效的期交稅率');
     const current = getCostSettings();
-    if ((current.taxRate ?? null) === rate) return;
+    if ((current.reviewTaxRate ?? null) === rate) return;
     const next = { ...current };
-    if (rate === null) delete next.taxRate; else next.taxRate = rate;
+    if (rate === null) delete next.reviewTaxRate; else next.reviewTaxRate = rate;
     save(next);
 }
 
@@ -174,8 +206,8 @@ export function sideFee(perSide: number, quantity: number): number {
     return Number(divRoundHalfUp(scaled, 100_000_000n)) / 100;
 }
 
-/** 依目前設定估算一邊的期貨手續費（元）。手續費買賣兩邊相同，來回請乘 2。 */
-export const fee = (key: FeeKey, quantity: number, settings = getCostSettings()) => sideFee(feeSetting(key, settings).perSide, quantity);
+/** 依下單費率（對帳單核對值或預設）估算一邊的期貨手續費（元）。買賣兩邊相同，來回請乘 2。 */
+export const fee = (key: FeeKey, quantity: number, settings = getCostSettings()) => sideFee(planFee(key, settings).perSide, quantity);
 
 /**
  * 一邊的期交稅：每口契約價值 × 稅率，逐口四捨五入至元，再乘口數。
@@ -208,8 +240,9 @@ export function futuresTaxRate(contract: ContractInfo | string): number {
 export function paperCostPayload(contract: { code: string; security_type: string | null }, info: { broker?: string; mode?: string } | null | undefined) {
     const product = contract.code.slice(0, 3);
     if (info?.broker !== 'fubon' || info.mode !== 'paper' || contract.security_type !== 'FUT' || !isIndexFuture(product)) return {};
-    const settings = getCostSettings(), setting = feeSetting(product, settings);
-    return { paper_cost: { fee_per_side: setting.perSide, tax_rate: futuresTaxRateSetting(settings), fee_source: setting.source === 'statement' ? 'statement' as const : 'assumed' as const } };
+    // 稅率固定用法定稅率，不受交易檢討的稅率欄位影響
+    const setting = planFee(product);
+    return { paper_cost: { fee_per_side: setting.perSide, tax_rate: INDEX_FUTURES_TAX_RATE, fee_source: setting.source === 'statement' ? 'statement' as const : 'assumed' as const } };
 }
 
 export type TradeReviewCostPayload = {
@@ -219,13 +252,13 @@ export type TradeReviewCostPayload = {
 
 /** 交易檢討／配對損益的費稅設定（後端以每口來回、稅率百分比計）。 */
 export function tradeReviewCostPayload(settings = getCostSettings()): TradeReviewCostPayload {
-    const roundTrip = (key: FeeKey) => feeSetting(key, settings).perSide * 2;
+    const roundTrip = (key: FeeKey) => reviewFee(key, settings).perSide * 2;
     return {
         fee_per_lot: roundTrip('OTHER_FUT'),
         fee_micro_per_lot: roundTrip('TMF'),
         fee_stock_per_lot: roundTrip('STOCK_FUT'),
         fee_index_per_lot: { TXF: roundTrip('TXF'), MXF: roundTrip('MXF'), TMF: roundTrip('TMF') },
-        tax_rate_pct: futuresTaxRateSetting(settings) * 100,
+        tax_rate_pct: reviewTaxRate(settings) * 100,
     };
 }
 let reviewFor: CostSettings | undefined, reviewPayload: TradeReviewCostPayload | undefined;

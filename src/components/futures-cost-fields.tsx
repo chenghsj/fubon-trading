@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import {
-    feeSetting, futuresTaxRateSetting, resetFee, setFeePerSide, setFuturesTaxRate, useCostSettings, type FeeKey,
+    resetManualFee, reviewFee, reviewTaxRate, setManualFee, setReviewTaxRate, useCostSettings, type FeeKey,
 } from '../lib/costs';
 import * as s from './fubon-api-panel.css';
 
-// 設定以每口單邊保存（與 paper、策略研究共用），這裡沿用來回金額顯示
+// 只影響配對損益與 AI 交易檢討；paper 與自動交易使用對帳單核對費率或預設值。
+// 以每口單邊保存，這裡沿用來回金額顯示
 const feeFields: { key: FeeKey; label: string }[] = [
     { key: 'TXF', label: '臺指手續費（元／口，來回）' },
     { key: 'MXF', label: '小台手續費（元／口，來回）' },
@@ -54,14 +55,14 @@ export function FuturesCostFields() {
                 <CostInput
                     key={key}
                     label={label}
-                    value={feeSetting(key, settings).perSide * 2}
-                    onCommit={next => next === null ? resetFee(key) : setFeePerSide(key, next / 2, 'manual')}
+                    value={reviewFee(key, settings).perSide * 2}
+                    onCommit={next => next === null ? resetManualFee(key) : setManualFee(key, next / 2)}
                 />
             ))}
             <CostInput
                 label="期交稅率（%，單邊）"
-                value={futuresTaxRateSetting(settings) * 100}
-                onCommit={next => setFuturesTaxRate(next === null ? null : next / 100)}
+                value={reviewTaxRate(settings) * 100}
+                onCommit={next => setReviewTaxRate(next === null ? null : next / 100)}
             />
         </div>
     );

@@ -6,7 +6,7 @@ import { Textarea } from './ui/textarea';
 import { IntradayResearchResults } from './intraday-research-results';
 import { ContractFeeNote } from './contract-fee-note';
 import { IntradayLearningPanel } from './intraday-learning-panel';
-import { feeKeyFor, feeSetting, statementFee, useCostSettings, useStatementFee } from '../lib/costs';
+import { DEFAULT_FEE_PER_SIDE, feeKeyFor, planFee, useStatementFee } from '../lib/costs';
 import { apiGet } from '../lib/api';
 import { fubonPost as researchPost } from '../lib/fubon-api-detail';
 import { DEFAULT_RESEARCH_CONFIG, type ResearchComparison, type ResearchConfig, type ResearchDataset } from '../lib/intraday-research';
@@ -36,14 +36,14 @@ export function IntradayResearchPanel() {
     const [start, setStart] = useState(day(10)), [end, setEnd] = useState(day(1));
     const [basket, setBasket] = useState('2330,40\n2454,4\n2317,2\n2881,1');
     const [weightDate, setWeightDate] = useState(day());
-    const [config, setConfig] = useState<ResearchConfig>(() => { const fee = statementFee('TMF'); return { ...DEFAULT_RESEARCH_CONFIG, feePerSide: fee?.perSide ?? feeSetting('TMF').perSide, feeSource: fee ? 'statement' as const : 'assumed' as const }; });
+    const [config, setConfig] = useState<ResearchConfig>(() => { const fee = planFee('TMF'); return { ...DEFAULT_RESEARCH_CONFIG, feePerSide: fee.perSide, feeSource: fee.source === 'statement' ? 'statement' as const : 'assumed' as const }; });
     const [dataset, setDataset] = useState<ResearchDataset | null>(null);
     const [result, setResult] = useState<ResearchComparison | null>(null);
     const [stats, setStats] = useState<DatabaseStats | null>(null);
     const [records, setRecords] = useState<SavedRun[]>([]);
     const [latest, setLatest] = useState<Latest | null>(null);
     const [busy, setBusy] = useState(''), [error, setError] = useState('');
-    const feeKey = feeKeyFor(product), fee = useStatementFee(feeKey), fallbackFee = feeSetting(feeKey, useCostSettings()).perSide;
+    const feeKey = feeKeyFor(product), fee = useStatementFee(feeKey), fallbackFee = DEFAULT_FEE_PER_SIDE[feeKey];
     useEffect(() => {
         setConfig(old => ({ ...old, feePerSide: fee?.perSide ?? fallbackFee, feeSource: fee ? 'statement' : 'assumed' }));
         setResult(null);

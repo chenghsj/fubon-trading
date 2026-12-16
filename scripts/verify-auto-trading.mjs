@@ -341,7 +341,7 @@ uvicorn.run(app,host='127.0.0.1',port=int(os.environ['AUTO_API_PORT']),access_lo
     await versionChoice.click(); await page.getByRole('option', { name: 'V1 固定停損', exact: true }).click();
     await panel().getByLabel('每口單邊手續費 NT$', { exact: true }).fill('12');
     await button('依對帳單保存費率').click();
-    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('fubon.contract-fees.v1')).TMF)).toMatchObject({ feePerSide: 12, source: 'statement' });
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('fubon.costs.v1')).fees.TMF.statement)).toMatchObject({ perSide: 12 });
     await page.reload(); await see('尚未啟動');
     await expect(panel().getByLabel('每口單邊手續費 NT$', { exact: true })).toHaveValue('12');
     await prepare();
