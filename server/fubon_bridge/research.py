@@ -168,6 +168,21 @@ def normalize(rows, start, end):
     return sorted(result.values(), key=lambda b: b["time"])
 
 
+def _enable_wal(db, timeout=20):
+    # SQLite may return SQLITE_BUSY for the journal-mode switch without calling the
+    # busy handler (e.g. another store or process opening the same new database),
+    # so the connection timeout alone does not cover it.
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
 class ResearchStore:
     def __init__(self, path):
         self.path = Path(path)
@@ -183,7 +198,7 @@ class ResearchStore:
             # Initialize once; regular reads need neither DDL nor another WAL transition.
             with self._schema_lock:
                 if not self._initialized:
-                    db.execute("PRAGMA journal_mode=WAL")
+                    _enable_wal(db)
                     db.executescript("""
             CREATE TABLE IF NOT EXISTS research_bars (
                 source TEXT, kind TEXT, symbol TEXT, month TEXT, session TEXT, time INTEGER,
