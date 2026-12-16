@@ -69,55 +69,134 @@ export function wheelScaleEnabled(handleScale: boolean | { mouseWheel?: boolean 
 
 /** 拖曳圖表時，垂直位移達到這個像素數才算「上下拖過」、保留手動價格軸。 */
 export const PAN_VERTICAL_COMMIT_PX = 4;
+/**
+ * lightweight-charts 判定「按下後移動」為拖曳而非點擊的曼哈頓距離
+ * （CancelClickManhattanDistance）。沒到這個距離圖表根本沒平移。
+ */
+export const PAN_DRAG_START_PX = 5;
 
 /**
  * 拖曳平移主圖時的價格軸自動縮放（TradingView 手感）。
  *
- * lightweight-charts 在價格軸「自動」時完全忽略垂直拖曳，而且只在第一個
- * 移動事件決定要不要一起捲動價格軸 — 中途才關掉自動，這次拖曳仍然上下
- * 不動。所以第一下移動就先關掉自動（freeze）；放開時若垂直位移沒超過
- * 門檻（純左右拖），再把自動還回去（restore），價格區間照舊跟著行情。
- * 只在按下時價格軸為「自動」才 begin；純狀態機，方便測試。
+ * lightweight-charts 在價格軸「自動」時完全忽略垂直拖曳，而且只在拖曳開始
+ * 時決定要不要一起捲動價格軸 — 中途才關掉自動，這次拖曳仍然上下不動。
+ * 所以第一下移動就先關掉自動（move 回 true）；結束時（end）若圖表沒真的
+ * 進入拖曳（點擊抖動），或垂直位移沒超過門檻（純左右拖），就把自動還回去，
+ * 價格區間照舊跟著行情。只在按下時價格軸為「自動」才 begin；純狀態機。
  */
 export class PanAutoScaleTracker {
     private start: { x: number; y: number } | null = null;
     private frozen = false;
+    private dragging = false;
     private vertical = false;
 
-    constructor(private readonly commitPx = PAN_VERTICAL_COMMIT_PX) {}
+    constructor(
+        private readonly commitPx = PAN_VERTICAL_COMMIT_PX,
+        private readonly dragStartPx = PAN_DRAG_START_PX,
+    ) {}
 
     begin(x: number, y: number): void {
+        this.reset();
         this.start = { x, y };
-        this.frozen = false;
-        this.vertical = false;
     }
 
     /** 回傳 true：呼叫端現在就要關掉自動縮放（每次拖曳最多一次）。 */
     move(x: number, y: number): boolean {
         const s = this.start;
         if (!s || (x === s.x && y === s.y)) return false;
-        if (Math.abs(y - s.y) >= this.commitPx) this.vertical = true;
+        const dx = Math.abs(x - s.x);
+        const dy = Math.abs(y - s.y);
+        if (dx + dy >= this.dragStartPx) this.dragging = true;
+        if (dy >= this.commitPx) this.vertical = true;
         if (this.frozen) return false;
         this.frozen = true;
         return true;
     }
 
-    /** 回傳 true：這次只是左右拖，呼叫端要把自動縮放還回去。 */
+    /**
+     * 結束這次追蹤（放開、放開事件遺失、拖曳被別的互動接手都走這裡）。
+     * 回傳 true：自動縮放是這次關掉的、且不算上下拖過，呼叫端要還原。
+     */
     end(): boolean {
-        const restore = this.frozen && !this.vertical;
-        this.cancel();
+        const restore = this.frozen && !(this.dragging && this.vertical);
+        this.reset();
         return restore;
     }
 
-    cancel(): void {
+    private reset(): void {
         this.start = null;
         this.frozen = false;
+        this.dragging = false;
         this.vertical = false;
     }
 
     get active(): boolean {
         return this.start !== null;
     }
+}
+
+/** attachPanAutoScale 需要的圖表操作（抽成介面方便測試）。 */
+export interface PanAutoScaleChart {
+    isAutoScale(): boolean;
+    setAutoScale(on: boolean): void;
+    /** 圖表目前是否允許按住拖曳平移 */
+    scrollEnabled(): boolean;
+    /** 按下的位置是否在主圖繪圖區 */
+    isMainPlot(e: MouseEvent): boolean;
+    /** 自動縮放狀態變了（同步「自動」鈕） */
+    changed(): void;
+}
+
+/**
+ * 把 PanAutoScaleTracker 接到滑鼠事件上，回傳解除函式。事件順序是這個
+ * 功能成立的關鍵：
+ * - mousedown 掛 host 冒泡階段：畫圖物件／委託線接手的那一下已在 capture
+ *   階段 stopPropagation，不會走到這裡。
+ * - mousemove 掛 window capture：要搶在圖表自己的 document 監聽（決定這次
+ *   拖曳要不要捲價格軸）之前關掉自動。
+ * - mouseup 掛 window 冒泡且延後還原：圖表在 mouseup 收尾捲動時若已是
+ *   「自動」會略過收尾，之後就再也捲不動價格軸 — 等它收完才還原。
+ */
+export function attachPanAutoScale(host: HTMLElement, win: Window, chart: PanAutoScaleChart): () => void {
+    const pan = new PanAutoScaleTracker();
+    let restoreTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+        if (!pan.active || !pan.end()) return;
+        if (restoreTimer !== null) clearTimeout(restoreTimer);
+        restoreTimer = setTimeout(() => {
+            restoreTimer = null;
+            chart.setAutoScale(true);
+            chart.changed();
+        }, 0);
+    };
+    const onDown = (e: MouseEvent) => {
+        if (e.button !== 0) return;
+        finish(); // 上一次的放開事件遺失：照常收尾
+        if (!chart.isAutoScale() || !chart.isMainPlot(e)) return;
+        pan.begin(e.clientX, e.clientY);
+    };
+    const onMove = (e: MouseEvent) => {
+        if (!pan.active) return;
+        if ((e.buttons & 1) === 0 || !chart.scrollEnabled()) {
+            finish();
+            return;
+        }
+        if (!pan.move(e.clientX, e.clientY)) return;
+        chart.setAutoScale(false);
+        chart.changed();
+    };
+    const onUp = (e: MouseEvent) => {
+        if (e.button === 0) finish();
+    };
+    host.addEventListener('mousedown', onDown);
+    win.addEventListener('mousemove', onMove, true);
+    win.addEventListener('mouseup', onUp);
+    return () => {
+        host.removeEventListener('mousedown', onDown);
+        win.removeEventListener('mousemove', onMove, true);
+        win.removeEventListener('mouseup', onUp);
+        if (restoreTimer !== null) clearTimeout(restoreTimer);
+    };
 }
 
 /** 圖表目前是否允許按住拖曳平移（拖曳委託線／畫圖物件時會關掉 handleScroll）。 */

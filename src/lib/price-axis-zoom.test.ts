@@ -119,13 +119,28 @@ describe('PanAutoScaleTracker', () => {
         expect(t.end()).toBe(false);
     });
 
-    it('沒 begin 時忽略移動與放開；cancel 後同樣', () => {
+    it('沒 begin 時忽略移動與放開；end 之後也不再追蹤', () => {
         const t = new PanAutoScaleTracker();
         expect(t.move(1, 1)).toBe(false);
         expect(t.end()).toBe(false);
         t.begin(0, 0);
         t.move(5, 0);
-        t.cancel();
+        expect(t.end()).toBe(true);
+        expect(t.move(5, 20)).toBe(false);
+        expect(t.end()).toBe(false);
+    });
+
+    it('點擊時垂直抖動（圖表還沒判定為拖曳）結束後要還原自動', () => {
+        const t = new PanAutoScaleTracker();
+        t.begin(100, 200);
+        expect(t.move(100, 204)).toBe(true); // 曼哈頓 4 < 5：圖表當成點擊
+        expect(t.end()).toBe(true);
+    });
+
+    it('垂直 5px 已是拖曳（圖表會捲動）就保留手動價格軸', () => {
+        const t = new PanAutoScaleTracker();
+        t.begin(100, 200);
+        t.move(100, 205);
         expect(t.end()).toBe(false);
     });
 });
