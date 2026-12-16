@@ -2646,6 +2646,25 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         expect(layers().every(d => d.locked)).toBe(true);
     });
 
+    it('deletes a locked AI price layer from the object list, undoably, without unlocking other objects', async () => {
+        const api = await setup();
+        let manual!: Drawing;
+        await act(async () => {
+            manual = addDrawing('TXF', 'horizontal', [{ time: 1000, price: 100 }], DEFAULT_DRAWING_STYLE, { locked: true })!;
+            api().setAiLevels([
+                { kind: 'key', price: 25000, label: '中線' },
+                { kind: 'invalidation', price: 24800, side: 'long', label: '收盤跌破' },
+            ]);
+        });
+        const [first, second] = api().drawings.filter(d => d.aiLevel);
+        await act(async () => api().removeOne(first!.id));
+        expect(api().drawings.map(d => d.id)).toEqual([manual.id, second!.id]);
+        await act(async () => api().removeOne(manual.id));
+        expect(api().drawings.map(d => d.id)).toEqual([manual.id, second!.id]);
+        await act(async () => api().undo());
+        expect(api().drawings.filter(d => d.aiLevel)).toHaveLength(2);
+    });
+
     it('applyAiFib／clearAiFib：自動鎖定 AI 費波那契、支援替換與清除並提供單步復原', async () => {
         const api = await setup();
         // 使用者手動畫的趨勢線與手動費波那契不可被 AI 動作動到

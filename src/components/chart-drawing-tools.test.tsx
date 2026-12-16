@@ -261,6 +261,29 @@ describe('物件列表：K 棒前方／後方與 0.5px 線寬', () => {
     });
 });
 
+describe('物件列表：AI 價位刪除', () => {
+    it('鎖定的 AI 價位可單筆或整組刪除；手動鎖定物件仍停用', async () => {
+        const mk = (id: string, aiLevel?: boolean) => ({
+            id, name: id, tool: 'horizontal', anchors: [], style: DEFAULT_DRAWING_STYLE, locked: true, hidden: false,
+            createdAt: 0, updatedAt: 0, ...(aiLevel ? { aiLevel } : {}),
+        });
+        const removeOne = vi.fn();
+        const setAiLevels = vi.fn();
+        const api = {
+            objectListOpen: true, selectedIds: [], onInteraction: vi.fn(), focusChart: vi.fn(), removeOne, setAiLevels,
+            drawings: [mk('manual'), mk('ai', true)],
+        } as unknown as ChartDrawingsApi;
+        await act(async () => { view = create(createElement(ChartObjectList, { api })); });
+        const btn = (label: string) => view.root.find((n) => n.type === 'button' && n.props['aria-label'] === label);
+        expect(btn('刪除 manual').props.disabled).toBe(true);
+        expect(btn('刪除 ai').props.disabled).toBe(false);
+        await act(async () => btn('刪除 ai').props.onClick({ stopPropagation() {} }));
+        expect(removeOne).toHaveBeenCalledWith('ai');
+        await act(async () => btn('刪除整組 AI 價位').props.onClick());
+        expect(setAiLevels).toHaveBeenCalledWith(null);
+    });
+});
+
 describe('物件列表寬度調整', () => {
     function makeWindowMock() {
         const listeners = new Map<string, Set<(ev: unknown) => void>>();
