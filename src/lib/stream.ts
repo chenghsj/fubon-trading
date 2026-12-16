@@ -45,7 +45,11 @@ export interface QuoteState {
     lastDir: 1 | -1 | 0; // direction of last price move, for flash effects
     seq: number; // bumps on every update (tick or bidask)
     flashSeq: number; // bumps only on real trades (not simtrade/bidask)
+    // 累計的真實成交量：通知會合併多筆 tick，消費端用差分算量。epoch 在 store 重建時換新
+    tradeVolume?: { epoch: number; total: number };
 }
+
+let tradeVolumeEpoch = 0;
 
 type Listener = () => void;
 
@@ -193,7 +197,11 @@ function nextTickState(prev: QuoteState | undefined, tick: SseTick): QuoteState 
               ? 1
               : -1;
     const isRealTrade = !tick.simtrade && tick.volume > 0;
+    const tradeVolume = isRealTrade
+        ? { epoch: prev?.tradeVolume?.epoch ?? ++tradeVolumeEpoch, total: (prev?.tradeVolume?.total ?? 0) + tick.volume }
+        : prev?.tradeVolume;
     return {
+        ...(tradeVolume ? { tradeVolume } : {}),
         tick,
         bidask: prev?.bidask,
         index: prev?.index,
@@ -221,6 +229,7 @@ function ingestTick(tick: SseTick) {
 
 function nextBidAskState(prev: QuoteState | undefined, bidask: SseBidAsk): QuoteState {
     return {
+        ...(prev?.tradeVolume ? { tradeVolume: prev.tradeVolume } : {}),
         tick: prev?.tick,
         bidask,
         index: prev?.index,
@@ -325,6 +334,7 @@ function handleIndexQuote(raw: string) {
               ? 1
               : -1;
     quotes.set(index.code, {
+        ...(prev?.tradeVolume ? { tradeVolume: prev.tradeVolume } : {}),
         tick: prev?.tick,
         bidask: prev?.bidask,
         index,
