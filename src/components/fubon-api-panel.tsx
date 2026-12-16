@@ -5,6 +5,7 @@ import { FUBON_API_PANELS, type FubonApiPanelType } from '../lib/fubon-api-panel
 import * as s from './fubon-api-panel.css';
 import { fetchNativeAccounts, queryNative, validateNativeDraft, submitNativeAction, subscribeNativeIndex, unsubscribeNativeIndex, fetchNativeAttempts, reconcileNativeAttempt, nativeAccountKey, type PendingNativeAttempt, type NativeAccount, type NativeResult } from '../lib/native-panels';
 import { useServerInfo } from '../lib/server-info-store';
+import { brokerCapabilities } from '../lib/broker-capabilities';
 import { onStreamEvent } from '../lib/stream';
 import { todayStr } from '../lib/utils/date';
 import { usePrivacyMode, usePrivacyMoney, maskAccountId, revealText } from '../lib/privacy';
@@ -231,7 +232,7 @@ function Calendar({data}:{data:NativeResult|null}){
 }
 type Trigger={id:string;trigger:string;comparison:string;value:string};
 function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymbol,autoQuery,shared,onShared}:{type:FubonApiPanelType;tab:number;view:View;indexCode:string;onIndex:(code:string)=>void;conditionMarket:'S'|'F';initialSymbol?:string;autoQuery?:boolean}&SharedProps){
- const info=useServerInfo(),op=operations[type][tab]!;
+ const info=useServerInfo(),caps=brokerCapabilities(info),op=operations[type][tab]!;
  const cost=useTradeReviewCost(),costed=op==='futopt_matched_pnl';
  const priv=usePrivacyMode(),money=usePrivacyMoney();
  const action=type==='fuboncondition'?['condition_create','condition_tpsl','trail_create','condition_create'][tab]:type==='fubonadvanced'&&tab<2?['dualleg_place','batch_place'][tab]:undefined;
@@ -258,7 +259,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  const [liveSource,setLiveSource]=useState<'snapshot'|'stream'>('snapshot');
  const [review,setReview]=useState<Record<string,unknown>|null>(null),[live,setLive]=useState(false),[liveData,setLiveData]=useState<Record<string,unknown>|null>(null),[guid,setGuid]=useState('');
  const lease=useRef(crypto.randomUUID()),pending=useRef<AbortController|null>(null);
- const selected=accountIndex!==''?accounts[Number(accountIndex)]:undefined,modeWrites=info?.mode==='sandbox'||info?.mode==='live';
+ const selected=accountIndex!==''?accounts[Number(accountIndex)]:undefined,modeWrites=caps.brokerWrites;
  const accountKey=selected?nativeAccountKey(selected,info?.mode??'paper'):'';
  const localAttempt=useNativeAttempt(accountKey);
  const [serverAttempts,setServerAttempts]=useState<PendingNativeAttempt[]>([]),[attemptLoading,setAttemptLoading]=useState(false),[attemptError,setAttemptError]=useState(''),[checked,setChecked]=useState(false);
@@ -284,7 +285,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
   return body;
  };
  const query=async(operation=op)=>{setError('');setNotice('');pending.current?.abort();const controller=new AbortController();pending.current=controller;setLoading(true);try{const result=await queryNative(queryBody(operation),controller.signal);if(!controller.signal.aborted)setData(result);}catch(reason){if(!controller.signal.aborted)setError(reason instanceof Error?reason.message:String(reason));}finally{if(!controller.signal.aborted)setLoading(false);}};
- const autoReady=!!autoQuery&&!!accountKey&&!!info?.connected&&info.mode!=='demo'&&!!values.start&&!!values.end&&values.start<=values.end;
+ const autoReady=!!autoQuery&&!!accountKey&&!!info?.connected&&!caps.syntheticData&&!!values.start&&!!values.end&&values.start<=values.end;
  // 延遲半秒，避免輸入日期的中途值各送一次查詢
  useEffect(()=>{if(!autoReady)return;const timer=setTimeout(()=>void query(),500);return()=>clearTimeout(timer);},[autoReady,accountKey,values.start,values.end,costed&&cost]);
  // 費稅設定改變時舊結果不再適用
@@ -323,7 +324,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  {costed&&<FuturesCostFields/>}
  {type==='fuboncondition'&&tab!==2&&<section className={s.section} aria-label='觸發條件草稿'><strong>觸發條件</strong>{triggers.map((row,index)=><div className={s.condition} key={row.id}><QueryField field={{label:`條件 ${index+1}`,options:['成交價','累計成交量']}} value={row.trigger==='MatchedPrice'?'成交價':'累計成交量'} onChange={value=>{setTriggers(old=>old.map(item=>item.id===row.id?{...item,trigger:value==='成交價'?'MatchedPrice':'TotalQuantity'}:item));setReview(null);}}/><QueryField field={{label:'比較',options:['≥','≤','>','<']}} value={Object.entries({GreaterThanOrEqual:'≥',LessThanOrEqual:'≤',GreaterThan:'>',LessThan:'<'}).find(([key])=>key===row.comparison)?.[1]??'≥'} onChange={value=>{setTriggers(old=>old.map(item=>item.id===row.id?{...item,comparison:({'≥':'GreaterThanOrEqual','≤':'LessThanOrEqual','>':'GreaterThan','<':'LessThan'}[value]??'GreaterThanOrEqual')}:item));setReview(null);}}/><QueryField field={{label:'門檻',type:'number'}} value={row.value} onChange={value=>{setTriggers(old=>old.map(item=>item.id===row.id?{...item,value}:item));setReview(null);}}/><Button size='compact' variant='ghost' disabled={triggers.length===1} aria-label={`刪除條件 ${index+1}`} onClick={()=>{setTriggers(triggers.filter(item=>item.id!==row.id));setReview(null);}}>移除</Button></div>)}<Button size='compact' variant='outline' disabled={triggers.length>=5} onClick={()=>{setTriggers([...triggers,{id:crypto.randomUUID(),trigger:'MatchedPrice',comparison:'GreaterThanOrEqual',value:''}]);setReview(null);}}>新增條件</Button><span className={s.muted}>使用券商原生多條件規則；未提供未確認的 AND／OR 選項。</span></section>}
  {action==='batch_place'&&<section className={s.section} aria-label='批次委託草稿'><Button size='compact' variant='outline' disabled={batch.length>=50} onClick={()=>{setBatch([...batch,{symbol:symbol,side:choices[values.side??'買進'],quantity:Number(values.quantity),price:Number(values.price)}]);setReview(null);}}>加入本機批次草稿</Button>{batch.map((row,i)=><div key={i}>{String(row.symbol)} · {row.side==='Buy'?'買進':'賣出'} · {text(nativeDisplay(row.quantity,'quantity',priv,money,true))} 股 · {text(nativeDisplay(row.price,'price',priv,money,true))} 元 <Button size='compact' variant='ghost' onClick={()=>{setBatch(batch.filter((_,index)=>index!==i));setReview(null);}}>移除此筆</Button></div>)}<span className={s.muted}>批次不保證全成全敗；每筆券商回應個別保留。</span></section>}
- <div className={s.actions}><Button size='sm' variant='outline' disabled={loading||sending||info?.mode==='demo'||!info?.connected} title={info?.mode==='demo'?'展示模式無券商資料，請先連接 Paper 行情':undefined} onClick={()=>void query()}>{loading?'查詢中…':action?'查詢券商紀錄':'查詢資料'}</Button>
+ <div className={s.actions}><Button size='sm' variant='outline' disabled={loading||sending||caps.syntheticData||!info?.connected} title={caps.syntheticData?'展示模式無券商資料，請先連接 Paper 行情':undefined} onClick={()=>void query()}>{loading?'查詢中…':action?'查詢券商紀錄':'查詢資料'}</Button>
  {op==='index_quote'&&<Button size='sm' variant={live?'secondary':'outline'} disabled={!symbol} onClick={()=>{setError('');setLiveData(null);setLive(!live);}}>{live?'停止訂閱':'訂閱指數'}</Button>}
  {action&&<><Button size='sm' variant='outline' disabled={sending} onClick={()=>void validate()}>檢核草稿</Button><Button size='sm' disabled={!canWrite||sending} title={canWrite?'先核對再送出':'Paper／展示模式不送券商'} onClick={()=>prepare()}>核對券商送出內容</Button></>}
  <a className={s.muted} href={base+view.path} target='_blank' rel='noreferrer'>官方文件 <ExternalLink size={11} style={{display:'inline'}}/></a></div>
@@ -349,7 +350,7 @@ export function FubonAccountQuery({tab,shared,onShared}:{tab:number}&SharedProps
 }
 export function FubonApiPanel({type,initialSymbol}:{type:FubonApiPanelType;initialSymbol?:string}){
  const info=useServerInfo(),[tab,setTab]=useState(0),[indexCode,setIndexCode]=useState(''),[conditionMarket,setConditionMarket]=useState<'S'|'F'>('S'),tabs=views[type],view=tabs[tab]??tabs[0]!;
- if(info?.broker!=='fubon'||info.native_panel_api!==1)return <div className={s.root} role='status'>原生面板需要新版富邦 API 服務，請先更新服務後重新連線。</div>;
+ if(!brokerCapabilities(info).nativePanels)return <div className={s.root} role='status'>原生面板需要新版富邦 API 服務，請先更新服務後重新連線。</div>;
  const groups=tabGroups[type],tabButton=(index:number,label:string)=><Button key={index} size='compact' variant={tab===index?'secondary':'ghost'} aria-pressed={tab===index} onClick={()=>setTab(index)}>{label}</Button>;
  return <div className={s.root} data-api-panel={type}><nav className={groups?s.tabGroups:s.tabs} aria-label={`${FUBON_API_PANELS[type].label}功能`}>{groups?groups.map(group=><div key={group.label} className={s.tabGroup} role='group' aria-label={group.label}><span className={s.tabGroupLabel}>{group.label}</span><div className={s.tabs}>{group.items.map(item=>tabButton(item.tab,item.label))}</div></div>):tabs.map((item,index)=>tabButton(index,item.title))}</nav>{type==='fuboncondition'&&tab!==3&&<label className={s.label}>條件商品<select className={s.input} value={conditionMarket} onChange={e=>setConditionMarket(e.target.value as 'S'|'F')}><option value='S'>股票</option><option value='F'>期貨</option></select></label>}<NativeView key={`${type}:${tab}:${conditionMarket}:${info?.instance_id}:${initialSymbol??''}`} initialSymbol={initialSymbol} conditionMarket={conditionMarket} type={type} tab={tab} view={view} indexCode={indexCode} onIndex={code=>{setIndexCode(code);setTab(1);}}/></div>;
 }

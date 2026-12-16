@@ -3,6 +3,7 @@
 // 預設關閉；只存在這個瀏覽器，刻意不納入設定備份。
 import { useSyncExternalStore } from 'react';
 import { knownServerInfo } from './server-info-store';
+import { brokerCapabilities } from './broker-capabilities';
 
 const KEY = 'sj-fubon-click-no-confirm';
 const listeners = new Set<() => void>();
@@ -34,8 +35,7 @@ export function useClickNoConfirm(): boolean {
 
 /** 開關開著，而且確定目前是富邦正式交易（模式不明一律不算）。 */
 export function clickNoConfirmActive(): boolean {
-    const info = knownServerInfo();
-    return getClickNoConfirm() && info?.broker === 'fubon' && info.mode === 'live';
+    return getClickNoConfirm() && brokerCapabilities(knownServerInfo()).clickNoConfirm;
 }
 
 // 確認視窗原本一次只開一筆，順帶擋住連點；免確認時由這裡擋（每個視窗各自一把鎖）

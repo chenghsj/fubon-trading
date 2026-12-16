@@ -2,7 +2,6 @@ import { getTradingState, subscribeTradingState } from '../lib/trading-state';
 import { ZoneLayer, type ZoneLayerItem } from '../lib/chart-zone-layer';
 import { msUntilClosed } from '../lib/chart-structures';
 import { Button } from '@/components/ui/button';
-import { isFubonBroker, FUBON_AUTOMATION_UNAVAILABLE } from '../lib/fubon-support';
 import { brokerExitBlock, planBrokerExit } from '../lib/broker-exit';
 import { BrokerExitDialog, type BrokerExitDraft } from './broker-exit-dialog';
 import { trySendBrokerExit } from '../lib/broker-exit-direct';
@@ -143,6 +142,7 @@ import {
 } from '../lib/price-band';
 import { notify, placeQuickOrder } from '../lib/trade';
 import { captureServerMode, knownServerInfo } from '../lib/server-info-store';
+import { brokerCapabilities } from '../lib/broker-capabilities';
 import { creditEnquireCond, creditSideBlocks, creditStatus, prepareCreditOrder, useCreditEnquire, type CreditCheck } from '../lib/credit-eligibility';
 import { creditLabel } from '../lib/odd-lot';
 import { octypeLabel, quickOrderNote } from '../lib/order-conditions';
@@ -822,7 +822,7 @@ export function CandleChart({
             // alerts stay on the round-lot price; odd-lot stops/takes decide
             // their side from the odd-lot trade price they will fire on
             const ref = m !== 'alert' && odd ? oddLast
-                : isFubonBroker() && lastPriceCodeRef.current !== c.code ? null : last;
+                : brokerCapabilities(knownServerInfo()).brokerExits && lastPriceCodeRef.current !== c.code ? null : last;
             if (ref === null) {
                 notify({
                     kind: 'err',
@@ -850,7 +850,7 @@ export function CandleChart({
                 notify({ kind: 'err', title: '無法掛觸價單', body: exitBlock });
                 return;
             }
-            if (isFubonBroker()) {
+            if (brokerCapabilities(knownServerInfo()).brokerExits) {
                 // 本機觸價引擎在富邦停用：改建立券商端條件單，不落到 addTrigger
                 const block = brokerExitBlock(c, market, settings.lot, knownServerInfo());
                 const plan = block ? { error: block } : planBrokerExit(m as 'stop' | 'take', market, price, ref);
@@ -2446,9 +2446,9 @@ export function CandleChart({
     const modeHintEl = shownMode !== 'observe' ? (
         <div className={styles.hintSlot}>
             <div className={styles.modeHint} style={hintMaxWidth}>
-                交易模式 · {isFubonBroker() && (shownMode === 'stop' || shownMode === 'take')
+                交易模式 · {brokerCapabilities(knownServerInfo()).brokerExits && (shownMode === 'stop' || shownMode === 'take')
                     ? `點擊價位 → 設定${shownMode === 'stop' ? '停損' : '停利'}（建立富邦券商條件單，${exitNoConfirm
-                        && (knownServerInfo()?.mode === 'live' || knownServerInfo()?.mode === 'sandbox')
+                        && brokerCapabilities(knownServerInfo()).brokerWrites
                         ? '免確認：點下去立即送出' : '送出前會再確認'}）`
                     : chartModeHint(shownMode, orderSettings, orderMarket ?? 'S')}
                 {/* 鎖定時點在委託線上會被吃掉不下單，先講清楚免得挪一下就在旁邊價位下單 */}
@@ -2652,9 +2652,11 @@ export function CandleChart({
                         : m.key === 'sell' ? creditSides.sell
                             : m.key === 'stop' || m.key === 'take' ? exitBlocked : null;
                     const exitKey = m.key === 'stop' || m.key === 'take';
-                    const ruleBlocked = !isFubonBroker() ? (exitKey ? warrantExitBlock : null)
-                        : m.key === 'alert' ? FUBON_AUTOMATION_UNAVAILABLE
-                            : exitKey ? brokerExitBlock(contract, orderMarket, orderSettings.lot, knownServerInfo()) : null;
+                    const caps = brokerCapabilities(knownServerInfo());
+                    const ruleBlocked = m.key === 'alert' ? caps.automationBlock
+                        : !exitKey ? null
+                            : caps.brokerExits ? brokerExitBlock(contract, orderMarket, orderSettings.lot, knownServerInfo())
+                                : warrantExitBlock;
                     const off = (!!blocked && creditApplies) || !!ruleBlocked;
                     return (
                     <Button size="compact" variant="outline"

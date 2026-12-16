@@ -7,6 +7,7 @@ import { isOddLot, riskLots } from './odd-lot';
 import { secretMoney } from './privacy';
 import type { StockOrderLot } from './types/order';
 import { knownServerInfo, subscribeServerInfo } from './server-info-store';
+import { brokerCapabilities } from './broker-capabilities';
 
 export interface RiskSettings {
     enabled: boolean; // master switch for the rules below
@@ -102,9 +103,8 @@ type EffectiveRiskSettings = RiskSettings & { manualConfirmationRequired?: true 
 let liveSettings: EffectiveRiskSettings | undefined;
 let liveSource: RiskSettings | undefined;
 export function getRiskSettings(): EffectiveRiskSettings {
-    const info = knownServerInfo();
     // An unknown environment must pass the dialog's fresh /info check too.
-    if (!info || info.broker === 'fubon' && (!info.mode || info.mode === 'live')) {
+    if (brokerCapabilities(knownServerInfo()).manualConfirmForced) {
         if (liveSource !== settings) {
             liveSettings = { ...settings, confirmManualOrders: true, manualConfirmationRequired: true };
             liveSource = settings;

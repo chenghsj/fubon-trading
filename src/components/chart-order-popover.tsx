@@ -1,4 +1,5 @@
-import { isFubonBroker } from '../lib/fubon-support';
+import { knownServerInfo } from '../lib/server-info-store';
+import { brokerCapabilities } from '../lib/broker-capabilities';
 import { setExitNoConfirm, useExitNoConfirm } from '../lib/broker-exit-prefs';
 import { Button } from '@/components/ui/button';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
@@ -267,7 +268,7 @@ export function ChartOrderButton({
                 orderType: rows.orderType,
                 octype: rows.octype,
                 exitText: chartExitText(settings, market),
-                ...(isFubonBroker() ? { exitNoConfirm: { on: exitNoConfirm, onToggle: setExitNoConfirm } } : {}),
+                ...(brokerCapabilities(knownServerInfo()).brokerExits ? { exitNoConfirm: { on: exitNoConfirm, onToggle: setExitNoConfirm } } : {}),
                 ...(credit ? { credit } : {}),
                 defaultNote: `新開的${market === 'F' ? '期貨' : '股票'}圖表使用這組設定（不含帳號）`,
                 qtyLabel: '圖表下單數量',

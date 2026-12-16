@@ -16,6 +16,7 @@ import { observeTradeResponse } from './trade-observations';
 import { noteStockOrderConditions } from './stock-order-conditions';
 import { beginServerInfoRequest, knownServerInfo, observeServerInfo } from './server-info-store';
 import { paperCostPayload } from './costs';
+import { brokerCapabilities } from './broker-capabilities';
 // src/lib/shioaji.ts
 
 import { accountFor, getAccountState } from './account-store';
@@ -372,7 +373,7 @@ async function warrantSourceAvailable(opts?: { signal?: AbortSignal }) {
     if (opts?.signal?.aborted) throw new DOMException('搜尋已取消', 'AbortError');
     const info = knownServerInfo() ?? await fetchInfo(opts);
     if (opts?.signal?.aborted) throw new DOMException('搜尋已取消', 'AbortError');
-    return info.broker !== 'fubon';
+    return brokerCapabilities(info).warrantCatalog;
 }
 
 export async function fetchWarrants(

@@ -38,6 +38,7 @@ import {
     unsignedAccountTitle,
 } from '../lib/account-signing';
 import { useServerInfo } from '../lib/server-info-store';
+import { brokerCapabilities } from '../lib/broker-capabilities';
 import {
     HEADER_ITEMS,
     setHeaderItem,
@@ -578,7 +579,7 @@ function RiskSection() {
 }
 
 function AgentSection() {
-    const isFubon = useServerInfo()?.broker === 'fubon';
+    const serverKeyStore = brokerCapabilities(useServerInfo()).serverKeyStore;
     const [enabled, setEnabled] = useState(isAgentHarnessEnabled());
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
@@ -606,7 +607,7 @@ function AgentSection() {
 
     return (
         <>
-            {isFubon && (
+            {serverKeyStore && (
                 <Tabs defaultValue="cli">
                     <TabsList aria-label="AI 引擎設定分類">
                         <TabsTrigger value="cli">CLI 登入</TabsTrigger>
@@ -625,7 +626,7 @@ function AgentSection() {
                     </TabsContent>
                 </Tabs>
             )}
-            {isFubon && <Separator />}
+            {serverKeyStore && <Separator />}
             {isTauri ? (
                 <>
                     <span className={hud.settingLabel}>Agent Harness</span>

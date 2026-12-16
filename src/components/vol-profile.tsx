@@ -14,6 +14,7 @@ import * as panel from './panel.css';
 import * as styles from './vol-profile.css';
 import { AsyncStatus } from './async-status';
 import { useServerInfo } from '../lib/server-info-store';
+import { brokerCapabilities } from '../lib/broker-capabilities';
 import { FubonVolProfile } from './fubon-vol-profile';
 
 interface Level {
@@ -35,8 +36,7 @@ function addTo(profile: Profile, price: number, vol: number, tickType: number) {
 }
 
 export function VolProfile({ contract }: { contract: ContractBase }) {
-    const info = useServerInfo();
-    return info?.broker === 'fubon' ? <FubonVolProfile contract={contract} /> : <TickVolProfile contract={contract} />;
+    return brokerCapabilities(useServerInfo()).nativeMarketData ? <FubonVolProfile contract={contract} /> : <TickVolProfile contract={contract} />;
 }
 
 function TickVolProfile({ contract }: { contract: ContractBase }) {

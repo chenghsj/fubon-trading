@@ -20,6 +20,7 @@ import { CatalogRetryAlert } from './catalog-retry-alert';
 import * as panel from './panel.css';
 import { UnderlyingPicker } from './underlying-picker';
 import { useServerInfo } from '../lib/server-info-store';
+import { brokerCapabilities } from '../lib/broker-capabilities';
 
 const STOCK_FUTURE_UNDERLYING = 'sj-pro-stock-future-underlying';
 
@@ -38,7 +39,7 @@ export function StockFuturesPanel({
     onAdd: (contract: ContractInfo) => Promise<unknown>;
     contract?: ContractInfo | null;
 }) {
-    const fubon = useServerInfo()?.broker === 'fubon';
+    const continuousAliases = brokerCapabilities(useServerInfo()).continuousAliases;
     const [underlying, setUnderlying] = useState<StockMeta | null>(null);
     const [contracts, setContracts] = useState<ContractInfo[]>([]);
     const [mode, setMode] = useState<'continuous' | 'all'>('continuous');
@@ -110,7 +111,7 @@ export function StockFuturesPanel({
             mode === 'continuous'
                 ? contracts.filter((contract) => /R[12]$/.test(contract.code))
                 : contracts.filter((contract) => !/R[12]$/.test(contract.code));
-        if (fubon && mode === 'continuous') {
+        if (!continuousAliases && mode === 'continuous') {
             const perRoot = new Map<string, number>();
             rows = [...contracts].filter(row => !row.target_code && !!row.delivery_month)
                 .sort((a, b) => (a.delivery_month ?? '').localeCompare(b.delivery_month ?? ''))
@@ -127,7 +128,7 @@ export function StockFuturesPanel({
                 aliasRank(a) - aliasRank(b) ||
                 (a.delivery_month ?? '').localeCompare(b.delivery_month ?? ''),
         );
-    }, [contracts, mode, fubon]);
+    }, [contracts, mode, continuousAliases]);
 
     const { snapshots: snapshots, refresh: refreshQuotes, loading: quotesLoading, error: quotesError } = useLiveSnapshots(visible.slice(0, 40));
 

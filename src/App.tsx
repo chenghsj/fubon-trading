@@ -52,8 +52,8 @@ import { OrderTicket } from './components/order-ticket';
 import { PanelChrome } from './components/panel-chrome';
 import { PanelErrorBoundary } from './components/panel-error-boundary';
 import { PanelLibrary } from './components/panel-library';
-import { panelUnavailable } from './lib/fubon-support';
-import { useServerInfo } from './lib/server-info-store';
+import { panelUnavailable } from './lib/broker-capabilities';
+import { knownServerInfo, useServerInfo } from './lib/server-info-store';
 import { isFubonApiPanel } from './lib/fubon-api-panels';
 import { FubonApiPanel } from './components/fubon-api-panel';
 import * as libraryStyles from './components/panel-library.css';
@@ -291,9 +291,7 @@ function BlockBody({
     const serverInfo = useServerInfo();
     if (!serverInfo) return <div className={styles.blockPlaceholder}>讀取服務功能…</div>;
     if (isFubonApiPanel(block.type)) return <FubonApiPanel key={block.type} type={block.type} />;
-    const unavailable = panelUnavailable(block.type, serverInfo)
-        ?? (serverInfo.broker === 'fubon' && contract?.security_type === 'OPT' && ['ticket', 'flash', 'grid'].includes(block.type)
-            ? '富邦選擇權交易級距尚未完成；此商品目前僅供唯讀行情' : undefined);
+    const unavailable = panelUnavailable(block.type, serverInfo, contract);
     if (unavailable) {
         return <div className={styles.blockPlaceholder} data-panel-unavailable={block.type} role='status'>
             未支援：{unavailable}
@@ -832,9 +830,7 @@ function PopoutView({
     const quickOrderMessage = quickOrderBlockMessage(contract?.security_type, type);
 
     const serverInfo = useServerInfo();
-    const unavailable = panelUnavailable(type, serverInfo)
-        ?? (serverInfo?.broker === 'fubon' && contract?.security_type === 'OPT' && ['ticket', 'flash', 'grid'].includes(type)
-            ? '富邦選擇權交易級距尚未完成；此商品目前僅供唯讀行情' : undefined);
+    const unavailable = panelUnavailable(type, serverInfo, contract);
     let body: React.ReactNode = <BlockPlaceholder />;
     if (!serverInfo) body = <div className={styles.blockPlaceholder}>讀取服務功能…</div>;
     else if (isFubonApiPanel(type)) body = <FubonApiPanel key={type} type={type} />;
@@ -1280,7 +1276,7 @@ function MainApp() {
 
     const addBlock = useCallback(
         (type: BlockType) => {
-            if (panelUnavailable(type)) return;
+            if (panelUnavailable(type, knownServerInfo())) return;
             const meta = BLOCK_META[type];
             if (
                 meta.singleton &&

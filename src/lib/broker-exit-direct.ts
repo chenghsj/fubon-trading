@@ -3,6 +3,7 @@ import { brokerExitBody, exitAlreadyCrossed } from './broker-exit';
 import type { BrokerExitDraft } from '../components/broker-exit-dialog';
 import { fetchNativeAccounts, submitNativeAction, validateNativeDraft } from './native-panels';
 import { knownServerInfo } from './server-info-store';
+import { brokerCapabilities } from './broker-capabilities';
 import { notify } from './trade';
 import { dateStrOffset } from './utils/kbars';
 import { fmtPrice } from './utils/format';
@@ -18,7 +19,7 @@ export async function trySendBrokerExit(
 ): Promise<boolean> {
     const info = knownServerInfo();
     const mode = info?.mode, instance = info?.instance_id;
-    if (!getExitNoConfirm() || !instance || (mode !== 'sandbox' && mode !== 'live')) return false;
+    if (!getExitNoConfirm() || !instance || !mode || !brokerCapabilities(info).brokerWrites) return false;
     const session = draft.market === 'S' ? 'regular' : draft.session;
     if (!session || !draft.account) return false;
     const title = draft.kind === 'stop' ? '停損' : '停利';
