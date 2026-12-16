@@ -159,6 +159,9 @@ it('index amount follows AmountSum: resends, missing Amount, missing AmountSum, 
     expect(await next({ ...quoteIdx('13:20:15.000000', '46821.90', '300000000', '0'), AmountSum: undefined })).toBe(300_000_000);
     // 下一筆又帶 AmountSum：上一筆的 Amount 已推進基準，不會重算（645.45+3+2=645.95 億）
     expect(await next(quoteIdx('13:20:20.000000', '46821.00', '200000000', '645950000000'))).toBe(200_000_000);
+    // AmountSum 為 0（只帶漲跌家數）：當成沒有 AmountSum，基準不歸零，下一筆不會暴增
+    expect(await next(quoteIdx('13:20:25.000000', '46821.00', '0', '0'))).toBe(0);
+    expect(await next(quoteIdx('13:20:30.000000', '46821.50', '100000000', '646050000000'))).toBe(100_000_000);
     // AmountSum 變小：視為上游重設，取這一筆的 Amount，之後從新的 AmountSum 繼續差分
     expect(await next(quoteIdx('08:59:55.000000', '46900.00', '400000000', '400000000'))).toBe(400_000_000);
     expect(await next(quoteIdx('09:00:00.000000', '46910.00', '700000000', '1100000000'))).toBe(700_000_000);

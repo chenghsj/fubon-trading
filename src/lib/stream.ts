@@ -342,13 +342,16 @@ const finiteOrUndefined = (value: string | undefined) => {
 /**
  * 指數累計成交金額的下一個狀態。以上游累計的 AmountSum 為準：增量 = 這筆 AmountSum − 上一筆，
  * 重送同一筆得 0、只帶 AmountSum 不帶 Amount 的更新也算得到，且不依賴 Amount 的語意。
- * 退回單筆 Amount 的情況：沒有 AmountSum（或不是數字）、store 裡第一筆、AmountSum 變小
+ * 退回單筆 Amount 的情況：沒有 AmountSum（或不是正數）、store 裡第一筆、AmountSum 變小
  * （視為上游重設）。沒有 AmountSum 時把 Amount 推進 sum，下一筆有 AmountSum 時不會重複算。
  * 代價：SSE 中斷期間漏收的金額，會在恢復後第一筆的增量裡一次算進當下那一分鐘。
  */
 function nextIndexAmount(prev: QuoteState['indexAmount'], index: SseIndexQuote): QuoteState['indexAmount'] {
     const own = finiteOrUndefined(index.amount);
-    const sum = finiteOrUndefined(index.amount_sum);
+    // AmountSum ≤ 0（盤前或只帶漲跌家數的更新）當成沒有：存成基準的話，下一筆的差分
+    // 會把整天的累計金額算進同一分鐘
+    const rawSum = finiteOrUndefined(index.amount_sum?.trim());
+    const sum = rawSum !== undefined && rawSum > 0 ? rawSum : undefined;
     const ownAmount = own !== undefined && own > 0 ? own : 0;
     let increment: number;
     let nextSum: number | undefined;
