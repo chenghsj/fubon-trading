@@ -1185,7 +1185,7 @@ export function ChartAiWorkspace({
                                     : latestContextRecord.bias === 'bearish'
                                         ? 'bear'
                                         : 'neutral';
-                            const previewText = stripInlineMarkdown(latestContextRecord.summary?.direction || '')
+                            const previewText = stripInlineMarkdown(latestContextRecord.summary?.direction?.split('\n')[0] || '')
                                 || (latestContextRecord.has_analysis ? '含詳細文字分析' : '點擊檢視歷史分析');
                             return (
                                 <div className={styles.lastRecordCard} data-testid="chart-ai-last-record">

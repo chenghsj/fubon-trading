@@ -552,7 +552,7 @@ def _scan_swing_pivots(
     return pivots[-max_pivots:], provisional
 
 
-_INTRADAY_INTERVAL_RE = re.compile(r"^\d+[mh]$", re.IGNORECASE)
+_INTRADAY_INTERVAL_RE = re.compile(r"^\d+[mh]$")
 
 
 def _is_forming(bar: ChartCandle, interval: str, now: float) -> bool:
@@ -660,9 +660,13 @@ def build_chart_prompt(
         if stats["chg20"] is not None:
             parts.append(f"近 20 根 {stats['chg20']:+.2f}%")
         stat_lines.append(f"- 區間動能：{' / '.join(parts)}")
-    if stats["avg_vol20"] is not None:
+    avg_vol20 = stats["avg_vol20"]
+    if forming:
+        closed_vols = [c.volume for c in req.candles[:-1][-20:] if c.volume > 0]
+        avg_vol20 = sum(closed_vols) / len(closed_vols) if closed_vols else None
+    if avg_vol20 is not None:
         ratio_txt = f"（最新量比 {stats['vol_ratio']:.2f}x）" if stats["vol_ratio"] is not None and not forming else ""
-        stat_lines.append(f"- 近 20 根均量：{_fmt_num(stats['avg_vol20'])}{ratio_txt}")
+        stat_lines.append(f"- 近 20 根均量：{_fmt_num(avg_vol20)}{ratio_txt}")
     if stats["atr14"] is not None:
         atr_pct = (stats["atr14"] / latest.close * 100.0) if latest.close else None
         atr_txt = f"（佔現價 {atr_pct:.2f}%）" if atr_pct is not None else ""

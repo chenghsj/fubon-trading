@@ -2048,3 +2048,18 @@ def test_structured_summary_keeps_line_breaks():
     summary, _ = extract_structured_summary(raw)
     assert summary["direction"].splitlines() == ["先觀望", "- 均線糾結"]
     assert len(summary["short_plan"].splitlines()) == 3
+
+
+def test_average_volume_excludes_unclosed_bar():
+    candles = _trend_candles([100.0 + i for i in range(25)])
+    candles[-1].volume = 10.0
+    req = ChartAnalysisRequest(symbol="TMF", interval="5m", candles=candles)
+    _, prompt = build_chart_prompt(req, now=candles[-1].time - 8 * 3600 - 60)
+    assert "近 20 根均量：100\n" in prompt
+
+
+def test_monthly_interval_is_not_intraday():
+    candles = _trend_candles([100.0 + i for i in range(25)])
+    req = ChartAnalysisRequest(symbol="2330", interval="1M", candles=candles)
+    _, prompt = build_chart_prompt(req, now=0)
+    assert "尚未收完，現價為暫時值" not in prompt

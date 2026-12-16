@@ -349,7 +349,7 @@ export function formatAnalysisForCopy(result: ChartAnalysisResponse): string {
     const lines: string[] = [];
     const s = result.summary;
     if (s) {
-        lines.push(`- 方向：${s.direction}`);
+        lines.push(`- 方向：${indentLines(s.direction)}`);
         if (s.bias === 'bearish') {
             if (s.short_plan) lines.push(`- 做空：${indentLines(s.short_plan)}`);
             if (s.long_plan) lines.push(`- 做多：${indentLines(s.long_plan)}`);
