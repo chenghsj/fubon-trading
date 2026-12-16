@@ -70,7 +70,7 @@ def test_confirmed_switch_persists_and_retires_old_app(runtime, mode):
     assert response.status_code == 200, response.text
     assert response.json() == {'restarting': True}
     restart.assert_called_once()
-    assert json.loads(settings.path.read_text()) == dict(mode=mode, live_enabled=mode == 'live', session='auto')
+    assert json.loads(settings.path.read_text()) == dict(mode=mode, live_enabled=mode == 'live')
     assert settings.path.stat().st_mode & 0o777 == 0o600
     assert settings.apply(Config()).mode == mode
     assert app.state.broker.config.mode == 'demo'  # No hot swapping a broker.

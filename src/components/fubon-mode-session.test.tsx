@@ -42,72 +42,29 @@ async function open() {
     fireEvent.click(screen.getByRole('button', { name: '交易模式設定' }));
     await screen.findByLabelText('交易模式');
 }
-const sessionInput = () => screen.getByLabelText('期權行情與委託盤別') as HTMLSelectElement;
 const apply = (live = false) => screen.getByRole('button', { name: live ? '確認並啟用正式下單' : '套用並重新連線' }) as HTMLButtonElement;
 
-describe('day/night session settings form', () => {
-    it('shows the automatic default and preserves both manual choices', async () => {
-        fixture.settings.session = 'auto';
-        await open();
-        expect(sessionInput().value).toBe('auto');
-        expect(Array.from(sessionInput().options).map(option => option.value)).toEqual(['auto', 'regular', 'afterhours']);
-        expect(apply().disabled).toBe(true);
-        fireEvent.change(sessionInput(), { target: { value: 'regular' } });
-        expect(apply().disabled).toBe(false);
-        fireEvent.change(sessionInput(), { target: { value: 'auto' } });
-        expect(apply().disabled).toBe(true);
-    });
-
-    it('can switch a saved manual preference back to automatic without granting live permission', async () => {
-        await open();
-        fireEvent.change(sessionInput(), { target: { value: 'auto' } });
-        fireEvent.click(apply());
-        await waitFor(() => expect(fixture.post).toHaveBeenCalledWith('/api/v1/settings/mode', {
-            mode: 'paper', live_enabled: false, session: 'auto', instance_id: 'offline-instance', acknowledgement: '確認切換交易環境',
-        }, 30_000));
-    });
-    it('changes the active Paper session without selecting a different mode or enabling live orders', async () => {
-        await open();
-        expect(sessionInput().value).toBe('regular');
-        expect(apply().disabled).toBe(true);
-        fireEvent.change(sessionInput(), { target: { value: 'afterhours' } });
-        expect(apply().disabled).toBe(false);
-        expect(screen.queryByRole('switch')).toBeNull();
-        fireEvent.click(apply());
-        await waitFor(() => expect(fixture.post).toHaveBeenCalledWith('/api/v1/settings/mode', {
-            mode: 'paper', live_enabled: false, session: 'afterhours', instance_id: 'offline-instance', acknowledgement: '確認切換交易環境',
-        }, 30_000));
-        expect(fixture.restart).not.toHaveBeenCalled();
-    });
-
-    it('shows the active night session, keeps an unchanged selection disabled, and permits returning to day', async () => {
-        fixture.settings.session = 'afterhours';
-        await open();
-        expect(sessionInput().value).toBe('afterhours');
-        expect(apply().disabled).toBe(true);
-        fireEvent.change(sessionInput(), { target: { value: 'regular' } });
-        expect(apply().disabled).toBe(false);
-        fireEvent.change(sessionInput(), { target: { value: 'afterhours' } });
-        expect(apply().disabled).toBe(true);
-        expect(fixture.post).not.toHaveBeenCalled();
-    });
-
-    it('keeps an older server without a session field compatible and omits unknown session from its POST', async () => {
-        delete fixture.settings.session;
+describe('mode settings without a session choice', () => {
+    it.each(['auto', 'regular', 'afterhours'] as const)('offers no day/night choice when the server reports %s', async (session) => {
+        fixture.settings.session = session;
         await open();
         expect(screen.queryByLabelText('期權行情與委託盤別')).toBeNull();
-        fireEvent.change(screen.getByLabelText('交易模式'), { target: { value: 'demo' } });
-        fireEvent.click(apply());
-        await waitFor(() => expect(fixture.post).toHaveBeenCalledTimes(1));
-        expect(fixture.post).toHaveBeenCalledWith('/api/v1/settings/mode', {
-            mode: 'demo', live_enabled: false, instance_id: 'offline-instance', acknowledgement: '確認切換交易環境',
-        }, 30_000);
+        expect(screen.queryByText(/日盤|夜盤/)).toBeNull();
+        expect(apply().disabled).toBe(true);
     });
 
-    it('requires fresh live permission and exact acknowledgement even for a session-only change in live mode', async () => {
-        fixture.settings.mode = 'live'; fixture.settings.live_enabled = true;
+    it('changes mode without sending a session', async () => {
         await open();
-        fireEvent.change(sessionInput(), { target: { value: 'afterhours' } });
+        fireEvent.change(screen.getByLabelText('交易模式'), { target: { value: 'demo' } });
+        fireEvent.click(apply());
+        await waitFor(() => expect(fixture.post).toHaveBeenCalledWith('/api/v1/settings/mode', {
+            mode: 'demo', live_enabled: false, instance_id: 'offline-instance', acknowledgement: '確認切換交易環境',
+        }, 30_000));
+    });
+
+    it('requires fresh live permission and exact acknowledgement', async () => {
+        await open();
+        fireEvent.change(screen.getByLabelText('交易模式'), { target: { value: 'live' } });
         const consent = screen.getByRole('switch', { name: '允許正式下單' });
         expect(consent.getAttribute('aria-checked')).toBe('false');
         expect(apply(true).disabled).toBe(true);
@@ -117,32 +74,25 @@ describe('day/night session settings form', () => {
         expect(apply(true).disabled).toBe(true);
         fireEvent.change(screen.getByLabelText('輸入「確認啟用正式下單」'), { target: { value: '確認啟用正式下單' } });
         expect(apply(true).disabled).toBe(false);
-        fireEvent.click(apply(true));
-        await waitFor(() => expect(fixture.post).toHaveBeenCalledWith('/api/v1/settings/mode', {
-            mode: 'live', live_enabled: true, session: 'afterhours', instance_id: 'offline-instance', acknowledgement: '確認啟用正式下單',
-        }, 30_000));
     });
 
-    it('disables both selectors during a real restart response and waits on the old instance ID', async () => {
+    it('disables the form during a restart and waits on the old instance ID', async () => {
         fixture.post.mockResolvedValueOnce({ restarting: true });
         await open();
-        fireEvent.change(sessionInput(), { target: { value: 'afterhours' } });
+        fireEvent.change(screen.getByLabelText('交易模式'), { target: { value: 'demo' } });
         fireEvent.click(apply());
         await waitFor(() => expect(fixture.restart).toHaveBeenCalledWith('offline-instance'));
-        expect(sessionInput().disabled).toBe(true);
         expect((screen.getByLabelText('交易模式') as HTMLSelectElement).disabled).toBe(true);
         expect((screen.getByRole('button', { name: '正在重新連線…' }) as HTMLButtonElement).disabled).toBe(true);
     });
 
-    it('shows idle rejection without treating the new session as already saved', async () => {
+    it('shows an idle rejection and keeps the selection editable', async () => {
         fixture.post.mockRejectedValueOnce(new FubonApiError('請先停止策略並處理未確認委託', 400));
         await open();
-        fireEvent.change(sessionInput(), { target: { value: 'afterhours' } });
+        fireEvent.change(screen.getByLabelText('交易模式'), { target: { value: 'demo' } });
         fireEvent.click(apply());
         await screen.findByText('請先停止策略並處理未確認委託');
-        expect(sessionInput().disabled).toBe(false);
         expect(apply().disabled).toBe(false);
         expect(fixture.restart).not.toHaveBeenCalled();
-        expect(fixture.settings.session).toBe('regular');
     });
 });
