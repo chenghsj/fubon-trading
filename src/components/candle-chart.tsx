@@ -1,3 +1,4 @@
+import { getTradingState, subscribeTradingState } from '../lib/trading-state';
 import { ZoneLayer, type ZoneLayerItem } from '../lib/chart-zone-layer';
 import { msUntilClosed } from '../lib/chart-structures';
 import { Button } from '@/components/ui/button';
@@ -639,6 +640,9 @@ export function CandleChart({
     const workingOrdersRef = useRef(workingOrders);
     workingOrdersRef.current = workingOrders;
     const orderLinesRef = useRef(new Map<string, IPriceLine>());
+    // 委託查詢失敗時畫面上是舊資料：線照畫，但標明未確認
+    const ordersUnverified = useSyncExternalStore(subscribeTradingState,
+        () => getTradingState().queries.orders.reasons.includes('query-failed'));
     const onOrdersChangedRef = useRef(onOrdersChanged);
     onOrdersChangedRef.current = onOrdersChanged;
 
@@ -2054,7 +2058,7 @@ export function CandleChart({
                     lineStyle: 0, // solid
                     axisLabelVisible: true,
                     // 非現股的委託標出信用條件（融資買2、現沖賣1）
-                    title: `${creditLabel(t.order.action, t.order.order_cond, t.order.daytrade_short) ?? ''}${t.order.action === 'Buy' ? '買' : '賣'}${remaining}${orderLineLock || !canUpdateOrderPrice(t.order) ? '' : ' ⠿'}`,
+                    title: `${creditLabel(t.order.action, t.order.order_cond, t.order.daytrade_short) ?? ''}${t.order.action === 'Buy' ? '買' : '賣'}${remaining}${ordersUnverified ? ' 未確認' : ''}${orderLineLock || !canUpdateOrderPrice(t.order) ? '' : ' ⠿'}`,
                 }),
             );
         }
@@ -2063,7 +2067,7 @@ export function CandleChart({
             for (const line of lines.values()) series.removePriceLine(line);
             orderLinesRef.current = new Map();
         };
-    }, [orderKey, themeKey, contract.code, orderLineLock]);
+    }, [orderKey, themeKey, contract.code, orderLineLock, ordersUnverified]);
 
     // 畫圖工具武裝中（下方 useChartDrawings 每次 render 更新）。委託線的
     // 拖曳 effect 宣告在畫圖 hook 之前，靠這個 ref 讀最新狀態

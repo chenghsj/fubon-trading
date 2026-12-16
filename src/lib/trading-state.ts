@@ -671,6 +671,32 @@ async function resyncOrdersFromCache(accounts: Account[], before: { clockBefore:
     } finally { queryEvents = null; }
 }
 
+/** A broker fill callback arrived: take fill progress for orders already on
+ *  screen from the sidecar cache (no broker query). Only moves an order
+ *  forward; everything else waits for the authoritative read. */
+export async function applyPushedFills(): Promise<void> {
+    if (isMirror) return;
+    const query = createAccountQuery();
+    await Promise.all(tradableAccounts().map(async (account) => {
+        try {
+            const rows = await query.read(account.account_type as 'S' | 'F', account,
+                current => fetchTrades(current.account_type as 'S' | 'F', current, { refresh: false }));
+            query.assertCurrent();
+            const byId = new Map(rows.map(t => [t.order.id, t]));
+            let changed = false;
+            const trades = state.trades.map(t => {
+                const next = t.account && accountKey(t.account) === accountKey(account) ? byId.get(t.order.id) : undefined;
+                if (!next || remainingWorkingOrderQuantity(t) <= 0
+                    || (next.status.status !== 'Filled' && next.status.status !== 'PartFilled')
+                    || !(next.status.deal_quantity > t.status.deal_quantity)) return t;
+                changed = true;
+                return { ...t, status: { ...t.status, status: next.status.status, deal_quantity: next.status.deal_quantity } };
+            });
+            if (changed) { state = { ...state, trades }; publish(); }
+        } catch { /* the authoritative read and its retries still follow */ }
+    }));
+}
+
 // Price/quantity changes whose HTTP reply settled without confirming them.
 // A successful report for the same order id arriving afterwards that carries
 // exactly the requested price / reduction confirms that one mutation.

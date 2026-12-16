@@ -56,7 +56,7 @@ vi.mock('./ui/slider', async () => {
     const { createElement } = await import('react');
     return { Slider: (props: { [key: string]: unknown }) => createElement('span', { ...props, role: 'slider' }) };
 });
-import '../test/mock-order-reconciliation';
+import { orderReasons } from '../test/mock-order-reconciliation';
 import { operationNotice } from '../test/operation-notice';
 // #204 K 線圖下單設定：工具列一顆按鈕（數量＋單位）、彈出面板只列適用選項、
 // 點價與停損停利實際使用這組設定（帳號、單位、數量、委託、開平倉）
@@ -1574,6 +1574,15 @@ describe('chart order credit conditions', () => {
         m.dragEvents = true;
         await mount({ contract: stkDT, trades: [trade] });
         expect(m.lines.map(l => (l.options() as { title?: string }).title)).toContain('融資買2 ⠿');
+    });
+
+    it('working order lines say so when the order query failed', async () => {
+        orderReasons.push('query-failed');
+        const trade = { contract: stkDT, order: { id: 'o1', seqno: '', ordno: '', action: 'Buy', price: 99, quantity: 2, order_cond: 'MarginTrading' },
+            status: { id: 'o1', status: 'Submitted', status_code: '', order_quantity: 2, deal_quantity: 0, cancel_quantity: 0, modified_price: 0, msg: '', deals: [] } };
+        m.dragEvents = true;
+        await mount({ contract: stkDT, trades: [trade] });
+        expect(m.lines.map(l => (l.options() as { title?: string }).title)).toContain('融資買2 未確認 ⠿');
     });
 });
 

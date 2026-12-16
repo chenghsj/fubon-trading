@@ -1425,3 +1425,51 @@ it('marks only the resolved expiry when a shared feed uses the continuous future
     await act(async () => { mocks.tick!({ code: 'TMFR1', close: '37505' }); });
     expect(store.getTradingState().positions.map(p => p.pnl)).toEqual([50, 0]);
 });
+
+describe('pushed fills from the sidecar cache', () => {
+    const row = (status: string, deal_quantity: number, id = 'o1') => ({
+        contract: { code: '2330', security_type: 'STK', exchange: 'TSE' },
+        order: { id, seqno: id, ordno: id, action: 'Buy', price: 100, quantity: 2, account: mocks.account },
+        status: { id, status, status_code: '', order_quantity: 2, deal_quantity, cancel_quantity: 0, modified_price: 100, deals: [] },
+    });
+    async function seed(status = 'Submitted', deal = 0) {
+        vi.advanceTimersByTime(2000);
+        mocks.trades.mockResolvedValue([row(status, deal)]);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        expect(store.getTradingState().trades).toHaveLength(1);
+        mocks.trades.mockClear();
+    }
+    const view = () => store.getTradingState().trades.map(t => [t.order.id, t.status.status, t.status.deal_quantity]);
+    const apply = async (rows: unknown[]) => {
+        mocks.trades.mockResolvedValue(rows);
+        await act(async () => { await store.applyPushedFills(); });
+    };
+
+    it.each([['Filled', 2], ['PartFilled', 1]])('moves a working order to %s without a broker query', async (status, deal) => {
+        await seed();
+        await apply([row(status, deal)]);
+        expect(view()).toEqual([['o1', status, deal]]);
+        expect(mocks.trades.mock.calls.every(call => call[2]?.refresh === false)).toBe(true);
+    });
+    it('never moves an order backwards', async () => {
+        await seed('PartFilled', 1);
+        await apply([row('Submitted', 0)]);
+        expect(view()).toEqual([['o1', 'PartFilled', 1]]);
+    });
+    it('does not reopen a finished order', async () => {
+        await seed('Cancelled', 0);
+        await apply([row('PartFilled', 1)]);
+        expect(view()).toEqual([['o1', 'Cancelled', 0]]);
+    });
+    it('does not add or remove orders', async () => {
+        await seed();
+        await apply([row('Filled', 2, 'other')]);
+        expect(view()).toEqual([['o1', 'Submitted', 0]]);
+    });
+    it('keeps the view when the cache read fails', async () => {
+        await seed();
+        mocks.trades.mockRejectedValue(new Error('down'));
+        await act(async () => { await store.applyPushedFills(); });
+        expect(view()).toEqual([['o1', 'Submitted', 0]]);
+    });
+});

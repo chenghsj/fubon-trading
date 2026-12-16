@@ -2,8 +2,8 @@ import { Button } from '@/components/ui/button';
 import { useEffect, useState } from 'react';
 import { fetchInfo, type ServerInfo } from '../lib/shioaji';
 import { onStreamEvent } from '../lib/stream';
-import { refreshTradingStateForModeChange } from '../lib/trading-state';
-import { brokerReportFollowUps, createFubonReconciler } from '../lib/fubon-reconcile';
+import { applyPushedFills, getTradingState, refreshTradingStateForModeChange, subscribeTradingState } from '../lib/trading-state';
+import { brokerReportFollowUps, createFubonReconciler, createQueryRetry, isBrokerFill } from '../lib/fubon-reconcile';
 import { logoutFubonSession } from '../lib/fubon-session';
 import * as styles from './fubon-status.css';
 import { FubonModeSettings } from './fubon-mode-settings';
@@ -28,9 +28,17 @@ export function FubonStatus() {
         void load();
         const reconcile = createFubonReconciler(refreshTradingStateForModeChange);
         const stop = onStreamEvent('fubon_reconcile_required', (raw) => {
+            if (isBrokerFill(raw)) void applyPushedFills();
             reconcile.request(brokerReportFollowUps(raw));
         });
-        return () => { disposed = true; clearTimeout(timer); reconcile.stop(); stop(); };
+        const retry = createQueryRetry(() => {
+            const state = getTradingState();
+            if (state.loading) return 'loading';
+            return (['orders', 'positions'] as const).some(key => state.queries[key].reasons.includes('query-failed'));
+        }, () => reconcile.request());
+        const stopRetry = subscribeTradingState(retry.check);
+        retry.check();
+        return () => { disposed = true; clearTimeout(timer); retry.stop(); stopRetry(); reconcile.stop(); stop(); };
     }, []);
     const unavailable = failed || !info || info.broker !== 'fubon' || !info.connected;
     const label = unavailable ? (info?.error || '富邦服務尚未連線，請啟動 pnpm start')

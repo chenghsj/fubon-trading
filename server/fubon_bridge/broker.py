@@ -38,6 +38,12 @@ class Broker:
         self.quotes = {}
         self.raw_orders = {}
         self.trades = {}
+        # Broker row id -> the id this order was first published under.
+        self.order_aliases = {}
+        # Fill callbacks, recorded on the SDK thread and applied under `lock`.
+        self.fill_lock = threading.Lock()
+        self.pending_fills = {}
+        self.pushed_fills = {}
         # order id -> (filled quantity, executions summing to it)
         self.order_deals = {}
         self.cache_health = {}
@@ -684,8 +690,77 @@ class Broker:
     def _on_fill(self, *args):
         for key in self.cache_health:
             self.cache_health[key] = False
+        # SDK thread: only record. The broker lock may be held by a slow query.
+        try:
+            self._record_fill(args[-1] if args else None)
+        except Exception:
+            pass  # An unreadable callback still triggers reconciliation below.
         # The terminal consumes this event to request authoritative reconciliation.
         self.emit("fubon_reconcile_required", {"reason": "broker_fill"})
+
+    def _record_fill(self, row):
+        def text(name):
+            return str(field(row, name, "") or "").strip()
+        order_no, filled_no = text("order_no"), text("filled_no")
+        if not order_no or not filled_no.strip("0") or not text("account"):
+            return
+        if text("symbol_leg2"):
+            return  # One leg of a spread does not say how much of the order is done.
+        quantity = next((v for name in ("filled_lots", "filled_lot", "filled_qty")
+                         if (v := field(row, name, None))), 0)
+        quantity = float(quantity)
+        if not math.isfinite(quantity) or quantity <= 0:
+            return
+        key = (text("branch_no"), text("account"), text("date"), order_no, filled_no)
+        with self.fill_lock:
+            self.pending_fills.setdefault(key, (row, quantity))
+            while len(self.pending_fills) > 1024:
+                self.pending_fills.pop(next(iter(self.pending_fills)))
+
+    def _apply_fills(self):
+        """Advance orders by fills the broker pushed. Caller holds `lock`.
+
+        Only a fill that names exactly one known order (account, order number,
+        side and contract) is used; anything else waits for an order query.
+        """
+        with self.fill_lock:
+            pending = list(self.pending_fills.items())
+        for key, (row, quantity) in pending:
+            branch, number_, _, order_no, _ = key
+            found = []
+            for trade in self.trades.values():
+                order, account = trade["order"], trade["order"]["account"]
+                if (order["ordno"] != order_no or str(account["broker_id"]) != branch
+                        or str(account["account_id"]) != number_
+                        or order["action"] != enum_name(field(row, "buy_sell", ""))):
+                    continue
+                try:
+                    if self._row_contract(row, account)["code"] != trade["contract"]["code"]:
+                        continue
+                except Exception:
+                    continue
+                found.append(trade)
+            if len(found) != 1:
+                continue
+            order = found[0]["order"]
+            if found[0]["contract"]["security_type"] == "STK" and order["order_lot"] == "Common":
+                quantity /= 1000
+            self.pushed_fills.setdefault(order["id"], {})[key] = quantity
+            with self.fill_lock:
+                self.pending_fills.pop(key, None)
+        for ident, fills in self.pushed_fills.items():
+            trade = self.trades.get(ident)
+            if not trade or trade["status"]["status"] not in ACTIVE:
+                continue
+            status = trade["status"]
+            total = sum(fills.values())
+            open_quantity = status["order_quantity"] - status["cancel_quantity"]
+            if total <= status["deal_quantity"] or total > open_quantity + 1e-9:
+                continue
+            if float(total).is_integer():
+                total = int(total)
+            status["deal_quantity"] = total
+            status["status"] = "Filled" if math.isclose(total, open_quantity) else "PartFilled"
 
     def _row_contract(self, row, account):
         if account["account_type"] == "S":
@@ -980,8 +1055,43 @@ class Broker:
                 if contract.get("target_code"):
                     self.paper.tick(contract["target_code"], q)
 
-    def _remember(self, row, contract, account):
+    def _known_order_id(self, trade, listed):
+        """The id an order was first published under.
+
+        The id is built from the booking date and sequence number, and a
+        placement response can carry different ones (or none yet) than later
+        order results. Without this the placed row stays working forever next
+        to its own fill. `listed` are ids the same broker response reports as
+        their own rows, which are never merged.
+        """
+        ident = trade["order"]["id"]
+        if ident in self.trades:
+            return ident
+        if ident in self.order_aliases:
+            return self.order_aliases[ident]
+        order = trade["order"]
+        def same(known):
+            other = known["order"]
+            if (known["status"]["status"] not in ACTIVE or other["id"] in listed
+                    or other["id"] in self.order_aliases.values()
+                    or other["account"] != order["account"] or other["action"] != order["action"]
+                    or known["contract"]["code"] != trade["contract"]["code"]):
+                return False
+            if other["ordno"] and order["ordno"]:
+                return other["ordno"] == order["ordno"]
+            return bool(other["seqno"]) and other["seqno"] == order["seqno"]
+        found = [known["order"]["id"] for known in self.trades.values() if same(known)]
+        if len(found) != 1:
+            return ident
+        self.order_aliases[ident] = found[0]
+        return found[0]
+
+    def _remember(self, row, contract, account, *, listed=None):
         trade = normalize_trade(row, contract, account)
+        if listed is not None:
+            ident = self._known_order_id(trade, listed)
+            if ident != trade["order"]["id"]:
+                trade = normalize_trade(row, contract, account, trade_id=ident)
         ident = trade["order"]["id"]
         cached = self.order_deals.get(ident)
         if cached and cached[0] == trade["status"]["deal_quantity"]:
@@ -1072,13 +1182,17 @@ class Broker:
                 client = self.sdk.futopt if account["account_type"] == "F" else self.sdk.stock
                 rows = unwrap(client.get_order_results(raw_account)) or []
                 seen = set()
+                contracts = [self._row_contract(row, account) for row in rows]
+                listed = {normalize_trade(row, contract, account)["order"]["id"] for row, contract in zip(rows, contracts)}
                 # Rebuild one account only; a missing broker order is not a cancellation.
-                for row in rows:
-                    trade = self._remember(row, self._row_contract(row, account), account)
+                for row, contract in zip(rows, contracts):
+                    trade = self._remember(row, contract, account, listed=listed)
                     seen.add(trade["order"]["id"])
                 self.baseline_ids[(account["account_type"], account["broker_id"], account["account_id"])] = seen
                 self.cache_health[account["account_id"]] = True
                 self._attach_deals(account, client, raw_account, seen)
+            # After the rebuild: a lagging order result must not undo a pushed fill.
+            self._apply_fills()
             return [deepcopy(t) for t in self.trades.values() if t["order"]["account"] == account]
 
     def place(self, contract_key, order, account, *, client_tag=None, paper_cost=None, strategy_day=None):
@@ -1153,7 +1267,13 @@ class Broker:
                     price_type=getattr(FutOptPriceType, {"LMT": "Limit", "MKT": "Market", "MKP": "RangeMarket"}[order["price_type"]]),
                     order_type=getattr(FutOptOrderType, {"New": "New", "Cover": "Close", "Auto": "Auto", "DayTrade": "FdayTrade"}[order.get("octype", "Auto")]))
                 row = unwrap(self.sdk.futopt.place_order(self.raw_account(account), obj))
-            return self._remember(row, contract, account)
+            trade = self._remember(row, contract, account)
+            # A marketable order can be filled before this response exists.
+            try:
+                self._apply_fills()
+            except Exception:
+                return trade  # Display only: never fail an order the broker accepted.
+            return deepcopy(self.trades[trade["order"]["id"]])
 
     def automation_orders(self, account):
         """Fresh authoritative rows only; absence from this response is never a cancellation."""

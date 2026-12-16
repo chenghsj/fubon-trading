@@ -43,3 +43,29 @@ export function createFubonReconciler(refresh: () => Promise<void>, delay = 300)
         stop() { stopped = true; clearTimeout(timer); followUps.forEach(clearTimeout); },
     };
 }
+
+export function isBrokerFill(raw: string): boolean {
+    try { return (JSON.parse(raw) as { reason?: unknown }).reason === 'broker_fill'; } catch { return false; }
+}
+
+/** Keep asking again while the last read failed, backing off to the last delay. */
+export function createQueryRetry(failed: () => boolean | 'loading', retry: () => void, delays = [2000, 5000, 10_000, 20_000, 30_000]) {
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    function check() {
+        if (stopped) return;
+        const now = failed();
+        // A read in progress has no outcome yet: it must not reset the backoff.
+        if (now === 'loading') return;
+        if (!now) { clearTimeout(timer); timer = undefined; attempt = 0; return; }
+        if (timer !== undefined) return;
+        timer = setTimeout(() => {
+            timer = undefined;
+            if (stopped || failed() !== true) return;
+            attempt++;
+            retry();
+        }, delays[Math.min(attempt, delays.length - 1)]);
+    }
+    return { check, stop() { stopped = true; clearTimeout(timer); } };
+}

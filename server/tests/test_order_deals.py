@@ -110,3 +110,36 @@ def test_stock_executions_are_reported_in_lots():
     broker.catalog_full.add('2330')
     deals = deals_of(broker, broker.account_rows()[0])
     assert [(d['seq'], d['price'], d['quantity']) for d in deals] == [('9', 1000, 2)]
+
+
+@pytest.mark.parametrize('placed', [
+    dict(seq_no='other'), dict(date='2026/12/17'), dict(seq_no='', order_no='P1'),
+    dict(date='2026/12/17', order_no=''),
+], ids=['different-seq', 'different-booking-date', 'no-seq-yet', 'no-order-number-yet'])
+def test_fill_closes_the_order_published_by_the_placement_response(placed):
+    broker, row, _, account = futures_broker([fill('1', 25001, 2)])
+    first = NS(**{**vars(row), 'filled_lot': 0, 'status': 10, **placed})
+    published = broker._remember(first, broker._row_contract(first, account), account)
+    for _ in range(2):  # later reads must keep resolving to the same order
+        [trade] = broker.order_list(account)
+        assert trade['order']['id'] == published['order']['id']
+        assert trade['status']['status'] == 'Filled' and trade['status']['deal_quantity'] == 2
+        assert [d['seq'] for d in trade['status']['deals']] == ['1']
+
+
+@pytest.mark.parametrize('other', [
+    dict(seq_no='other', order_no='P2'), dict(seq_no='other', buy_sell='Sell'), dict(seq_no='', order_no=''),
+], ids=['different-order-number', 'opposite-side', 'no-identifiers'])
+def test_unrelated_working_order_is_not_merged_into_a_fill(other):
+    broker, row, _, account = futures_broker([fill('1', 25001, 2)])
+    first = NS(**{**vars(row), 'filled_lot': 0, 'status': 10, **other})
+    broker._remember(first, broker._row_contract(first, account), account)
+    assert sorted(t['status']['status'] for t in broker.order_list(account)) == ['Filled', 'Submitted']
+
+
+def test_rows_listed_together_stay_separate_orders():
+    broker, row, _, account = futures_broker([fill('1', 25001, 2)])
+    working = NS(**{**vars(row), 'filled_lot': 0, 'status': 10, 'seq_no': 'second'})
+    broker.sdk.futopt.get_order_results = lambda _: ok([working, row])
+    for _ in range(2):
+        assert sorted(t['status']['status'] for t in broker.order_list(account)) == ['Filled', 'Submitted']
