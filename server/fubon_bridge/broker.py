@@ -15,6 +15,7 @@ from .paper import ACTIVE, PaperBook
 from .option_catalog import OptionCatalog
 from .portfolio_data import trading_date
 from .market_session import MarketSessions
+from .market_link import Attempt, Link, MarketConnectionError, RETRY_DELAYS, connect_within
 
 
 # Allow for small differences between request and arrival times at Fubon.
@@ -43,6 +44,9 @@ class Broker:
         self.subscriptions = {}
         self.sockets = {}
         self.connected_sockets = set()
+        self.links = {}
+        self.connect_timeout = 10
+        self._retry_clock = time.monotonic
         self.error = None
         self.transitioning = False
         # Fubon allows five account queries per second across stocks and futures.
@@ -101,8 +105,11 @@ class Broker:
                         # Expire old ROD before allowing a fresh quote to reach it.
                         self.paper.tick(trade['contract']['code'],{})
                         if self.paper.orders[trade['order']['id']]['status']['status'] in ACTIVE:
-                            self.subscribe(trade['contract'],'Tick')
-                            self.subscribe(trade['contract'],'BidAsk')
+                            for quote_type in ('Tick','BidAsk'):
+                                try:
+                                    self.subscribe(trade['contract'],quote_type)
+                                except MarketConnectionError:
+                                    pass  # Registered; recovery replays it. Login itself succeeded.
         except Exception:
             # SDK errors can contain identity/certificate details. Keep them out
             # of browser responses and logs; diagnose login locally with the SDK.
@@ -649,64 +656,132 @@ class Broker:
         with self.lock:
             registry_key = (contract["code"], quote_type)
             kind = "stock" if contract["security_type"] == "STK" else "futopt"
-            if registry_key in self.subscriptions:
-                if self.config.mode != "demo" and kind not in self.connected_sockets:
-                    socket = self.sockets.get(kind)
-                    if not socket:
-                        self.subscriptions.pop(registry_key, None)
-                    else:
-                        socket.disconnect()
-                        socket.connect()
-                        replayed = set()
-                        for sub in self.subscriptions.values():
-                            if sub["kind"] != kind:
-                                continue
-                            symbol = sub["contract"].get("target_code") or sub["contract"]["code"]
-                            if (sub["channel"], symbol) in replayed:
-                                continue
-                            params = dict(channel=sub["channel"], symbol=symbol)
-                            if kind == "futopt":
-                                params["afterHours"] = self.session_for(sub['contract']) == "afterhours"
-                            socket.subscribe(params)
-                            replayed.add((sub["channel"], symbol))
-                        self.connected_sockets.add(kind)
-                return
-            self.subscriptions[registry_key] = dict(contract=contract, channel=channel, kind=kind)
+            known = registry_key in self.subscriptions
+            if not known:
+                self.subscriptions[registry_key] = dict(contract=contract, channel=channel, kind=kind)
             if self.config.mode == "demo":
                 return
             self.ready()
-            if kind not in self.sockets:
-                self.market_socket(kind, replay=False)
-            args = dict(channel=channel, symbol=contract.get("target_code") or contract["code"])
-            if kind == "futopt":
-                args["afterHours"] = self.session_for(contract) == "afterhours"
-            try:
-                self.sockets[kind].subscribe(args)
-            except Exception:
-                self.subscriptions.pop(registry_key, None)
-                raise
+            if kind in self.connected_sockets:
+                if not known:
+                    try:
+                        self.sockets[kind].subscribe(self._subscribe_args(self.subscriptions[registry_key]))
+                    except Exception:
+                        self.subscriptions.pop(registry_key, None)
+                        raise
+                return
+            # A failed connection keeps the registration, so a later attempt replays it.
+            attempt = self._start_connect(kind)
+        attempt.wait(self.connect_timeout)
 
-    def market_socket(self, kind, *, replay=True):
-        """Shared native socket; panel leases add channels without resetting SDK."""
-        self.ready()
+    def _subscribe_args(self, sub):
+        args = dict(channel=sub["channel"], symbol=sub["contract"].get("target_code") or sub["contract"]["code"])
+        if sub["kind"] == "futopt":
+            args["afterHours"] = self.session_for(sub["contract"]) == "afterhours"
+        return args
+
+    def _socket_for(self, kind):
         with self.lock:
+            link = self.links.setdefault(kind, Link())
             socket = self.sockets.get(kind)
             if socket is None:
                 socket = getattr(self.sdk.marketdata.websocket_client,kind)
                 self.sockets[kind] = socket
                 socket.on('message',lambda raw,k=kind:self._on_market(k,raw))
-                socket.on('disconnect',lambda *_,k=kind:self.connected_sockets.discard(k))
-                socket.on('error',lambda *_,k=kind:self.connected_sockets.discard(k))
-            if kind not in self.connected_sockets:
-                socket.connect()
-                self.connected_sockets.add(kind)
-                for sub in self.subscriptions.values() if replay else []:
-                    if sub['kind']==kind:
-                        args = dict(channel=sub['channel'],symbol=sub['contract'].get('target_code') or sub['contract']['code'])
-                        if kind=='futopt':
-                            args['afterHours'] = self.session_for(sub['contract'])=='afterhours'
+                socket.on('disconnect',lambda *_,k=kind:self._on_market_down(k))
+                socket.on('error',lambda *_,k=kind:self._on_market_down(k,failed=True))
+            return link, socket
+
+    def _on_market_down(self, kind, *, failed=False):
+        # SDK callback thread: never take the broker lock here.
+        self.connected_sockets.discard(kind)
+        link = self.links.get(kind)
+        if link:
+            link.epoch += 1
+            attempt = link.attempt
+            if failed and attempt:
+                attempt.failed.set()
+
+    def _start_connect(self, kind):
+        """Join or start the single connection attempt for `kind`. Never blocks on the network."""
+        with self.lock:
+            link, socket = self._socket_for(kind)
+            if link.attempt:
+                return link.attempt
+            if self._retry_clock() < link.retry_at:
+                raise MarketConnectionError('富邦行情連線中斷，服務會自動重試')
+            attempt = link.attempt = Attempt()
+        threading.Thread(target=self._connect_market, args=(kind, link, socket, attempt),
+                         name=f'fubon-market-{kind}', daemon=True).start()
+        return attempt
+
+    def _connect_market(self, kind, link, socket, attempt):
+        try:
+            # Also resets the authentication state left over from a remote close.
+            socket.disconnect()
+            attempt.failed.clear()
+            connect_within(socket, self.connect_timeout, attempt.failed)
+            epoch = link.epoch
+            with self.lock:
+                if not self.sdk or self.error:
+                    raise ValueError(self.error or "富邦尚未連線")
+                replayed = set()
+                for sub in self.subscriptions.values():
+                    if sub["kind"] != kind:
+                        continue
+                    args = self._subscribe_args(sub)
+                    identity = (args["channel"], args["symbol"])
+                    if identity not in replayed:
                         socket.subscribe(args)
-            return socket
+                        replayed.add(identity)
+                if link.epoch != epoch:
+                    raise ConnectionError('market websocket closed during replay')
+                self.connected_sockets.add(kind)
+                link.failures, link.retry_at, link.attempt = 0, 0.0, None
+        except Exception as error:
+            attempt.error = error
+            try:
+                socket.disconnect()
+            except Exception:
+                pass
+            with self.lock:
+                delay = RETRY_DELAYS[min(link.failures, len(RETRY_DELAYS)-1)]
+                link.failures += 1
+                link.retry_at = self._retry_clock() + delay
+                link.attempt = None
+        finally:
+            attempt.done.set()
+
+    def market_connecting(self, kind):
+        link = self.links.get(kind)
+        return bool(link and link.attempt)
+
+    def market_socket(self, kind):
+        """Shared, connected native socket. May wait for the network: call without the broker lock."""
+        self.ready()
+        with self.lock:
+            _, socket = self._socket_for(kind)
+            if kind in self.connected_sockets:
+                return socket
+            attempt = self._start_connect(kind)
+        attempt.wait(self.connect_timeout)
+        return socket
+
+    def recover_market_sockets(self):
+        """Periodic, non-blocking retry for feeds that dropped; needs no browser attached."""
+        if self.config.mode == 'demo' or not self.sdk or self.error:
+            return
+        with self.lock:
+            if self.transitioning:
+                return
+            needed = {sub["kind"] for sub in self.subscriptions.values()} | getattr(self,'extra_socket_requirements',set())
+            for kind in needed - self.connected_sockets:
+                if kind == 'futopt' and self.session_error:
+                    continue  # refresh_market_sessions owns this retry.
+                try:
+                    self._start_connect(kind)
+                except ValueError:
+                    pass  # Backing off.
 
     def unsubscribe(self, key, quote_type):
         # Upstream panels share process-level subscriptions. Retain until the
@@ -717,14 +792,18 @@ class Broker:
     def _session_identity(contract):
         return tuple(contract.get(k) for k in ('target_code', 'market_session', 'market_open', 'market_close'))
 
-    def refresh_market_sessions(self):
+    def refresh_market_sessions(self, *, wait=True):
         """Replay the futures socket at a per-instrument session boundary.
 
         The process, Passkey session, accounts and working orders survive.
         Failed schedule lookups suspend futures consumption until recovery.
+        Callers holding the broker lock pass `wait=False`: the reconnect then
+        finishes in the background and a later refresh announces the change.
         """
         if self.config.session != 'auto' or self.config.mode == 'demo' or not self.sdk or self.error:
             return
+        failure = '期權自動盤別更新失敗，正在重試；期權行情與新增委託暫停'
+        attempt = None
         with self.lock:
             if self.transitioning:
                 return
@@ -743,26 +822,36 @@ class Broker:
                     if self._session_identity(old) != self._session_identity(current):
                         changed.add(code)
                 recovering = bool(self.session_error)
-                if not changed and not recovering:
+                if not changed and not recovering and not self.pending_session_changes:
                     return
                 for sub, current in pending:
                     sub['contract'] = current
                 self.pending_session_changes.update(changed)
                 for code in changed:
                     self.quotes.pop(code, None)
-                self.tick_history_cache.clear()
-                self.connected_sockets.discard('futopt')
-                socket = self.sockets.get('futopt')
-                if socket:
-                    socket.disconnect()
-                    self.market_socket('futopt')
-                self.session_error = None
-                if self.pending_session_changes:
-                    self.emit('fubon_session_changed', dict(codes=sorted(self.pending_session_changes)))
-                    self.pending_session_changes.clear()
+                if changed or recovering:
+                    self.tick_history_cache.clear()
+                    self.connected_sockets.discard('futopt')
+                if 'futopt' in self.sockets and 'futopt' not in self.connected_sockets:
+                    attempt = self._start_connect('futopt')
             except Exception:
-                self.session_error = '期權自動盤別更新失敗，正在重試；期權行情與新增委託暫停'
+                self.session_error = failure
                 self.connected_sockets.discard('futopt')
+                return
+        if attempt:
+            if not wait:
+                return
+            try:
+                attempt.wait(self.connect_timeout)
+            except ValueError:
+                with self.lock:
+                    self.session_error = failure
+                return
+        with self.lock:
+            self.session_error = None
+            if self.pending_session_changes:
+                self.emit('fubon_session_changed', dict(codes=sorted(self.pending_session_changes)))
+                self.pending_session_changes.clear()
 
     def session_is_regular(self, key):
         with self.lock:
@@ -955,7 +1044,7 @@ class Broker:
                 or order.get("octype") not in {"New","Cover"} or not float(order.get("price",0)).is_integer() or order.get("price",0)<=0):
                 raise ValueError("策略委託僅支援日盤微台單口限價 IOC")
             self.ready()
-            self.refresh_market_sessions()
+            self.refresh_market_sessions(wait=False)
             contract = self.market_contract(contract_key)
             kind = contract["security_type"]
             session = self.session_for(contract)

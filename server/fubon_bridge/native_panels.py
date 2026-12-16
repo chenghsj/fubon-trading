@@ -1103,14 +1103,16 @@ class NativePanels:
         return lambda: client.multi_condition(account,b.start.strftime('%Y%m%d'),b.end.strftime('%Y%m%d'),c('StopSign','Full'),triggers,order,child)
 
     def _index_socket(self):
+        """Waits for the network, so callers must not hold the broker lock."""
         if 'stock' not in self.broker.connected_sockets:
             self._index_disconnected()
         socket = self.broker.market_socket('stock')
-        if getattr(self,'_attached_index_socket',None) is not socket:
-            self._attached_index_socket = socket
-            socket.on('message',lambda raw,owner=socket:self._index_message(raw) if self._attached_index_socket is owner else None)
-            socket.on('disconnect',lambda *_,owner=socket:self._index_disconnected() if self._attached_index_socket is owner else None)
-            socket.on('error',lambda *_,owner=socket:self._index_disconnected() if self._attached_index_socket is owner else None)
+        with self.lock:
+            if getattr(self,'_attached_index_socket',None) is not socket:
+                self._attached_index_socket = socket
+                socket.on('message',lambda raw,owner=socket:self._index_message(raw) if self._attached_index_socket is owner else None)
+                socket.on('disconnect',lambda *_,owner=socket:self._index_disconnected() if self._attached_index_socket is owner else None)
+                socket.on('error',lambda *_,owner=socket:self._index_disconnected() if self._attached_index_socket is owner else None)
         return socket
 
     def _index_disconnected(self):
@@ -1123,6 +1125,7 @@ class NativePanels:
     def subscribe_index(self, lease):
         q = NativeQuery(operation='index_quote',symbol=lease.symbol)
         baseline = self.query(q)  # Verify native INDEX identity and provide a fresh baseline.
+        socket = self._index_socket()
         with self.broker.lock, self.lock:
             self.expire_indices()
             old = self.leases.get(lease.lease_id)
@@ -1136,7 +1139,6 @@ class NativePanels:
             if len(codes)>24 or len(self.broker.subscriptions)+len(codes)>280:
                 self.leases.pop(lease.lease_id,None)
                 raise ValueError('指數訂閱已達本機保留上限，請先停止其他訂閱')
-            socket = self._index_socket()
             self.broker.extra_socket_requirements.add('stock')
             for symbol in codes:
                 if symbol not in self.index_ids and symbol not in self.index_pending:

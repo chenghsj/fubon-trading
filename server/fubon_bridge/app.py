@@ -125,6 +125,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         async def demo_clock():
             while True:
                 await asyncio.to_thread(broker.refresh_market_sessions)
+                await asyncio.to_thread(broker.recover_market_sockets)
                 broker.demo_events()
                 await asyncio.to_thread(native_panels.expire_indices)
                 await asyncio.sleep(1)
