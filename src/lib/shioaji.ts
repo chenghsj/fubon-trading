@@ -63,6 +63,7 @@ import type {
 import type { HistoryTicks } from './types/tick';
 import { contractMarket } from './contract-market';
 import { todayStr } from './utils/date';
+import { reconcileAfterFailedCancel } from './order-outcome';
 
 export interface ServerInfo {
     native_panel_api?: number;
@@ -1051,7 +1052,11 @@ export function cancelOrder(
     const { batch, beforeSend, ...requestOpts } = opts ?? {};
     // A batch member that fails before verification still arrives, so the
     // batch's shared confirmation read is not held back.
-    return observeCancel(tradeId, requestOpts, batch, beforeSend).finally(() => batch?.arrive());
+    return observeCancel(tradeId, requestOpts, batch, beforeSend)
+        // A failed cancel usually means the local row is stale (filled or cancelled
+        // without a report reaching this window): read orders once so the line goes away.
+        .catch((error: unknown) => { reconcileAfterFailedCancel(); throw error; })
+        .finally(() => batch?.arrive());
 }
 
 /**

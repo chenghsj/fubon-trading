@@ -76,6 +76,30 @@ let reconcileQueued = false;
  * 一起回報時只排一次；不重送任何委託。
  */
 export function reconcileAfterUnknownOutcome(): void {
+    reconcileOrdersSoon();
+}
+
+const FAILED_CANCEL_RECONCILE_GAP_MS = 10_000;
+let lastFailedCancelReconcile = -Infinity;
+
+/**
+ * 刪單沒成功時對帳一次（見 reconcileOrdersSoon），最多每 10 秒一次：鋪單跟隨
+ * 每輪都會重試被擋下的刪單，不能每輪都讀一次所有帳戶的委託（券商查詢有流量控管）。
+ */
+export function reconcileAfterFailedCancel(now = Date.now()): void {
+    if (now - lastFailedCancelReconcile < FAILED_CANCEL_RECONCILE_GAP_MS) return;
+    lastFailedCancelReconcile = now;
+    reconcileOrdersSoon();
+}
+/** 測試用：清掉上一次刪單失敗對帳的時間 */
+export function resetFailedCancelReconcile(): void { lastFailedCancelReconcile = -Infinity; }
+
+/**
+ * 刪單沒成功（擋下、拒絕或未確認）時也對帳一次：畫面上的委託可能早已成交或
+ * 刪除，沒有回報把它清掉，K 線圖／閃電上的舊委託線就會一直留著、每按一次都失敗。
+ * 只讀委託，不送任何單；同一時間只排一次。
+ */
+export function reconcileOrdersSoon(): void {
     if (reconcileQueued) return;
     reconcileQueued = true;
     void import('./trading-state')

@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account } from './types/portfolio';
 import type { AccountedTrade } from './types/order';
-const m = vi.hoisted(() => ({ base: 'fixture', rows: [] as AccountedTrade[], accounts: [] as Account[], post: vi.fn(), trusted: true, baseline: true, lostMark: 0,
+const m = vi.hoisted(() => ({ base: 'fixture', rows: [] as AccountedTrade[], accounts: [] as Account[], post: vi.fn(), trusted: true, baseline: true, lostMark: 0, reconcile: vi.fn(async () => {}),
     readback: null as null | ((body: Record<string, unknown>) => unknown) }));
 vi.mock('./runtime', async original => ({ ...await original<object>(), getApiBase: () => m.base }));
 vi.mock('./api', () => ({ apiPost: m.post, apiGet: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn() }));
 vi.mock('./account-store', () => ({ accountFor: vi.fn(() => { throw new Error('no selected fallback'); }), getAccountState: () => ({ accounts: m.accounts }) }));
-vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: m.rows }), cancelCacheTrusted: () => m.trusted, locallyCancelled: () => false, hasOrdersBaseline: () => m.baseline, ordersBaselineLostMark: () => m.lostMark }));
+vi.mock('./trading-state', () => ({ getTradingState: () => ({ trades: m.rows }), cancelCacheTrusted: () => m.trusted, locallyCancelled: () => false, hasOrdersBaseline: () => m.baseline, ordersBaselineLostMark: () => m.lostMark, reconcileOrdersOnce: m.reconcile }));
 import { cancelOrder, cancelOrders, fetchTradeCacheHealth, fetchTrades, updateOrderPrice, updateOrderQty } from './shioaji';
 import { beginServerInfoRequest, observeServerInfo } from './server-info-store';
 const account: Account = { account_type: 'F', broker_id: 'fixture', account_id: 'owner', signed: true, username: '', person_id: '' };
@@ -335,4 +335,38 @@ it('cancelVerifiedOrder: beforeSend refusal sends nothing', async () => {
     await expect(cancelVerifiedOrder({ ...row(), order: { ...row().order, id: 'X' } }, stock, { beforeSend: () => { throw new Error('環境已切換'); } }))
         .rejects.toMatchObject({ mutationNotStarted: true, message: '環境已切換' });
     expect(dispatch).not.toHaveBeenCalled();
+});
+
+// A cancel refused by the server or before sending usually means the local row
+// is stale (filled or cancelled without a report): read orders once so the
+// chart / flash line goes away instead of failing on every click.
+describe('failed cancel reconciles orders once', () => {
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    beforeEach(async () => (await import('./order-outcome')).resetFailedCancelReconcile());
+    it('after the server refuses it', async () => {
+        m.post.mockImplementation(async (path: string) => {
+            if (path === '/api/v1/order/cancel_order') throw new Error('此委託已無可改刪數量');
+            return [];
+        });
+        await expect(cancelOrder('fixture')).rejects.toThrow('此委託已無可改刪數量');
+        await settle();
+        expect(m.reconcile).toHaveBeenCalledTimes(1);
+    });
+    it('after a refusal before sending', async () => {
+        m.rows = [];
+        await expect(cancelOrder('fixture')).rejects.toMatchObject({ mutationNotStarted: true });
+        await settle();
+        expect(m.reconcile).toHaveBeenCalledTimes(1);
+    });
+    it('at most once per 10 s when a refused cancel is retried (grid follow)', async () => {
+        m.rows = [];
+        for (let i = 0; i < 3; i += 1) await expect(cancelOrder('fixture')).rejects.toMatchObject({ mutationNotStarted: true });
+        await settle();
+        expect(m.reconcile).toHaveBeenCalledTimes(1);
+    });
+    it('not after a confirmed cancel', async () => {
+        await cancelOrder('fixture');
+        await settle();
+        expect(m.reconcile).not.toHaveBeenCalled();
+    });
 });

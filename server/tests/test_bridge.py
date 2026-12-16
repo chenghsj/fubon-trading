@@ -215,6 +215,24 @@ def test_fresh_authoritative_order_required_before_cancel():
     assert captured == []
 
 
+def test_refused_cancel_is_logged_with_reason_and_masked_account(caplog):
+    broker, row, captured = fake_live_broker()
+    a = broker.account_rows()[0]
+    trade = broker._remember(row, broker.catalog["TXFK6"], a)
+    broker.sdk.futopt.get_order_results = lambda _: NS(is_success=True, data=[])
+    with caplog.at_level("WARNING", logger="fubon_bridge.mutations"), pytest.raises(ValueError, match="舊快取"):
+        broker.mutate(trade["order"]["id"], "cancel")
+    [record] = caplog.records
+    assert "cancel refused" in record.getMessage() and "舊快取" in record.getMessage()
+    assert "trade=15901:*123:2026/11/13:seq" in record.getMessage()
+
+
+def test_logged_trade_id_keeps_only_the_account_tail():
+    from fubon_bridge.broker import _masked_trade_id
+    assert _masked_trade_id("15000:611886:2026/12/16:03117760769") == "15000:*886:2026/12/16:03117760769"
+    assert _masked_trade_id("odd-shape") == "odd-shape"
+
+
 def test_cancel_passes_native_order_result_directly():
     broker, row, captured = fake_live_broker()
     a = broker.account_rows()[0]
