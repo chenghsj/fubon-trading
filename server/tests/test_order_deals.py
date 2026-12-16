@@ -25,7 +25,7 @@ def futures_broker(fills, *, market='Future', filled=2):
              date='2026/12/16', symbol='FITM', expiry_date='202612', buy_sell='Buy', price=25000,
              order_type='New', asset_type=1, market_type=market)
     history = Mock(return_value=ok(fills))
-    broker.sdk = NS(futopt=NS(get_order_results=lambda _: ok([row]), filled_history=history,
+    broker.sdk = NS(futopt=NS(get_order_results=lambda *_: ok([row]), filled_history=history,
                               convert_symbol=lambda *a, **kw: 'TMFL6'))
     broker.accounts_raw[('F', '15901', '123')] = NS(name='test')
     broker.catalog['TMFL6'] = contract_from_ticker(
@@ -104,7 +104,7 @@ def test_stock_executions_are_reported_in_lots():
              date='2026/12/16', stock_no='2330', buy_sell='Sell', price=1000, market_type='Common')
     history = Mock(return_value=ok([NS(date='2026/12/16', order_no='S1', filled_no='9', filled_time='10:00:00',
                                        buy_sell='Sell', filled_qty=2000, filled_price=1000, stock_no='2330')]))
-    broker.sdk = NS(stock=NS(get_order_results=lambda _: ok([row]), filled_history=history))
+    broker.sdk = NS(stock=NS(get_order_results=lambda *_: ok([row]), filled_history=history))
     broker.accounts_raw[('S', '96', '456')] = NS(name='test')
     broker.catalog['2330'] = contract_from_ticker(dict(symbol='2330', referencePrice=1000, exchange='TSE'), 'STK')
     broker.catalog_full.add('2330')
@@ -140,6 +140,6 @@ def test_unrelated_working_order_is_not_merged_into_a_fill(other):
 def test_rows_listed_together_stay_separate_orders():
     broker, row, _, account = futures_broker([fill('1', 25001, 2)])
     working = NS(**{**vars(row), 'filled_lot': 0, 'status': 10, 'seq_no': 'second'})
-    broker.sdk.futopt.get_order_results = lambda _: ok([working, row])
+    broker.sdk.futopt.get_order_results = lambda *_: ok([working, row])
     for _ in range(2):
         assert sorted(t['status']['status'] for t in broker.order_list(account)) == ['Filled', 'Submitted']

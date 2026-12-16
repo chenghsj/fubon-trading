@@ -173,7 +173,7 @@ def fake_live_broker(session="regular"):
     a = NS(account_type="futopt", branch_no="15901", account="123", name="test")
     row = NS(lot=2, after_lot=2, filled_lot=0, status=10, seq_no="seq", order_no="A1", date="2026/11/13", symbol="FITX", expiry_date="202611", buy_sell="Buy", price=25000, order_type="New")
     captures = []
-    futopt = NS(get_order_results=lambda _: NS(is_success=True, data=[row]),
+    futopt = NS(get_order_results=lambda *_: NS(is_success=True, data=[row]),
         convert_symbol=lambda *a, **kw: "TXFK6",
         place_order=lambda account, order: (captures.append(order) or NS(is_success=True, data=row)),
         cancel_order=lambda account, raw: (captures.append(raw) or NS(is_success=True, data=NS(**{**vars(row), "status": 30, "after_lot": 0}))))
@@ -209,17 +209,45 @@ def test_fresh_authoritative_order_required_before_cancel():
     broker, row, captured = fake_live_broker()
     a = broker.account_rows()[0]
     trade = broker._remember(row, broker.catalog["TXFK6"], a)
-    broker.sdk.futopt.get_order_results = lambda _: NS(is_success=True, data=[])
+    broker.sdk.futopt.get_order_results = lambda *_: NS(is_success=True, data=[])
     with pytest.raises(ValueError, match="舊快取"):
         broker.mutate(trade["order"]["id"], "cancel")
     assert captured == []
+
+
+def night_order_results(day, night):
+    """Fubon's futopt query: no market type is the day session; FutureNight is separate."""
+    def query(_account, *market):
+        assert market in [(), ("FutureNight",)] or str(market[0]).endswith("FutureNight")
+        return NS(is_success=True, data=night if market else day)
+    return query
+
+
+def test_night_order_cancelled_elsewhere_updates_order_list():
+    """A night order cancelled from the phone must leave the working list on the next reconcile."""
+    broker, row, captured = fake_live_broker("afterhours")
+    a = broker.account_rows()[0]
+    trade = broker._remember(row, broker.catalog["TXFK6"], a)
+    cancelled = NS(**{**vars(row), "status": 30, "after_lot": 0})
+    broker.sdk.futopt.get_order_results = night_order_results([], [cancelled])
+    [listed] = [t for t in broker.order_list(a) if t["order"]["id"] == trade["order"]["id"]]
+    assert listed["status"]["status"] == "Cancelled"
+
+
+def test_night_order_can_be_cancelled_from_this_terminal():
+    broker, row, captured = fake_live_broker("afterhours")
+    a = broker.account_rows()[0]
+    trade = broker._remember(row, broker.catalog["TXFK6"], a)
+    broker.sdk.futopt.get_order_results = night_order_results([], [row])
+    result = broker.mutate(trade["order"]["id"], "cancel")
+    assert captured and result["status"]["status"] == "Cancelled"
 
 
 def test_refused_cancel_is_logged_with_reason_and_masked_account(caplog):
     broker, row, captured = fake_live_broker()
     a = broker.account_rows()[0]
     trade = broker._remember(row, broker.catalog["TXFK6"], a)
-    broker.sdk.futopt.get_order_results = lambda _: NS(is_success=True, data=[])
+    broker.sdk.futopt.get_order_results = lambda *_: NS(is_success=True, data=[])
     with caplog.at_level("WARNING", logger="fubon_bridge.mutations"), pytest.raises(ValueError, match="舊快取"):
         broker.mutate(trade["order"]["id"], "cancel")
     [record] = caplog.records

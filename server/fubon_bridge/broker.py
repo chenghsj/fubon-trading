@@ -1186,6 +1186,24 @@ class Broker:
                         trade["status"]["deals"] = deepcopy(found)
                         break
 
+    @staticmethod
+    def _order_result_markets(account):
+        """Extra arguments for each get_order_results call that covers this account.
+
+        Fubon's futopt query without a market type returns only day-session
+        orders; night orders appear only under FutureNight. Missing them leaves
+        a cancelled or filled night order working on screen and makes every
+        cancel from this terminal fail as "not in the latest broker query".
+        """
+        if account["account_type"] != "F":
+            return [()]
+        try:
+            from fubon_neo.constant import FutOptMarketType
+            night = FutOptMarketType.FutureNight
+        except ImportError:  # Test doubles without the SDK installed.
+            night = "FutureNight"
+        return [(), (night,)]
+
     def order_list(self, account, refresh=True):
         if not self.config.broker_orders:
             return self.paper.order_rows(account)
@@ -1193,7 +1211,9 @@ class Broker:
             if refresh:
                 raw_account = self.raw_account(account)
                 client = self.sdk.futopt if account["account_type"] == "F" else self.sdk.stock
-                rows = unwrap(client.get_order_results(raw_account)) or []
+                rows = []
+                for market in self._order_result_markets(account):
+                    rows += unwrap(client.get_order_results(raw_account, *market)) or []
                 seen = set()
                 contracts = [self._row_contract(row, account) for row in rows]
                 listed = {normalize_trade(row, contract, account)["order"]["id"] for row, contract in zip(rows, contracts)}
@@ -1452,7 +1472,13 @@ class Broker:
             raw = self.raw_account(account)
             futures = account['account_type'] == 'F'
             client = self.sdk.futopt if futures else self.sdk.stock
-            orders = read(client.get_order_results, raw)
+            orders = []
+            for market in self._order_result_markets(account):
+                part = read(lambda r, m=market: client.get_order_results(r, *m), raw)
+                if not isinstance(part, list):
+                    orders = None
+                    break
+                orders += part
             positions = self.sdk.futopt_accounting.query_single_position if futures else self.sdk.accounting.inventories
             inventory = read(positions, raw)
             if not isinstance(orders, list) or not isinstance(inventory, list):
