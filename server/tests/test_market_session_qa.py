@@ -405,3 +405,46 @@ def test_snapshot_without_trades_or_previous_close_uses_the_contract_reference(n
     assert [float(t['price_chg']) for t in ticks] == [50, 60]
     assert [float(t['open']) for t in ticks] == [25150] * 2
     assert [float(t['low']) for t in ticks] == [25150] * 2
+
+
+@pytest.mark.parametrize('cached', [False, True])
+def test_no_reference_price_anywhere_never_reports_the_price_as_the_change(market, cached):
+    del market.rows['TMFL6']['afterhours']['referencePrice']
+    market.broker.paper.tick = Mock()
+    market.broker.subscribe(dict(code='TMFL6', security_type='FUT'), 'Tick')
+    market.clock[0] = instant('2026-11-17T15:00:00')
+    market.broker.refresh_market_sessions()
+    if cached:
+        night_quote(market)
+    ticks = night_trades(market, [25150, 25160, 25040])
+    assert [float(t['price_chg']) for t in ticks] == [0, 0, 0]
+
+
+@pytest.mark.parametrize('snapshot_first', [False, True])
+def test_trades_batched_in_one_frame_share_the_running_range(night, snapshot_first):
+    if snapshot_first:
+        night_quote(night, previousClose=25100, openPrice=25150, highPrice=25150, lowPrice=25150)
+    del night.events[:]
+    night.broker._on_market('futopt', dict(event='data', channel='trades', data=dict(
+        symbol='TMFL6', time=int(instant('2026-11-17T15:00:00').timestamp() * 1e6),
+        trades=[dict(price=p, size=1) for p in (25150, 25200, 25050, 25120)])))
+    ticks = [data for event, data in night.events if event == 'tick_fop']
+    assert [float(t['open']) for t in ticks] == [25150] * 4
+    assert [float(t['high']) for t in ticks] == [25150, 25200, 25200, 25200]
+    assert [float(t['low']) for t in ticks] == [25150, 25150, 25050, 25050]
+
+
+def test_day_snapshot_is_not_the_baseline_of_a_contract_first_subscribed_at_night(market):
+    market.rows['TMFL6']['afterhours']['referencePrice'] = 25100
+    market.broker.paper.tick = Mock()
+    market.broker.sdk.marketdata.rest_client.futopt.intraday.quote = Mock(return_value=dict(
+        previousClose=25000, openPrice=24900, highPrice=25300, lowPrice=24800,
+        lastTrade=dict(price=25090, time=int(market.clock[0].timestamp() * 1e6))))
+    market.broker.quote(dict(code='TMFL6', security_type='FUT'))
+    market.clock[0] = instant('2026-11-17T15:00:00')
+    market.broker.subscribe(dict(code='TMFL6', security_type='FUT'), 'Tick')
+    ticks = night_trades(market, [25150, 25160])
+    assert [float(t['price_chg']) for t in ticks] == [50, 60]
+    assert [float(t['open']) for t in ticks] == [25150] * 2
+    assert [float(t['high']) for t in ticks] == [25150, 25160]
+    assert [float(t['low']) for t in ticks] == [25150] * 2

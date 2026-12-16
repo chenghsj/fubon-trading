@@ -787,10 +787,16 @@ class Broker:
                             continue
                     enriched = dict(data, type="EQUITY" if kind == "stock" else "FUTURE")
                     quote = self.quotes.get(contract["code"], {})
+                    # Only subscribed contracts are cleared at a session switch.
+                    if quote.get("datetime") and contract.get("market_open") and stamp(quote["datetime"]) < stamp(contract["market_open"]):
+                        quote = {}
                     # A session switch drops the cached quote, and a snapshot can precede the
                     # first trade with zero fields: take the baseline from the session's contract.
                     previous = {k: v for k, v in quote.items() if k not in {"open", "high", "low"} or number(v)}
-                    previous["reference"] = number(quote.get("reference")) or contract["reference"]
+                    previous.pop("reference", None)
+                    reference = number(quote.get("reference")) or contract["reference"]
+                    if reference:
+                        previous["reference"] = reference
                     for event, payload in market_events(channel, enriched, contract["code"], previous):
                         self.emit(event, payload)
                     trades = market_trades(data) if channel == "trades" else []

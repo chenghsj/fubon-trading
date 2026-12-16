@@ -111,11 +111,15 @@ def market_events(channel, data, requested_code, previous=None):
             ask_price=[str(x["price"]) for x in data.get("asks", [])],
             ask_volume=[int(x["size"]) for x in data.get("asks", [])])
     elif channel == "trades":
-        previous = previous or {}
+        previous = dict(previous or {})
         for trade in market_trades(data):
             price = trade.get("price", 0)
             if number(price) <= 0:
                 continue
+            # A frame can batch several trades; each one extends the range.
+            previous["open"] = previous.get("open", price)
+            previous["high"] = max(number(previous.get("high", price)), number(price))
+            previous["low"] = min(number(previous.get("low", price)) or number(price), number(price))
             yield f"tick_{suffix}", dict(base, close=str(price),
                 open=str(previous.get("open", price)), high=str(max(number(previous.get("high", price)), number(price))),
                 low=str(min(number(previous.get("low", price), number(price)) or number(price), number(price))),
