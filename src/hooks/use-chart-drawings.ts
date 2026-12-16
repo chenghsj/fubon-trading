@@ -264,6 +264,8 @@ export interface ChartDrawingsApi {
     hostSize: { width: number; height: number };
     themeMode: DrawingThemeMode;
     symbolKey: string;
+    // 這張圖寫入時用的 writer；訂閱遠端改動要用同一個，才不會把自己的寫入當成遠端
+    writer: string;
     shareContinuousMonth: boolean;
     setShareContinuousMonth: (v: boolean) => void;
     // 點工具列時把鍵盤焦點交回圖表（WebKit 點按鈕不會給它焦點）
@@ -2078,6 +2080,7 @@ export function useChartDrawings(opts: {
         hostSize,
         themeMode,
         symbolKey,
+        writer,
         shareContinuousMonth: settings.shareContinuousMonth,
         setShareContinuousMonth,
         focusChart,
