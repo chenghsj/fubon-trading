@@ -60,10 +60,13 @@ def test_keychain_only_non_demo_loading(monkeypatch, tmp_path):
     store.read.return_value = credentials
     factory = Mock(return_value=store)
     monkeypatch.setattr(config_module, "Keychain", factory)
-    assert Config.from_env().mode == "demo"
+    monkeypatch.setenv("FUBON_MODE", "demo")
+    assert Config.from_env().with_credentials().mode == "demo"
     factory.assert_not_called()
-    monkeypatch.setenv("FUBON_MODE", "paper")
+    # An unset mode means paper; credentials are still read only on demand.
+    monkeypatch.delenv("FUBON_MODE")
     deferred = Config.from_env()
+    assert deferred.mode == "paper"
     factory.assert_not_called()
     loaded = deferred.with_credentials()
     assert loaded.api_key == credentials["api_key"]

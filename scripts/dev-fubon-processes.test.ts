@@ -222,6 +222,14 @@ describe.skipIf(!supported)('dev service commands with real isolated processes',
         expect(result.stdout).toContain('模式：未記錄（目前設定：paper）');
     }, 25000);
 
+    it('reports paper when neither .env nor FUBON_MODE selects a mode', async () => {
+        const f = await fixture();
+        await rm(path.join(f.root, '.env'));
+        const env = { ...f.env }; delete env.FUBON_MODE;
+        const result = await exec(process.execPath, ['scripts/dev-fubon.mjs', 'status', ...f.args], { cwd: f.root, env });
+        expect(result.stdout).toContain('模式：未記錄（目前設定：paper）');
+    }, 25000);
+
     it('reports saved UI mode before environment and refuses invalid saved selections', async () => {
         const f = await fixture();
         const file = path.join(f.root, 'server/.mode-settings.json');
