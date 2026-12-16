@@ -2,6 +2,8 @@ import { Button } from '@/components/ui/button';
 import { isFubonBroker, FUBON_AUTOMATION_UNAVAILABLE } from '../lib/fubon-support';
 import { brokerExitBlock, planBrokerExit } from '../lib/broker-exit';
 import { BrokerExitDialog, type BrokerExitDraft } from './broker-exit-dialog';
+import { trySendBrokerExit } from '../lib/broker-exit-direct';
+import { getExitNoConfirm, useExitNoConfirm } from '../lib/broker-exit-prefs';
 import { canTrade } from '../lib/account-tradable';
 import { reportOrderError } from '../lib/order-outcome';
 import { RefreshButton } from './refresh-button';
@@ -396,6 +398,7 @@ export function CandleChart({
     // 富邦：停損／停利點價後先開券商條件單確認視窗
     const [exitDraft, setExitDraft] = useState<BrokerExitDraft | null>(null);
     useEffect(() => { setExitDraft(null); }, [contract.code]);
+    const exitNoConfirm = useExitNoConfirm();
     // 圖表下單設定（#204）：每張圖自己一組（每市場一份），缺省取「設為預設」
     const orderMarket: ChartOrderMarket | null = contractMarket(contract.security_type);
     const warrant = isWarrantContract(contract);
@@ -840,12 +843,18 @@ export function CandleChart({
                 const known = [info?.session, (c as { market_session?: string }).market_session]
                     .find((v): v is 'regular' | 'afterhours' => v === 'regular' || v === 'afterhours');
                 const session = market === 'S' ? 'regular' : known ?? '';
-                setExitDraft({
+                const draft: BrokerExitDraft = {
                     kind: m as 'stop' | 'take', market, plan, price, quantity: qty,
                     symbol: c.target_code || c.code, name: (c as { name?: string }).name,
                     ...(account ? { account: { broker_id: account.broker_id, account_id: account.account_id } } : {}),
                     session,
-                });
+                };
+                if (!getExitNoConfirm()) { setExitDraft(draft); return; }
+                const isCurrent = () => contractRef.current.code === c.code && isAccountCurrent() && getExitNoConfirm();
+                void trySendBrokerExit(draft, {
+                    getLast: () => lastPriceCodeRef.current === c.code ? lastPriceRef.current : null,
+                    isCurrent,
+                }).then(handled => { if (!handled && contractRef.current.code === c.code) setExitDraft(draft); });
                 return;
             }
             const fields = chartTriggerFields(settings, market);
@@ -2277,7 +2286,9 @@ export function CandleChart({
         <div className={styles.hintSlot}>
             <div className={styles.modeHint} style={hintMaxWidth}>
                 交易模式 · {isFubonBroker() && (shownMode === 'stop' || shownMode === 'take')
-                    ? `點擊價位 → 設定${shownMode === 'stop' ? '停損' : '停利'}（建立富邦券商條件單，送出前會再確認）`
+                    ? `點擊價位 → 設定${shownMode === 'stop' ? '停損' : '停利'}（建立富邦券商條件單，${exitNoConfirm
+                        && (knownServerInfo()?.mode === 'live' || knownServerInfo()?.mode === 'sandbox')
+                        ? '免確認：點下去立即送出' : '送出前會再確認'}）`
                     : chartModeHint(shownMode, orderSettings, orderMarket ?? 'S')}
                 {/* 鎖定時點在委託線上會被吃掉不下單，先講清楚免得挪一下就在旁邊價位下單 */}
                 {orderLineLock && <span className={styles.modeHintNote}>委託線鎖定中：點在線上不下單</span>}
