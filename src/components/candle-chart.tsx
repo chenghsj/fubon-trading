@@ -192,7 +192,9 @@ import {
     wallClockToUtc
 } from '../lib/utils/kbars';
 import { roundToTick, tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
-import { isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomPriceRange } from '../lib/price-axis-zoom';
+import {
+    attachPanAutoScale, dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomPriceRange,
+} from '../lib/price-axis-zoom';
 import { createOhlcStore } from '../lib/ohlc-legend';
 import { HighLowLayer, type HighLowStyle } from '../lib/chart-highlow';
 import type { ChartColors } from '../lib/theme-store';
@@ -970,10 +972,24 @@ export function CandleChart({
         window.addEventListener('pointerup', syncSoon, true);
         host.addEventListener('dblclick', syncSoon, true);
 
+        // 拖曳平移主圖可上下移動（TradingView 手感）：圖表在價格軸「自動」時
+        // 不理會垂直拖曳，拖曳一開始先關掉自動，點擊與純左右拖結束後還原
+        const detachPan = attachPanAutoScale(host, window, {
+            isAutoScale: () => candles.priceScale().options().autoScale !== false,
+            setAutoScale: (on) => candles.priceScale().setAutoScale(on),
+            scrollEnabled: () => dragScrollEnabled(chart.options().handleScroll),
+            isMainPlot: (e) => {
+                const pane = chart.panes()[0]?.getHTMLElement();
+                return !!pane && isMainPlotPoint(e, pane.getBoundingClientRect(), chart.priceScale('right').width());
+            },
+            changed: syncAuto,
+        });
+
         return () => {
             host.removeEventListener('wheel', onWheel, true);
             window.removeEventListener('pointerup', syncSoon, true);
             host.removeEventListener('dblclick', syncSoon, true);
+            detachPan();
             syncPriceAutoRef.current = () => {};
             chart.remove();
             chartRef.current = null;
