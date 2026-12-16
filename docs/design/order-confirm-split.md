@@ -22,7 +22,7 @@ UI 的送單一律經過 `src/lib/trade.ts`（`placeQuickOrder` 單筆、`submit
 | `agent` | Agent 語意交易 | 不在這裡確認（走 agent-approval） |
 
 富邦正式或模式未知時 `risk.ts` 強制「依設定」為確認。每一條路徑都先檢查行情
-LIVE（`assertTradingLive`）與風控（`checkOrderAllowed`，緊急平倉 `bypassRisk` 除外）；
+LIVE（`assertTradingLive`）與風控（`checkOrderAllowed`；保護性出場——bracket／停損停利出場、緊急平倉——以 `bypassRisk` 略過）；
 擋下的錯誤帶 `mutationNotStarted`，結果分類為「未送出」。
 
 ## Agent 語意交易
