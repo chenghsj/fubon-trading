@@ -786,13 +786,29 @@ class Broker:
                         if not stamp(contract['market_open']) <= at <= stamp(contract['market_close']):
                             continue
                     enriched = dict(data, type="EQUITY" if kind == "stock" else "FUTURE")
-                    for event, payload in market_events(channel, enriched, contract["code"], self.quotes.get(contract["code"], contract)):
+                    quote = self.quotes.get(contract["code"], {})
+                    # Only subscribed contracts are cleared at a session switch.
+                    if quote.get("datetime") and contract.get("market_open") and stamp(quote["datetime"]) < stamp(contract["market_open"]):
+                        quote = {}
+                    # A session switch drops the cached quote, and a snapshot can precede the
+                    # first trade with zero fields: take the baseline from the session's contract.
+                    previous = {k: v for k, v in quote.items() if k not in {"open", "high", "low"} or number(v)}
+                    previous.pop("reference", None)
+                    reference = number(quote.get("reference")) or contract["reference"]
+                    if reference:
+                        previous["reference"] = reference
+                    for event, payload in market_events(channel, enriched, contract["code"], previous):
                         self.emit(event, payload)
                     trades = market_trades(data) if channel == "trades" else []
                     if trades and not data.get("isTrial"):
                         price = number(trades[-1].get("price"))
                         if price > 0:
-                            self.quotes[contract["code"]] = dict(self.quotes.get(contract["code"], {}), close=price,
+                            prices = [p for p in (number(t.get("price")) for t in trades) if p > 0]
+                            # Keep the baseline and running range for the next frame.
+                            self.quotes[contract["code"]] = dict(previous, close=price,
+                                open=previous.get("open", prices[0]),
+                                high=max(previous.get("high", price), *prices),
+                                low=min(previous.get("low", price), *prices),
                                 datetime=stamp(data["time"]).isoformat(), is_trial=False,
                                 buy_price=number(trades[-1].get("bid")), sell_price=number(trades[-1].get("ask")))
                             if self.config.mode == "paper":
