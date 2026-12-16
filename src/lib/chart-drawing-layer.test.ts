@@ -13,6 +13,11 @@ describe('DrawingLayer 圖層', () => {
         expect(layer.paneViews().map((v) => v.zOrder?.())).toEqual(['bottom', 'top']);
     });
 
+    it('價格軸色塊畫在函式庫標籤之下（normal），不擋最新價、委託線與十字線的價格', () => {
+        const layer = new DrawingLayer(() => []);
+        expect(layer.priceAxisPaneViews().map((v) => v.zOrder?.())).toEqual(['normal']);
+    });
+
     it('選取時至少加粗 1px，0.5px 細線選取後也看得出來（至少變成 4 倍粗）', () => {
         expect(SELECTED_EXTRA_WIDTH).toBeGreaterThanOrEqual(1);
         expect((0.5 + SELECTED_EXTRA_WIDTH) / 0.5).toBeGreaterThanOrEqual(4);
