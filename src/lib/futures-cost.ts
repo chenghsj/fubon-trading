@@ -1,10 +1,25 @@
 import { useSyncExternalStore } from 'react';
 
-/** 期貨費稅估算設定：每口來回手續費（元）與單邊期交稅率（%）。 */
-export type FuturesCost = { fee_per_lot: number; tax_rate_pct: number };
+/** 期貨費稅估算設定：微台、股期、其他期貨的每口來回手續費（元）與單邊期交稅率（%）。 */
+export type FuturesCost = {
+    fee_micro_per_lot: number;
+    fee_stock_per_lot: number;
+    fee_per_lot: number;
+    tax_rate_pct: number;
+};
 
-export const DEFAULT_FUTURES_COST: FuturesCost = { fee_per_lot: 28, tax_rate_pct: 0.002 };
-export const FUTURES_COST_LIMITS: Record<keyof FuturesCost, number> = { fee_per_lot: 100_000, tax_rate_pct: 1 };
+export const DEFAULT_FUTURES_COST: FuturesCost = {
+    fee_micro_per_lot: 28,
+    fee_stock_per_lot: 40,
+    fee_per_lot: 28,
+    tax_rate_pct: 0.002,
+};
+export const FUTURES_COST_LIMITS: Record<keyof FuturesCost, number> = {
+    fee_micro_per_lot: 100_000,
+    fee_stock_per_lot: 100_000,
+    fee_per_lot: 100_000,
+    tax_rate_pct: 1,
+};
 
 const KEY = 'fubon.futuresCost.v1';
 const listeners = new Set<() => void>();

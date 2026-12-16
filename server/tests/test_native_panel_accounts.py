@@ -956,14 +956,17 @@ def test_futopt_matched_pnl_missing_fee_or_tax_stays_unknown(monkeypatch, native
 
 
 def test_futopt_matched_pnl_pairs_closes_with_positions_opened_before_start(monkeypatch, native):
+    # 第一口平倉配當日開倉；當日開倉用完後，第二口才配區間前的留倉。
     day = (_tmf_fill('2026/12/08', 'Buy', 100., 'New', '09:00:00', 'a'),
            _tmf_fill('2026/12/14', 'Buy', 200., 'New', '09:00:00', 'b'),
-           _tmf_fill('2026/12/14', 'Sell', 210., 'Close', '10:00:00', 'c'))
-    view = _matched_pnl(native, monkeypatch, day=day, closes=[_tmf_close('2026/12/14', 210., 'c')])
-    assert view['summary']['matched_gross_pnl'] == 1100
-    assert view['summary']['unmatched_open_lots'] == 1
-    assert view['rows'][0]['entry_price'] == 100
-    assert view['metadata']['day_fills'] == 2
+           _tmf_fill('2026/12/14', 'Sell', 210., 'Close', '10:00:00', 'c'),
+           _tmf_fill('2026/12/14', 'Sell', 220., 'Close', '11:00:00', 'd'))
+    view = _matched_pnl(native, monkeypatch, day=day,
+                        closes=[_tmf_close('2026/12/14', 210., 'c'), _tmf_close('2026/12/14', 220., 'd')])
+    assert sorted((row['entry_price'], row['exit_price']) for row in view['rows']) == [(100, 220), (200, 210)]
+    assert view['summary']['matched_gross_pnl'] == 1300
+    assert view['summary']['unmatched_open_lots'] == 0
+    assert view['metadata']['day_fills'] == 3
     assert not view['metadata'].get('warning')
 
 
