@@ -16,8 +16,9 @@ export const overlay = style({
 export const dialog = style({
     display: 'flex',
     flexDirection: 'column',
-    width: 'min(21rem, 92vw)',
     overflow: 'hidden',
+    // 權重要高過 DialogContent 內建的 w-full，否則會撐成整個視窗寬
+    selectors: { '&&': { width: 'min(21rem, 92vw)' } },
 });
 
 export const header = style({
