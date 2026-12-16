@@ -53,6 +53,14 @@ describe('createTradeVolumeDelta', () => {
         expect(v.take('TXFR1', q(wire({ volume: 4 }), { epoch: 2, total: 4 }, 1))).toBe(4);
     });
 
+    it('carries real trades merged before a 試撮 to the next real notification', () => {
+        const v = createTradeVolumeDelta();
+        v.take('TXFR1', q(wire(), { epoch: 1, total: 2 }, 1));
+        // 5 口成交後緊跟一筆試撮，同一次通知只看得到試撮
+        expect(v.take('TXFR1', q(wire({ simtrade: true, volume: 99 }), { epoch: 1, total: 7 }, 2))).toBe(0);
+        expect(v.take('TXFR1', q(wire({ volume: 1 }), { epoch: 1, total: 8 }, 3))).toBe(6);
+    });
+
     it('ignores other symbols, index quotes and 試撮', () => {
         const v = createTradeVolumeDelta();
         expect(v.take('TXFR1', q(wire({ code: 'MXFR1' }), { epoch: 1, total: 2 }, 1))).toBe(0);
@@ -113,6 +121,14 @@ describe('createLiveBarAggregator', () => {
         agg.follow('MXFR1');
         const next = agg.feed(q(wire({ code: 'MXFR1', volume: 3 }), undefined, 1), { code: 'MXFR1' });
         expect(tradeOf(next)).toMatchObject({ code: 'MXFR1', volume: 3 });
+    });
+
+    it('two trades in the same second are distinct even without seq', () => {
+        const agg = createLiveBarAggregator();
+        const a = { tick: wire({ time: '09:14:30.100000' }) } as LiveQuoteLike;
+        const b = { tick: wire({ time: '09:14:30.900000' }) } as LiveQuoteLike;
+        expect(agg.feed(a, ctx).kind).toBe('trade');
+        expect(agg.feed(b, ctx).kind).toBe('trade');
     });
 
     it('keeps the seq-keyed dedupe across symbols even without follow()', () => {

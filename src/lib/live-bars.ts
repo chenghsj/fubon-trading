@@ -58,11 +58,13 @@ export function createTradeVolumeDelta(): TradeVolumeDelta {
             follow(code);
             const tick = quote?.tick;
             if (!tick || tick.code !== code) return 0;
+            // 試撮不吃量：同一視窗裡先成交、後試撮時，累計值已含那些成交，
+            // 留給下一筆真實成交的通知一起算，否則呼叫端丟掉試撮時量也跟著丟
+            if (tick.simtrade) return 0;
             const tradeVolume = quote.tradeVolume;
-            const fallback = tick.simtrade ? 0 : (tick.volume ?? 0);
             const volume = tradeVolume && seen?.epoch === tradeVolume.epoch
                 ? Math.max(0, tradeVolume.total - seen.total)
-                : fallback;
+                : (tick.volume ?? 0);
             if (tradeVolume) seen = { code, ...tradeVolume };
             return volume;
         },
@@ -139,8 +141,10 @@ export function createLiveBarAggregator(): LiveBarAggregator {
                 return { kind: 'skip', reason: 'off-session' };
             }
             // 同一筆行情換了物件參照、或圖表其他依賴變動重跑時不重複套用。
-            // seq 是各商品各自遞增（重連後重數），要連同商品與成交時間一起比
-            const key = `${live.code}|${time}|${quote.seq ?? ''}`;
+            // seq 是各商品各自遞增（重連後重數），要連同商品、原始成交時間
+            // （含微秒）與累計量一起比
+            const tv = quote.tradeVolume;
+            const key = `${live.code}|${live.date}|${live.time}|${quote.seq ?? ''}|${tv ? `${tv.epoch}:${tv.total}` : ''}`;
             if (live === lastTick || key === lastKey) return { kind: 'skip', reason: 'duplicate' };
             lastTick = live;
             lastKey = key;
