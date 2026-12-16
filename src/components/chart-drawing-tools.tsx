@@ -1091,7 +1091,6 @@ export function nextFibValue(values: number[]): number {
 function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing }) {
     const fib = fibOptionsOf(drawing);
     const set = (patch: Partial<FibOptions>) => api.setFib(drawing.id, patch);
-    const locked = drawing.locked;
     const isFibDefault = !!api.fibDefault
         && JSON.stringify(api.fibDefault.options) === JSON.stringify(sanitizeFibOptions(fib))
         && (['color', 'width', 'dash', 'opacity', 'fillOpacity'] as const).every((k) => api.fibDefault!.style[k] === drawing.style[k]);
@@ -1102,7 +1101,7 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
     const chip = (on: boolean) => styles.chip[on ? 'active' : 'normal'];
     const check = (label: string, on: boolean, onChange: (v: boolean) => void) => (
         <Label className={styles.row} style={{ cursor: 'pointer' }}>
-            <Checkbox checked={on} disabled={locked} onCheckedChange={(e) => onChange((e === true))} />
+            <Checkbox checked={on} onCheckedChange={(e) => onChange((e === true))} />
             {label}
         </Label>
     );
@@ -1123,7 +1122,6 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
                     max={50}
                     step={2}
                     aria-label='色帶透明度'
-                    disabled={locked}
                     value={[Number(Math.round(fib.bandOpacity * 100))]}
                     style={{ ['--sj-fill' as string]: `${fib.bandOpacity * 200}%` }}
                     onValueChange={(e) => set({ bandOpacity: Number(e[0]!) / 100 })}
@@ -1142,7 +1140,6 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
                                 <Checkbox
                                     aria-label={`顯示比例 ${l.value}`}
                                     checked={l.visible}
-                                    disabled={locked}
                                     onCheckedChange={(e) => setLevel(i, { visible: (e === true) })}
                                 />
                                 <Input
@@ -1150,7 +1147,6 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
                                     style={{ width: '4.2rem' }}
                                     aria-label={`比例 ${l.value}`}
                                     defaultValue={String(l.value)}
-                                    disabled={locked}
                                     onBlur={(e) => {
                                         const v = Number(e.target.value);
                                         if (Number.isFinite(v) && v !== l.value && !fib.levels.some((x) => x.value === v)) {
@@ -1165,7 +1161,7 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
                                     className={styles.swatch.normal}
                                     style={{ background: color, opacity: fib.singleColor ? 0.4 : 1 }}
                                     aria-label={`比例 ${l.value} 的顏色`}
-                                    disabled={locked || fib.singleColor}
+                                    disabled={fib.singleColor}
                                     onClick={(e) => {
                                         const anchor = e.currentTarget;
                                         setColorFor((c) => (c?.index === i ? null : { index: i, anchor }));
@@ -1174,7 +1170,7 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
                                 <Button size="compact-icon" variant="ghost"
                                     className={styles.iconBtn}
                                     aria-label={`移除比例 ${l.value}`}
-                                    disabled={locked || fib.levels.length <= 1}
+                                    disabled={fib.levels.length <= 1}
                                     onClick={() => set({ levels: fib.levels.filter((_, j) => j !== i) })}
                                 >
                                     <X size={11} />
@@ -1189,7 +1185,7 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
                             aria-label='新增比例'
                             placeholder={String(nextFibValue(fib.levels.map((l) => l.value)))}
                             value={newValue}
-                            disabled={locked || fib.levels.length >= MAX_FIB_LEVELS}
+                            disabled={fib.levels.length >= MAX_FIB_LEVELS}
                             onChange={(e) => setNewValue(e.target.value)}
                             onKeyDown={(e) => {
                                 if (e.key !== 'Enter') return;
@@ -1199,7 +1195,7 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
                         />
                         <Button size="compact" variant="ghost"
                             className={styles.chip.normal}
-                            disabled={locked || fib.levels.length >= MAX_FIB_LEVELS}
+                            disabled={fib.levels.length >= MAX_FIB_LEVELS}
                             onClick={() => {
                                 addValue(newValue.trim() ? Number(newValue) : nextFibValue(fib.levels.map((l) => l.value)));
                                 setNewValue('');
@@ -1209,7 +1205,6 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
                         </Button>
                         <Button size="compact" variant="ghost"
                             className={styles.chip.normal}
-                            disabled={locked}
                             onClick={() => set({ levels: api.fibDefault?.options.levels ?? defaultFibLevels() })}
                         >
                             還原預設
@@ -1220,33 +1215,33 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
 
             <span className={styles.row}>
                 <span className={styles.label}>標籤</span>
-                <Button size="compact" variant="ghost" className={chip(fib.labelH === 'left')} disabled={locked} onClick={() => set({ labelH: 'left' })}>左</Button>
-                <Button size="compact" variant="ghost" className={chip(fib.labelH === 'right')} disabled={locked} onClick={() => set({ labelH: 'right' })}>右</Button>
+                <Button size="compact" variant="ghost" className={chip(fib.labelH === 'left')} onClick={() => set({ labelH: 'left' })}>左</Button>
+                <Button size="compact" variant="ghost" className={chip(fib.labelH === 'right')} onClick={() => set({ labelH: 'right' })}>右</Button>
                 <span className={styles.floatSep} />
-                <Button size="compact" variant="ghost" className={chip(fib.labelV === 'top')} disabled={locked} onClick={() => set({ labelV: 'top' })}>上</Button>
-                <Button size="compact" variant="ghost" className={chip(fib.labelV === 'middle')} disabled={locked} onClick={() => set({ labelV: 'middle' })}>中</Button>
-                <Button size="compact" variant="ghost" className={chip(fib.labelV === 'bottom')} disabled={locked} onClick={() => set({ labelV: 'bottom' })}>下</Button>
+                <Button size="compact" variant="ghost" className={chip(fib.labelV === 'top')} onClick={() => set({ labelV: 'top' })}>上</Button>
+                <Button size="compact" variant="ghost" className={chip(fib.labelV === 'middle')} onClick={() => set({ labelV: 'middle' })}>中</Button>
+                <Button size="compact" variant="ghost" className={chip(fib.labelV === 'bottom')} onClick={() => set({ labelV: 'bottom' })}>下</Button>
             </span>
             <span className={styles.row}>
                 <span className={styles.label} />
                 <Label className={styles.row} style={{ cursor: 'pointer' }}>
-                    <Checkbox checked={fib.showLevel} disabled={locked} onCheckedChange={(e) => set({ showLevel: (e === true) })} />
+                    <Checkbox checked={fib.showLevel} onCheckedChange={(e) => set({ showLevel: (e === true) })} />
                     顯示層級
                 </Label>
-                <Button size="compact" variant="ghost" className={chip(fib.levelFormat === 'value')} disabled={locked || !fib.showLevel} onClick={() => set({ levelFormat: 'value' })}>數值</Button>
-                <Button size="compact" variant="ghost" className={chip(fib.levelFormat === 'percent')} disabled={locked || !fib.showLevel} onClick={() => set({ levelFormat: 'percent' })}>百分比</Button>
+                <Button size="compact" variant="ghost" className={chip(fib.levelFormat === 'value')} disabled={!fib.showLevel} onClick={() => set({ levelFormat: 'value' })}>數值</Button>
+                <Button size="compact" variant="ghost" className={chip(fib.levelFormat === 'percent')} disabled={!fib.showLevel} onClick={() => set({ levelFormat: 'percent' })}>百分比</Button>
             </span>
             <span className={styles.row}>
                 <span className={styles.label} />
                 <Label className={styles.row} style={{ cursor: 'pointer' }}>
-                    <Checkbox checked={fib.showPrice} disabled={locked} onCheckedChange={(e) => set({ showPrice: (e === true) })} />
+                    <Checkbox checked={fib.showPrice} onCheckedChange={(e) => set({ showPrice: (e === true) })} />
                     顯示價格
                 </Label>
             </span>
             <span className={styles.row}>
                 <span className={styles.label}>字級</span>
                 {FIB_FONT_SIZES.map((f) => (
-                    <Button size="compact" variant="ghost" key={f} className={chip(fib.fontSize === f)} disabled={locked} onClick={() => set({ fontSize: f })}>
+                    <Button size="compact" variant="ghost" key={f} className={chip(fib.fontSize === f)} onClick={() => set({ fontSize: f })}>
                         {f}
                     </Button>
                 ))}
@@ -1254,22 +1249,22 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
             <span className={styles.row}>
                 <span className={styles.label}>延伸線段</span>
                 <Label className={styles.row} style={{ cursor: 'pointer' }}>
-                    <Checkbox checked={fib.extendLeft} disabled={locked} onCheckedChange={(e) => set({ extendLeft: (e === true) })} />
+                    <Checkbox checked={fib.extendLeft} onCheckedChange={(e) => set({ extendLeft: (e === true) })} />
                     向左
                 </Label>
                 <Label className={styles.row} style={{ cursor: 'pointer' }}>
-                    <Checkbox checked={fib.extendRight} disabled={locked} onCheckedChange={(e) => set({ extendRight: (e === true) })} />
+                    <Checkbox checked={fib.extendRight} onCheckedChange={(e) => set({ extendRight: (e === true) })} />
                     向右
                 </Label>
             </span>
             <span className={styles.row}>
                 <span className={styles.label} />
                 <Label className={styles.row} style={{ cursor: 'pointer' }}>
-                    <Checkbox checked={fib.reverse} disabled={locked} onCheckedChange={(e) => set({ reverse: (e === true) })} />
+                    <Checkbox checked={fib.reverse} onCheckedChange={(e) => set({ reverse: (e === true) })} />
                     反轉
                 </Label>
                 <Label className={styles.row} style={{ cursor: 'pointer' }}>
-                    <Checkbox checked={fib.showTrend} disabled={locked} onCheckedChange={(e) => set({ showTrend: (e === true) })} />
+                    <Checkbox checked={fib.showTrend} onCheckedChange={(e) => set({ showTrend: (e === true) })} />
                     趨勢線
                 </Label>
             </span>
