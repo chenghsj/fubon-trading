@@ -422,3 +422,34 @@ export const ohlcLabel = style({
     fontSize: '0.6rem',
     color: vars.color.mutedForeground,
 });
+
+// 價格軸右下角（時間軸右側的空角落）的「自動」縮放鈕：
+// 自動時淡色提示，手動縮放後亮起，點一下恢復自動
+const priceAutoBase = style({
+    position: 'absolute',
+    right: '4px',
+    bottom: '5px',
+    zIndex: 4,
+    padding: '1px 5px',
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.sm,
+    background: vars.color.background,
+    fontFamily: vars.font.body,
+    fontSize: '0.6rem',
+    lineHeight: 1.4,
+    cursor: 'pointer',
+    ':focus-visible': { outline: `2px solid ${vars.color.accent}`, outlineOffset: 1 },
+});
+
+export const priceAutoBtn = styleVariants({
+    auto: [priceAutoBase, {
+        color: vars.color.mutedForeground,
+        opacity: 0.55,
+        ':hover': { opacity: 1, color: vars.color.foreground },
+    }],
+    manual: [priceAutoBase, {
+        color: vars.color.onAccent,
+        background: vars.color.accent,
+        borderColor: vars.color.accent,
+    }],
+});
