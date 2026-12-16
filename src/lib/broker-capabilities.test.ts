@@ -9,7 +9,7 @@ type Row = [label: string, info: CapabilityInfo | undefined, expected: Partial<B
 const FUBON = { broker: 'fubon' } as const;
 const NO_AUTOMATION = { automationBlock: AUTOMATION_UNAVAILABLE, brokerExits: true };
 
-// 每列只寫與「Shioaji 模擬」基準不同的欄位會太難讀；這裡每列都列出所有行為欄位。
+// 前兩列（無 /info、Shioaji 模擬）列出全部欄位；其餘列只斷言與該情境相關的欄位。
 const table: Row[] = [
     ['尚未取得 /info', undefined, {
         mode: undefined, automationBlock: null, brokerExits: false, nativePanels: false, brokerWrites: false,
