@@ -137,6 +137,42 @@ describe('CandleChart K 棒讀值（#240）', () => {
         await act(async () => row.findAll(node => node.type === 'button' && node.props.title === '隱藏')[0]!.props.onClick());
         expect(value()).toBeUndefined();
     });
+    it('volume updates with ticks inside the current candle, without waiting for the next one', async () => {
+        setNow('2026-10-08T09:14:00');
+        fetchMock.mockResolvedValue(DATA);
+        saveInstances([newInstance('volume')]);
+        const r = mount({ contract: fut });
+        await flush();
+        const value = () => text(r.root.findAll(node => node.type === 'span' && node.props['data-indicator-output'] === '成交量')[0]);
+        const series = created.filter(s => s.kind === 'Histogram').at(-1)!;
+        const bars = created.filter(s => s.kind === 'Candlestick').at(-1)!.last as any[];
+        const last = bars.at(-1);
+        const before = Number(value());
+        const seriesCount = created.length;
+        const tick = async (close: number, volume: number, seq: number) => {
+            quote = { tick: { code: 'TXFR1', date: '2026-10-08', time: '09:14:30', close, volume }, seq, lastDir: 0, flashSeq: 0 };
+            act(() => listeners.forEach((l) => l()));
+            await flush();
+        };
+        await tick(last.open + 100, 2, 1);
+        expect(value()).toBe(String(before + 2));
+        expect(series.update).toHaveBeenLastCalledWith(expect.objectContaining({ time: last.time, value: before + 2 }));
+        const upColor = series.update.mock.lastCall![0].color;
+        // 同一根翻黑：量繼續累加，柱色跟著 K 棒方向
+        await tick(last.open - 100, 3, 2);
+        expect(value()).toBe(String(before + 5));
+        expect(series.update).toHaveBeenLastCalledWith(expect.objectContaining({ time: last.time, value: before + 5 }));
+        expect(series.update.mock.lastCall![0].color).not.toBe(upColor);
+        // 就地更新，不重建指標序列
+        expect(created).toHaveLength(seriesCount);
+        // 停在前一根時讀值不被即時更新蓋掉
+        await move(bars[0].time);
+        const hovered = value();
+        await tick(last.open, 1, 3);
+        expect(value()).toBe(hovered);
+        await move(undefined);
+        expect(value()).toBe(String(before + 6));
+    });
     it('groups MA periods in one compact row and follows the hovered bar without warmup lookahead', async () => {
         setNow('2026-10-08T09:16:00');
         fetchMock.mockResolvedValue(DATA);
