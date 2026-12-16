@@ -5,6 +5,7 @@ import {
     deleteChartAnalysisRecord,
     fetchChartAnalysisRecord,
     fetchChartAnalysisRecords,
+    formatAnalysisForCopy,
     formatAnalysisRecordMarkdown,
     formatRecordTimestamp,
     loadChartAiPrefs,
@@ -21,6 +22,20 @@ afterEach(() => {
 });
 
 describe('chart-ai helpers & record API client', () => {
+    it('keeps multi-line summary fields nested in copied text', () => {
+        const text = formatAnalysisForCopy({
+            analysis: '',
+            summary: {
+                bias: 'neutral',
+                direction: '先觀望\n- 均線糾結',
+                short_plan: '- 觀望：量能不足\n- 再評估：收破 100',
+                long_plan: '',
+            },
+        } as unknown as Parameters<typeof formatAnalysisForCopy>[0]);
+        expect(text).toContain('- 方向：先觀望\n  - 均線糾結');
+        expect(text).toContain('- 做空：- 觀望：量能不足\n  - 再評估：收破 100');
+    });
+
     it('keeps the Codex selection separate from other engines', () => {
         const prefs = {
             ...loadChartAiPrefs(),

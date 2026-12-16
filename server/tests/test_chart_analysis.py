@@ -1976,3 +1976,90 @@ def test_http_api_rejects_a_truncated_answer(provider, payload):
         mp.setattr(chart_analysis, "build_chart_prompt", lambda *_a, **_k: ("system", "user"))
         with pytest.raises(chart_analysis.ChartAnalysisError, match="未完整產生"):
             asyncio.run(analyzer._run_http_api(req, provider, "test-key", None, 5))
+
+
+def _trend_candles(closes: list[float], start_ts: int = 1765674000) -> list[ChartCandle]:
+    return [
+        ChartCandle(time=start_ts + i * 300, open=c, high=c + 1, low=c - 1, close=c, volume=100.0)
+        for i, c in enumerate(closes)
+    ]
+
+
+def test_prompt_marks_running_extreme_as_unconfirmed_pivot():
+    rising = [100.0, 97, 94, 91, 88, 90, 93, 96, 99, 102, 105, 108, 111, 114, 117, 120]
+    req = ChartAnalysisRequest(symbol="TMF", interval="5m", candles=_trend_candles(rising))
+    _, prompt = build_chart_prompt(req)
+    assert "· 121）【未確認" in prompt
+    assert prompt.count("【未確認") == 1
+
+
+@pytest.mark.parametrize("seconds_to_close, forming", [(60, True), (0, False), (-60, False)])
+def test_prompt_marks_unclosed_latest_bar(seconds_to_close, forming):
+    candles = _trend_candles([100.0 + i for i in range(25)])
+    req = ChartAnalysisRequest(symbol="TMF", interval="5m", candles=candles)
+    now = candles[-1].time - 8 * 3600 - seconds_to_close
+    _, prompt = build_chart_prompt(req, now=now)
+    assert ("最新 K 棒（尚未收完" in prompt) is forming
+    assert ("最新 K 棒收盤" in prompt) is not forming
+    assert ("最新量比" in prompt) is not forming
+
+
+def test_prompt_does_not_report_wick_of_unclosed_higher_timeframe_bar():
+    candles = _trend_candles([100.0] * 25)
+    wick = ChartCandle(time=candles[-1].time, open=100, high=130, low=99, close=101, volume=10)
+    req = ChartAnalysisRequest(
+        symbol="TMF", interval="5m", candles=candles,
+        higher_timeframes=[ChartHigherTimeframe(interval="60m", candles=[wick])],
+    )
+    _, live = build_chart_prompt(req, now=wick.time - 8 * 3600 - 600)
+    _, closed = build_chart_prompt(req, now=wick.time - 8 * 3600)
+    assert "此根尚未收完" in live and "（長上影）" not in live
+    assert "（長上影）" in closed
+
+
+def test_daily_bars_are_not_treated_as_forming():
+    candles = _trend_candles([100.0 + i for i in range(25)])
+    req = ChartAnalysisRequest(symbol="2330", interval="1D", candles=candles)
+    _, prompt = build_chart_prompt(req, now=0)
+    assert "尚未收完，現價為暫時值" not in prompt
+
+
+def test_system_prompt_requires_closed_bar_confirmation_for_short_at_resistance():
+    req = ChartAnalysisRequest(symbol="TMF", interval="5m", candles=_trend_candles([100.0] * 5))
+    system, user = build_chart_prompt(req)
+    assert "價格到達壓力區不等於做空訊號" in system
+    assert "短線轉弱偏空" not in user
+
+
+def test_prompt_asks_for_scannable_line_based_output():
+    req = ChartAnalysisRequest(symbol="TMF", interval="5m", candles=_trend_candles([100.0] * 5))
+    _, user = build_chart_prompt(req)
+    for label in ("- 等待：", "- 進場：", "- 放棄：", "- 觀望：", "- 再評估："):
+        assert label in user
+
+
+def test_structured_summary_keeps_line_breaks():
+    raw = json.dumps({
+        "bias": "neutral",
+        "direction": "先觀望\n- 均線糾結",
+        "short_plan": "- 等待：反彈到 **105**\n- 進場：5m 收破 **103**\n- 放棄：收上 **106**",
+        "long_plan": "- 觀望：量能不足\n- 再評估：收上 **106**",
+    }, ensure_ascii=False)
+    summary, _ = extract_structured_summary(raw)
+    assert summary["direction"].splitlines() == ["先觀望", "- 均線糾結"]
+    assert len(summary["short_plan"].splitlines()) == 3
+
+
+def test_average_volume_excludes_unclosed_bar():
+    candles = _trend_candles([100.0 + i for i in range(25)])
+    candles[-1].volume = 10.0
+    req = ChartAnalysisRequest(symbol="TMF", interval="5m", candles=candles)
+    _, prompt = build_chart_prompt(req, now=candles[-1].time - 8 * 3600 - 60)
+    assert "近 20 根均量：100\n" in prompt
+
+
+def test_monthly_interval_is_not_intraday():
+    candles = _trend_candles([100.0 + i for i in range(25)])
+    req = ChartAnalysisRequest(symbol="2330", interval="1M", candles=candles)
+    _, prompt = build_chart_prompt(req, now=0)
+    assert "尚未收完，現價為暫時值" not in prompt

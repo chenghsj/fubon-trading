@@ -115,6 +115,9 @@ export interface ChartAnalysisRequest {
     save?: boolean;
 }
 
+/** Keep multi-line summary fields nested under their Markdown list item. */
+const indentLines = (text: string) => text.replace(/\n/g, '\n  ');
+
 export interface ChartAiSummary {
     levels?: ChartLevel[];
     long_target?: string;
@@ -346,13 +349,13 @@ export function formatAnalysisForCopy(result: ChartAnalysisResponse): string {
     const lines: string[] = [];
     const s = result.summary;
     if (s) {
-        lines.push(`- 方向：${s.direction}`);
+        lines.push(`- 方向：${indentLines(s.direction)}`);
         if (s.bias === 'bearish') {
-            if (s.short_plan) lines.push(`- 做空：${s.short_plan}`);
-            if (s.long_plan) lines.push(`- 做多：${s.long_plan}`);
+            if (s.short_plan) lines.push(`- 做空：${indentLines(s.short_plan)}`);
+            if (s.long_plan) lines.push(`- 做多：${indentLines(s.long_plan)}`);
         } else {
-            if (s.long_plan) lines.push(`- 做多：${s.long_plan}`);
-            if (s.short_plan) lines.push(`- 做空：${s.short_plan}`);
+            if (s.long_plan) lines.push(`- 做多：${indentLines(s.long_plan)}`);
+            if (s.short_plan) lines.push(`- 做空：${indentLines(s.short_plan)}`);
         }
         lines.push(...detailLines(s));
     } else if (!result.fib_retracement) {
@@ -466,13 +469,13 @@ export function formatAnalysisRecordMarkdown(args: FormatAnalysisRecordMarkdownA
     }
 
     if (args.summary) {
-        lines.push('', '## 判讀重點', `- 方向：${args.summary.direction}`);
+        lines.push('', '## 判讀重點', `- 方向：${indentLines(args.summary.direction)}`);
         if (args.summary.bias === 'bearish') {
-            if (args.summary.short_plan) lines.push(`- 做空：${args.summary.short_plan}`);
-            if (args.summary.long_plan) lines.push(`- 做多：${args.summary.long_plan}`);
+            if (args.summary.short_plan) lines.push(`- 做空：${indentLines(args.summary.short_plan)}`);
+            if (args.summary.long_plan) lines.push(`- 做多：${indentLines(args.summary.long_plan)}`);
         } else {
-            if (args.summary.long_plan) lines.push(`- 做多：${args.summary.long_plan}`);
-            if (args.summary.short_plan) lines.push(`- 做空：${args.summary.short_plan}`);
+            if (args.summary.long_plan) lines.push(`- 做多：${indentLines(args.summary.long_plan)}`);
+            if (args.summary.short_plan) lines.push(`- 做空：${indentLines(args.summary.short_plan)}`);
         }
         lines.push(...detailLines(args.summary));
     }

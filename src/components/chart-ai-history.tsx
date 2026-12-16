@@ -697,7 +697,7 @@ export function ChartAiHistory({
                         {items.map((item) => {
                             const tone: 'bull' | 'bear' | 'neutral' =
                                 item.bias === 'bullish' ? 'bull' : item.bias === 'bearish' ? 'bear' : 'neutral';
-                            const previewText = stripInlineMarkdown(item.summary?.direction || '')
+                            const previewText = stripInlineMarkdown(item.summary?.direction?.split('\n')[0] || '')
                                 || (item.has_analysis ? '含詳細文字分析（點擊檢視）' : '無文字摘要');
                             const isConfirming = confirmDeleteId === item.id;
                             const isBusy = busyId === item.id;
