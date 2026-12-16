@@ -3,6 +3,7 @@ from copy import deepcopy
 from datetime import date, datetime, time as datetime_time, timedelta
 import json
 import logging
+from types import SimpleNamespace
 import math
 import re
 import threading
@@ -1204,6 +1205,20 @@ class Broker:
             night = "FutureNight"
         return [(), (night,)]
 
+    @staticmethod
+    def _order_results(client, raw_account, market):
+        """One get_order_results call; an empty night session is an empty list.
+
+        The day query is unchanged. The added FutureNight query must not turn
+        a "no data" reply into a failed order list when nothing traded at night.
+        """
+        result = client.get_order_results(raw_account, *market)
+        if market and not field(result, "is_success", False):
+            from .trade_review import _is_empty_message
+            if _is_empty_message(str(field(result, "message", "") or "")):
+                return SimpleNamespace(is_success=True, data=[])
+        return result
+
     def order_list(self, account, refresh=True):
         if not self.config.broker_orders:
             return self.paper.order_rows(account)
@@ -1213,7 +1228,7 @@ class Broker:
                 client = self.sdk.futopt if account["account_type"] == "F" else self.sdk.stock
                 rows = []
                 for market in self._order_result_markets(account):
-                    rows += unwrap(client.get_order_results(raw_account, *market)) or []
+                    rows += unwrap(self._order_results(client, raw_account, market)) or []
                 seen = set()
                 contracts = [self._row_contract(row, account) for row in rows]
                 listed = {normalize_trade(row, contract, account)["order"]["id"] for row, contract in zip(rows, contracts)}
@@ -1474,7 +1489,7 @@ class Broker:
             client = self.sdk.futopt if futures else self.sdk.stock
             orders = []
             for market in self._order_result_markets(account):
-                part = read(lambda r, m=market: client.get_order_results(r, *m), raw)
+                part = read(lambda r, m=market: self._order_results(client, r, m), raw)
                 if not isinstance(part, list):
                     orders = None
                     break

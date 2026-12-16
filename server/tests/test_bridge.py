@@ -234,6 +234,25 @@ def test_night_order_cancelled_elsewhere_updates_order_list():
     assert listed["status"]["status"] == "Cancelled"
 
 
+def test_empty_night_session_reply_keeps_day_orders():
+    broker, row, captured = fake_live_broker()
+    a = broker.account_rows()[0]
+    def query(_account, *market):
+        return NS(is_success=False, message="查無資料") if market else NS(is_success=True, data=[row])
+    broker.sdk.futopt.get_order_results = query
+    assert [t["order"]["ordno"] for t in broker.order_list(a)] == ["A1"]
+
+
+def test_failed_night_query_still_fails_the_order_list():
+    broker, row, captured = fake_live_broker()
+    a = broker.account_rows()[0]
+    def query(_account, *market):
+        return NS(is_success=False, message="業務系統流量控管") if market else NS(is_success=True, data=[row])
+    broker.sdk.futopt.get_order_results = query
+    with pytest.raises(ValueError, match="流量控管"):
+        broker.order_list(a)
+
+
 def test_night_order_can_be_cancelled_from_this_terminal():
     broker, row, captured = fake_live_broker("afterhours")
     a = broker.account_rows()[0]
