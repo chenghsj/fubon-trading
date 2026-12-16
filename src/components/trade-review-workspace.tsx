@@ -21,6 +21,8 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
 import { AiProviderOptions } from './ai-provider-options';
+import { FuturesCostFields } from './futures-cost-fields';
+import { useFuturesCost } from '../lib/futures-cost';
 import { TerminalDialog } from './terminal-dialog';
 import { cn } from '@/lib/utils';
 import {
@@ -335,6 +337,8 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         };
     }, [active]);
 
+    const cost = useFuturesCost();
+
     const loadSummary = useCallback((forceRefresh = false) => {
         if (!active) return;
         summaryAbortRef.current?.abort();
@@ -350,6 +354,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 account: selectedAccount,
                 include_market_context: includeMarketContext,
                 refresh: forceRefresh,
+                ...(source === 'broker' ? cost : {}),
             },
             controller.signal,
         )
@@ -365,7 +370,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 setSnapshot(null);
                 setLoadingSummary(false);
             });
-    }, [active, date, includeMarketContext, selectedAccount, source]);
+    }, [active, cost, date, includeMarketContext, selectedAccount, source]);
 
     useEffect(() => {
         if (!active || !sourceInitialized) return;
@@ -430,6 +435,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 model: resolved.model,
                 effort: resolved.effectiveEffort,
                 save: true,
+                ...(source === 'broker' ? cost : {}),
             },
             controller.signal,
         )
@@ -446,7 +452,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 setFailedProvider(concreteProviderId);
                 setAnalyzing(false);
             });
-    }, [date, focus, includeMarketContext, prefs, providersResp, selectedAccount, source, userNotes]);
+    }, [cost, date, focus, includeMarketContext, prefs, providersResp, selectedAccount, source, userNotes]);
 
     const removeHistoryItem = useCallback((id: string) => {
         void deleteTradeReview(id)
@@ -868,6 +874,8 @@ export function TradeReviewView({
                     </div>
                 </div>
 
+                {source === 'broker' && <FuturesCostFields />}
+
                 <div className={dialogStyles.promptRow}>
                     <Input
                         aria-label="今日心態或交易筆記"
@@ -995,7 +1003,7 @@ export function TradeReviewView({
                             <span className={styles.kpiSub}>{snapshot?.is_today ? '現有部位' : '歷史日不提供'}</span>
                         </div>
                         <div className={styles.kpiCard}>
-                            <span className={styles.kpiLabel}>來源費稅</span>
+                            <span className={styles.kpiLabel}>{source === 'broker' ? '估算費稅' : '來源費稅'}</span>
                             <span className={styles.kpiValue.neutral}>
                                 {feeTaxTotal !== null ? maskMoney(fmtMoney(Math.round(feeTaxTotal)), privMoney) : '—'}
                             </span>

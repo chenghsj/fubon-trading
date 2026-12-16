@@ -101,6 +101,9 @@ class DailyTradeSummaryRequest(BaseModel):
     account: NativeAccount | None = None
     include_market_context: bool = True
     refresh: bool = False
+    # 期貨費稅估算設定：每口來回手續費（元）與單邊期交稅率（%）；不帶時沿用平倉紀錄加總
+    fee_per_lot: float | None = Field(default=None, ge=0, le=100_000)
+    tax_rate_pct: float | None = Field(default=None, ge=0, le=1)
 
 
 class TradeReviewRequest(BaseModel):
@@ -116,6 +119,9 @@ class TradeReviewRequest(BaseModel):
     model: str = Field(default="", max_length=80)
     effort: Literal["low", "medium", "high", "xhigh"] = "low"
     save: bool = True
+    # 期貨費稅估算設定：每口來回手續費（元）與單邊期交稅率（%）；不帶時沿用平倉紀錄加總
+    fee_per_lot: float | None = Field(default=None, ge=0, le=100_000)
+    tax_rate_pct: float | None = Field(default=None, ge=0, le=1)
 
     @field_validator("model")
     @classmethod
@@ -591,12 +597,44 @@ def _compute_round_trips(
     return round_trips, unmatched_count
 
 
+def _futopt_cost(fee_per_lot: float | None, tax_rate_pct: float | None) -> tuple[float, float] | None:
+    return (fee_per_lot, tax_rate_pct) if fee_per_lot is not None and tax_rate_pct is not None else None
+
+
+def _apply_futopt_cost(
+    round_trips: list[dict[str, Any]], cost: tuple[float, float]
+) -> tuple[float | None, float | None]:
+    """Set fee/tax on futures round trips and return the totals.
+
+    The fee is per lot for both sides; tax is charged on each side's contract value and
+    rounded per lot. Any segment that cannot be costed (options, unknown multiplier)
+    leaves both totals unknown.
+    """
+    fee_per_lot, tax_rate_pct = cost
+    complete = bool(round_trips)
+    for rt in round_trips:
+        mult = rt.get("multiplier")
+        if rt.get("security_type") != "FUT" or mult is None:
+            rt["fee"] = rt["tax"] = None
+            complete = False
+            continue
+        per_lot_tax = sum(
+            math.floor(price * mult * tax_rate_pct / 100.0 + 0.5) for price in (rt["entry_price"], rt["exit_price"])
+        )
+        rt["fee"] = round(fee_per_lot * rt["quantity"], 2)
+        rt["tax"] = round(per_lot_tax * rt["quantity"], 2)
+    if not complete:
+        return None, None
+    return round(sum(rt["fee"] for rt in round_trips), 2), round(sum(rt["tax"] for rt in round_trips), 2)
+
+
 def match_futopt_range_pnl(
     fills: list[dict[str, Any]],
     close_records: list[dict[str, Any]],
     catalog: dict[str, Any],
     future_products: dict[str, Any] | None = None,
     unmatched_lookback: list[dict[str, Any]] | None = None,
+    cost: tuple[float, float] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Compute multi-day FIFO round-trip P&L and aggregate close-record fees/taxes for futopt.
 
@@ -633,12 +671,15 @@ def match_futopt_range_pnl(
     total_fee = round(sum(fees), 2) if fees and len(fees) == len(close_records) else None
     total_tax = round(sum(taxes), 2) if taxes and len(taxes) == len(close_records) else None
 
+    if cost is not None:
+        total_fee, total_tax = _apply_futopt_cost(round_trips, cost)
+
     estimated_net_pnl: float | None = None
     if (
         matched_gross_pnl is not None
         and total_fee is not None
         and total_tax is not None
-        and unmatched_close_lots == 0
+        and (unmatched_close_lots == 0 or cost is not None)
         and missing_multiplier_count == 0
     ):
         estimated_net_pnl = round(matched_gross_pnl - (total_fee or 0.0) - (total_tax or 0.0), 2)
@@ -671,10 +712,17 @@ def match_futopt_range_pnl(
             "exit_price": rt["exit_price"],
             "multiplier": rt["multiplier"],
             "estimated_gross_pnl": rt["estimated_gross_pnl"],
+            **(_round_trip_cost_columns(rt) if cost is not None else {}),
         }
         for rt in round_trips
     ]
     return summary, rows
+
+
+def _round_trip_cost_columns(rt: dict[str, Any]) -> dict[str, Any]:
+    gross, fee, tax = rt.get("estimated_gross_pnl"), rt.get("fee"), rt.get("tax")
+    known = gross is not None and fee is not None and tax is not None
+    return {"fee": fee, "tax": tax, "estimated_net_pnl": round(gross - fee - tax, 2) if known else None}
 
 
 def _build_metrics(
@@ -691,6 +739,7 @@ def _build_metrics(
     positions: list[dict[str, Any]],
     equities: list[dict[str, Any]],
     paper_overviews: list[dict[str, Any]],
+    cost: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     order_count = len(orders)
     filled_order_count = sum(1 for o in orders if o.get("status") == "Filled")
@@ -808,6 +857,10 @@ def _build_metrics(
             total_fee = round(fee_sum, 2)
         if has_tax:
             total_tax = round(tax_sum, 2)
+        # Close records cover a different set of fills than these round trips.
+        derivative_trips = [rt for rt in round_trips if rt.get("security_type") in {"FUT", "OPT"}]
+        if cost is not None and any(rt["security_type"] == "FUT" for rt in derivative_trips):
+            total_fee, total_tax = _apply_futopt_cost(derivative_trips, cost)
 
     # Breakdowns
     by_symbol_map: dict[str, dict[str, Any]] = {}
@@ -2287,6 +2340,8 @@ class TradeReviewService:
             target_date.isoformat(),
             acct_key_filter,
             req.include_market_context,
+            req.fee_per_lot,
+            req.tax_rate_pct,
         )
         if not req.refresh:
             with self._cache_lock:
@@ -2330,6 +2385,7 @@ class TradeReviewService:
             positions=raw_data["positions"],
             equities=raw_data["equities"],
             paper_overviews=raw_data.get("paper_overviews", []),
+            cost=_futopt_cost(req.fee_per_lot, req.tax_rate_pct) if req.source == "broker" else None,
         )
 
         warnings = list(raw_data["warnings"])
@@ -2389,6 +2445,8 @@ class TradeReviewService:
             account=req.account,
             include_market_context=req.include_market_context,
             refresh=False,
+            fee_per_lot=req.fee_per_lot,
+            tax_rate_pct=req.tax_rate_pct,
         )
         snapshot = await asyncio.to_thread(self.daily_summary, summary_req)
 

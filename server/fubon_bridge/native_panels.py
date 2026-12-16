@@ -489,6 +489,7 @@ class NativePanels:
             _convert_futopt_symbol,
             _extract_hms,
             _futopt_fill_history_notice,
+            _futopt_cost,
             _futopt_symbol_terms,
             _load_future_products,
             _octype_label,
@@ -784,8 +785,10 @@ class NativePanels:
         with self.broker.lock:
             catalog = deepcopy(self.broker.catalog)
         unmatched_lookback: list[dict[str, Any]] = []
+        cost = _futopt_cost(q.fee_per_lot, q.tax_rate_pct)
         summary, rows = match_futopt_range_pnl(list(deduped.values()), close_records, catalog,
-                                               future_products=future_products, unmatched_lookback=unmatched_lookback)
+                                               future_products=future_products, unmatched_lookback=unmatched_lookback,
+                                               cost=cost)
         missing_mult = sum(1 for r in rows if r.get('estimated_gross_pnl') is None)
 
         source_parts = [f'日盤成交 {counts["day"]} 筆', f'夜盤成交 {counts["night"]} 筆']
@@ -793,9 +796,13 @@ class NativePanels:
             source_parts.append(f'選擇權成交 {counts["opt"]} 筆')
         source_parts.append(f'平倉紀錄 {len(close_records)} 筆')
         night_tag = f'（已納入進行中夜盤帳務日 {effective_end.isoformat()}）' if include_active_night else ''
+        fee_note = (
+            f'費稅依設定估算：手續費每口來回 {cost[0]:g} 元、期交稅單邊 {cost[1]:g}%，只計已配對的期貨段。'
+            if cost else '費稅取自平倉紀錄（通常僅含平倉單邊費稅）。'
+        )
         note = (
             '富邦期權 API 未提供歷史區間逐筆已實現損益；此表以區間內成交明細 FIFO 配對與官方契約乘數估算毛利，'
-            f'費稅取自平倉紀錄（通常僅含平倉單邊費稅）。夜盤跨午夜成交（00:00～05:00）已自動換算為實際台北日期（開盤日 +1 日）並依實際時間配對與排序{night_tag}。'
+            f'{fee_note}夜盤跨午夜成交（00:00～05:00）已自動換算為實際台北日期（開盤日 +1 日）並依實際時間配對與排序{night_tag}。'
             f'來源：{"、".join(source_parts)}。今日官方正確總損益請查「期權當日損益／權益」。'
         )
         if skipped_spread_count > 0:
@@ -806,13 +813,16 @@ class NativePanels:
             note += f' 另有 {missing_mult} 段缺契約乘數未計入毛利總計。'
         warnings = []
         if missing_lots > 0:
-            summary['estimated_net_pnl'] = None
-            warnings.append(f'有 {missing_lots:g} 口平倉紀錄找不到對應成交，毛利只含已取得的成交，不計算淨利。')
+            if not cost:
+                summary['estimated_net_pnl'] = None
+            tail = '毛利與淨利只含已配對的成交。' if cost else '毛利只含已取得的成交，不計算淨利。'
+            warnings.append(f'有 {missing_lots:g} 口平倉紀錄找不到對應成交，{tail}')
         if incomplete_warning:
-            summary['estimated_net_pnl'] = None
+            if not cost:
+                summary['estimated_net_pnl'] = None
             warnings.append('部分成交明細可能達查詢上限，或平倉紀錄缺少同契約的成交；結果僅涵蓋已取得的成交。')
         missing_cost = sum(1 for r in close_records if r['fee'] is None or r['tax'] is None)
-        if missing_cost:
+        if missing_cost and not cost:
             warnings.append(f'有 {missing_cost} 筆平倉紀錄缺手續費或稅，費稅合計與淨利無法確定。')
         if lookback_incomplete or unmatched_lookback:
             warnings.append(f'期初部位無法完整回推（往前查 {_MATCHED_PNL_LOOKBACK_DAYS} 天）；若開始日前已有部位，配對與損益可能不準，請把開始日往前調整後重查。')

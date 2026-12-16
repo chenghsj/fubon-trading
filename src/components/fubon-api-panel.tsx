@@ -12,6 +12,8 @@ import { isSensitiveMoneyKey, isSignedPnlKey, nativeDisplay, nativeValueTone } f
 import { nextSortState, sortRows, taifexTimeSortKey, type SortDir, type SortState } from '../lib/table-sort';
 import { useNativeAttempt, forgetNativeAttempt } from '../lib/native-attempts';
 import { InstitutionalChart } from './institutional-chart';
+import { FuturesCostFields } from './futures-cost-fields';
+import { useFuturesCost } from '../lib/futures-cost';
 
 type Field = { label: string; type?: 'date' | 'number' | 'text'; options?: string[]; placeholder?: string };
 type View = { title: string; path: string; fields: Field[]; columns: string[]; metrics?: string[]; note: string; action?: string };
@@ -90,6 +92,8 @@ const accountKinds = ['S','S','F','S','F','F','F','F','S','S','S','F'] as const;
 /** 查詢頁重新掛載時要保留的輸入：日期區間與各市場選到的帳戶。 */
 export type SharedNativeQuery = {start?:string;end?:string;S?:string;F?:string};
 type SharedProps = {shared?:SharedNativeQuery;onShared?:(patch:SharedNativeQuery)=>void};
+// 帳務面板「損益」分頁的查詢頁：帳戶與日期齊了就自動查，不必按「查詢資料」
+const autoQueryTabs = new Set([1,2,4]);
 const fieldKeys: Record<string,string> = {
  '股票代號':'symbol','ETF 代號':'symbol','商品代號':'symbol','具體月份契約':'symbol','指數代號':'symbol',
  '開始日期':'start','結束日期':'end','有效開始日':'start','有效日期':'end','交易日':'date','資料日期':'date',
@@ -226,8 +230,9 @@ function Calendar({data}:{data:NativeResult|null}){
  return <section className={s.section} aria-label='股務月份行事曆'><div className={s.actions}><Button size='compact' variant='outline' onClick={()=>setMonth(new Date(year,m-1,1))}>上個月</Button><strong>{year} 年 {m+1} 月</strong><Button size='compact' variant='outline' onClick={()=>setMonth(new Date(year,m+1,1))}>下個月</Button></div><div className={s.calendar}>{['日','一','二','三','四','五','六'].map(day=><span className={s.day} key={day}>{day}</span>)}{Array.from({length:offset+days},(_,i)=>{const day=i-offset+1,key=`${year}-${String(m+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;return <span className={s.day} key={i}>{i>=offset&&<>{day}{events.get(key)?.map((value,n)=><small key={n} style={{display:'block'}}>{value}</small>)}</>}</span>;})}</div><span className={s.muted}>{data?'僅標示本次已查詢區間內的事件；其他日期未查詢。':'請先查詢股務事件；空白不代表當日沒有事件。'}</span></section>;
 }
 type Trigger={id:string;trigger:string;comparison:string;value:string};
-function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymbol,shared,onShared}:{type:FubonApiPanelType;tab:number;view:View;indexCode:string;onIndex:(code:string)=>void;conditionMarket:'S'|'F';initialSymbol?:string}&SharedProps){
+function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymbol,autoQuery,shared,onShared}:{type:FubonApiPanelType;tab:number;view:View;indexCode:string;onIndex:(code:string)=>void;conditionMarket:'S'|'F';initialSymbol?:string;autoQuery?:boolean}&SharedProps){
  const info=useServerInfo(),op=operations[type][tab]!;
+ const cost=useFuturesCost(),costed=op==='futopt_matched_pnl';
  const priv=usePrivacyMode(),money=usePrivacyMoney();
  const action=type==='fuboncondition'?['condition_create','condition_tpsl','trail_create','condition_create'][tab]:type==='fubonadvanced'&&tab<2?['dualleg_place','batch_place'][tab]:undefined;
  const kind=type==='fuboncredit'?'S':type==='fubonaccount'?accountKinds[tab]:type==='fuboncondition'?(tab===3?'F':conditionMarket):type==='fubonadvanced'?(tab===0?'F':tab===1?'S':'any'):undefined;
@@ -271,7 +276,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  const accountBody=()=>{if(!kind)return undefined;if(!selected)throw new Error('請選擇券商查詢帳戶');return {account_type:selected.account_type,broker_id:selected.broker_id,account_id:selected.account_id};};
  const convert=(key:string,value:string)=>numericKeys.has(key)?Number(value):choices[value]??(key==='symbol'?value.trim().toUpperCase():value);
  const queryBody=(operation=op)=>{
-  const body:Record<string,unknown>={operation};if(kind)body.account=accountBody();
+  const body:Record<string,unknown>={operation,...(operation==='futopt_matched_pnl'?cost:{})};if(kind)body.account=accountBody();
   for(const [key,value]of Object.entries(values))if(queryKeys.has(key)&&value!=='')body[key]=convert(key,value);
   if(action&&operation!=='condition_history'&&operation!=='trail_history'){delete body.start;delete body.end;}
   if(operation==='order_history'&&action){body.start=offsetDate(-1);body.end=todayStr();}
@@ -279,6 +284,12 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
   return body;
  };
  const query=async(operation=op)=>{setError('');setNotice('');pending.current?.abort();const controller=new AbortController();pending.current=controller;setLoading(true);try{const result=await queryNative(queryBody(operation),controller.signal);if(!controller.signal.aborted)setData(result);}catch(reason){if(!controller.signal.aborted)setError(reason instanceof Error?reason.message:String(reason));}finally{if(!controller.signal.aborted)setLoading(false);}};
+ const autoReady=!!autoQuery&&!!accountKey&&!!info?.connected&&info.mode!=='demo'&&!!values.start&&!!values.end&&values.start<=values.end;
+ // 延遲半秒，避免輸入日期的中途值各送一次查詢
+ useEffect(()=>{if(!autoReady)return;const timer=setTimeout(()=>void query(),500);return()=>clearTimeout(timer);},[autoReady,accountKey,values.start,values.end,costed&&cost]);
+ // 費稅設定改變時舊結果不再適用
+ const costApplied=useRef(cost);
+ useEffect(()=>{if(costApplied.current===cost)return;costApplied.current=cost;if(costed)invalidate();},[cost,costed]);
  const actionBody=(operation=action)=>{
   if(!operation)throw new Error('未指定券商操作');
   const body:Record<string,unknown>={operation,account:accountBody(),instance_id:info?.instance_id,request_id:crypto.randomUUID()};
@@ -309,6 +320,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  {attemptError&&<div role='alert'>送出結果核對狀態載入失敗，已停止券商送出；請重新選擇帳戶或重新連線。</div>}
  {blockedAttempts.length>0&&<section className={s.notice} aria-label='送出結果待核對'><div><strong>送出結果尚待核對，已鎖住此帳戶的券商送出</strong><p>請先查詢券商委託／條件單紀錄；不要以新識別碼重送相同意圖。</p>{blockedAttempts.map(row=><div key={row.request_id}>{row.operation} · {row.request_id} · {row.created_at}</div>)}<label><input type='checkbox' checked={checked} onChange={e=>setChecked(e.target.checked)}/> 我已於券商核對以上請求的實際結果</label><Button size='sm' variant='outline' disabled={!checked||sending} onClick={()=>{void (async()=>{try{for(const row of blockedAttempts){await reconcileNativeAttempt({account:accountBody(),request_id:row.request_id,instance_id:info?.instance_id,acknowledgement:'已於券商核對此請求'});forgetNativeAttempt(accountKey,row.request_id);}setServerAttempts([]);setChecked(false);setNotice('已記錄人工核對；未重新送出任何券商委託。');}catch(reason){setError(String(reason));}})();}}>記錄核對並解除鎖定</Button></div></section>}
  <div className={s.fields}>{fields.map((field,index)=>{const key=fieldKeys[field.label]!;return <QueryField key={field.label+index} field={{...field,...(field.label==='回撤價差'?{label:kind==='F'?'追蹤檔數':'追蹤距離（%）'}:{})}} value={values[key]??''} onChange={value=>change(key,value)}/>;})}</div>
+ {costed&&<FuturesCostFields/>}
  {type==='fuboncondition'&&tab!==2&&<section className={s.section} aria-label='觸發條件草稿'><strong>觸發條件</strong>{triggers.map((row,index)=><div className={s.condition} key={row.id}><QueryField field={{label:`條件 ${index+1}`,options:['成交價','累計成交量']}} value={row.trigger==='MatchedPrice'?'成交價':'累計成交量'} onChange={value=>{setTriggers(old=>old.map(item=>item.id===row.id?{...item,trigger:value==='成交價'?'MatchedPrice':'TotalQuantity'}:item));setReview(null);}}/><QueryField field={{label:'比較',options:['≥','≤','>','<']}} value={Object.entries({GreaterThanOrEqual:'≥',LessThanOrEqual:'≤',GreaterThan:'>',LessThan:'<'}).find(([key])=>key===row.comparison)?.[1]??'≥'} onChange={value=>{setTriggers(old=>old.map(item=>item.id===row.id?{...item,comparison:({'≥':'GreaterThanOrEqual','≤':'LessThanOrEqual','>':'GreaterThan','<':'LessThan'}[value]??'GreaterThanOrEqual')}:item));setReview(null);}}/><QueryField field={{label:'門檻',type:'number'}} value={row.value} onChange={value=>{setTriggers(old=>old.map(item=>item.id===row.id?{...item,value}:item));setReview(null);}}/><Button size='compact' variant='ghost' disabled={triggers.length===1} aria-label={`刪除條件 ${index+1}`} onClick={()=>{setTriggers(triggers.filter(item=>item.id!==row.id));setReview(null);}}>移除</Button></div>)}<Button size='compact' variant='outline' disabled={triggers.length>=5} onClick={()=>{setTriggers([...triggers,{id:crypto.randomUUID(),trigger:'MatchedPrice',comparison:'GreaterThanOrEqual',value:''}]);setReview(null);}}>新增條件</Button><span className={s.muted}>使用券商原生多條件規則；未提供未確認的 AND／OR 選項。</span></section>}
  {action==='batch_place'&&<section className={s.section} aria-label='批次委託草稿'><Button size='compact' variant='outline' disabled={batch.length>=50} onClick={()=>{setBatch([...batch,{symbol:symbol,side:choices[values.side??'買進'],quantity:Number(values.quantity),price:Number(values.price)}]);setReview(null);}}>加入本機批次草稿</Button>{batch.map((row,i)=><div key={i}>{String(row.symbol)} · {row.side==='Buy'?'買進':'賣出'} · {text(nativeDisplay(row.quantity,'quantity',priv,money,true))} 股 · {text(nativeDisplay(row.price,'price',priv,money,true))} 元 <Button size='compact' variant='ghost' onClick={()=>{setBatch(batch.filter((_,index)=>index!==i));setReview(null);}}>移除此筆</Button></div>)}<span className={s.muted}>批次不保證全成全敗；每筆券商回應個別保留。</span></section>}
  <div className={s.actions}><Button size='sm' variant='outline' disabled={loading||sending||info?.mode==='demo'||!info?.connected} title={info?.mode==='demo'?'展示模式無券商資料，請先連接 Paper 行情':undefined} onClick={()=>void query()}>{loading?'查詢中…':action?'查詢券商紀錄':'查詢資料'}</Button>
@@ -333,7 +345,7 @@ const tabGroups: Partial<Record<FubonApiPanelType,{label:string;items:{tab:numbe
 /** 「券商交割與損益」的單一查詢頁，給帳務面板依自己的分頁組合使用。 */
 export function FubonAccountQuery({tab,shared,onShared}:{tab:number}&SharedProps){
  const info=useServerInfo(),view=views.fubonaccount[tab]!;
- return <div className={s.root} data-api-panel='fubonaccount'><NativeView key={`${tab}:${info?.instance_id}`} type='fubonaccount' tab={tab} view={view} conditionMarket='S' indexCode='' onIndex={()=>{}} shared={shared} onShared={onShared}/></div>;
+ return <div className={s.root} data-api-panel='fubonaccount'><NativeView key={`${tab}:${info?.instance_id}`} type='fubonaccount' tab={tab} view={view} autoQuery={autoQueryTabs.has(tab)} conditionMarket='S' indexCode='' onIndex={()=>{}} shared={shared} onShared={onShared}/></div>;
 }
 export function FubonApiPanel({type,initialSymbol}:{type:FubonApiPanelType;initialSymbol?:string}){
  const info=useServerInfo(),[tab,setTab]=useState(0),[indexCode,setIndexCode]=useState(''),[conditionMarket,setConditionMarket]=useState<'S'|'F'>('S'),tabs=views[type],view=tabs[tab]??tabs[0]!;

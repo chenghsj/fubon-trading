@@ -38,6 +38,9 @@ class NativeQuery(BaseModel):
     k_period: StrictInt = Field(default=3, ge=1, le=1000)
     d_period: StrictInt = Field(default=3, ge=1, le=1000)
     settlement_range: Literal['0d','3d'] = '3d'
+    # 期貨費稅估算設定：每口來回手續費（元）與單邊期交稅率（%）；不帶時沿用平倉紀錄加總
+    fee_per_lot: float | None = Field(default=None, ge=0, le=100_000)
+    tax_rate_pct: float | None = Field(default=None, ge=0, le=1)
     guid: str = Field(default='', max_length=128, pattern=r'^[A-Za-z0-9_-]*$')
     batch_id: str = Field(default='', max_length=80)
 
