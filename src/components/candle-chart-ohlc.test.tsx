@@ -173,6 +173,28 @@ describe('CandleChart K 棒讀值（#240）', () => {
         await move(undefined);
         expect(value()).toBe(String(before + 6));
     });
+    it('volume keeps updating after a symbol switch when the new symbol reuses the same quote seq', async () => {
+        setNow('2026-10-08T09:14:00');
+        fetchMock.mockResolvedValue(DATA);
+        saveInstances([newInstance('volume')]);
+        const r = mount({ contract: fut });
+        await flush();
+        const value = () => text(r.root.findAll(node => node.type === 'span' && node.props['data-indicator-output'] === '成交量')[0]);
+        const tick = async (code: string, volume: number) => {
+            quote = { tick: { code, date: '2026-10-08', time: '09:14:30', close: 20010, volume }, seq: 1, lastDir: 0, flashSeq: 0 };
+            act(() => listeners.forEach((l) => l()));
+            await flush();
+        };
+        const first = Number(value());
+        await tick('TXFR1', 2);
+        expect(value()).toBe(String(first + 2));
+        quote = undefined;
+        act(() => r.update(createElement(CandleChart, { contract: { ...fut, code: 'MXFR1', target_code: 'MXFJ6' } } as any)));
+        await flush();
+        const before = Number(value());
+        await tick('MXFR1', 3);
+        expect(value()).toBe(String(before + 3));
+    });
     it('groups MA periods in one compact row and follows the hovered bar without warmup lookahead', async () => {
         setNow('2026-10-08T09:16:00');
         fetchMock.mockResolvedValue(DATA);
