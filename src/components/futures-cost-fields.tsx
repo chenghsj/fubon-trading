@@ -47,10 +47,10 @@ function CostInput({ label, value, onCommit }: { label: string; value: number; o
     );
 }
 
-export function FuturesCostFields() {
+export function FuturesCostFields({ className }: { className?: string }) {
     const settings = useCostSettings();
     return (
-        <div className={s.fields}>
+        <div className={className ? `${s.fields} ${className}` : s.fields}>
             {feeFields.map(({ key, label }) => (
                 <CostInput
                     key={key}

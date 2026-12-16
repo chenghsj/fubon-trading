@@ -1,4 +1,4 @@
-import { style, styleVariants } from '@vanilla-extract/css';
+import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
 
 export const safetyBanner = styleVariants({
@@ -319,4 +319,14 @@ export const historyVerdict = style({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
     color: vars.color.mutedForeground,
+});
+
+// AI 檢討面板內的手續費欄位：與備註輸入框同級的緊湊字級
+export const costFields = style({
+    fontSize: '0.72rem',
+    gap: 8,
+});
+globalStyle(`.${costFields} input`, {
+    minHeight: '1.85rem',
+    padding: '0 8px',
 });
