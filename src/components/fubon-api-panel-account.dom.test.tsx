@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { FubonApiPanel } from './fubon-api-panel';
+import { FubonAccountQuery, FubonApiPanel } from './fubon-api-panel';
 
 const fetchNativeAccounts = vi.hoisted(() => vi.fn());
 const queryNative = vi.hoisted(() => vi.fn());
@@ -54,4 +54,48 @@ it.each([
     fireEvent.click(screen.getByRole('button', { name: '查詢資料' }));
     await screen.findByText('說明');
     expect(screen.queryAllByRole('alert').map(node => node.textContent)).toEqual(alerts ? [warning] : []);
+});
+
+const result = { operation: 'futopt_matched_pnl', source: 'fubon', fetched_at: 'now', columns: [], rows: [], detail_keys: [], summary: {}, summary_labels: {}, metadata: {}, note: '自動結果' };
+
+it.each([1, 2, 4])('損益查詢頁（%i）帳戶就緒後自動查詢，改日期再查一次', async tab => {
+    fetchNativeAccounts.mockResolvedValue([account(tab === 1 ? 'S' : 'F', '111111')]);
+    queryNative.mockReset().mockResolvedValue(result);
+    render(<FubonAccountQuery tab={tab} />);
+    await screen.findByText('自動結果', {}, { timeout: 2000 });
+    expect(queryNative).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText('開始日期'), { target: { value: '2020-01-02' } });
+    await waitFor(() => expect(queryNative).toHaveBeenCalledTimes(2), { timeout: 2000 });
+    expect(queryNative.mock.calls[1]![0]).toMatchObject({ start: '2020-01-02' });
+});
+
+it('起日晚於迄日時不自動查詢', async () => {
+    fetchNativeAccounts.mockResolvedValue([account('F', '111111')]);
+    queryNative.mockReset();
+    render(<FubonAccountQuery tab={4} shared={{ start: '2020-01-05', end: '2020-01-02' }} />);
+    await waitFor(() => expect(select().value).toBe('0'));
+    await new Promise(resolve => setTimeout(resolve, 700));
+    expect(queryNative).not.toHaveBeenCalled();
+});
+
+it('多個帳戶還沒選時不自動查詢', async () => {
+    fetchNativeAccounts.mockResolvedValue([account('F', '111111'), account('F', '222222')]);
+    queryNative.mockReset();
+    render(<FubonAccountQuery tab={4} />);
+    await waitFor(() => expect(select().options).toHaveLength(3));
+    await new Promise(resolve => setTimeout(resolve, 700));
+    expect(queryNative).not.toHaveBeenCalled();
+});
+
+it('配對損益帶入費稅設定，改手續費後自動重查', async () => {
+    fetchNativeAccounts.mockResolvedValue([account('F', '111111')]);
+    queryNative.mockReset().mockResolvedValue(result);
+    render(<FubonAccountQuery tab={4} />);
+    await waitFor(() => expect(queryNative).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    expect(queryNative.mock.calls[0]![0]).toMatchObject({ fee_per_lot: 28, tax_rate_pct: 0.002 });
+    const fee = screen.getByLabelText('手續費（元／口，來回）');
+    fireEvent.change(fee, { target: { value: '40' } });
+    fireEvent.blur(fee);
+    await waitFor(() => expect(queryNative).toHaveBeenCalledTimes(2), { timeout: 2000 });
+    expect(queryNative.mock.calls[1]![0]).toMatchObject({ fee_per_lot: 40, tax_rate_pct: 0.002 });
 });

@@ -265,6 +265,8 @@ export interface DailyTradeSummaryRequestPayload {
     account?: NativeAccountSelector | null;
     include_market_context: boolean;
     refresh?: boolean;
+    fee_per_lot?: number;
+    tax_rate_pct?: number;
 }
 
 export interface TradeReviewRequestPayload {
@@ -278,6 +280,8 @@ export interface TradeReviewRequestPayload {
     model: string;
     effort: ChartAiEffort;
     save: boolean;
+    fee_per_lot?: number;
+    tax_rate_pct?: number;
 }
 
 export const TRADE_REVIEW_FOCUS_OPTIONS: { id: TradeReviewFocus; label: string }[] = [
