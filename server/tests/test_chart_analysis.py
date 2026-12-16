@@ -186,7 +186,7 @@ def test_provider_detection_priority_and_agy_models_parsing(monkeypatch):
     analyzer_all = ChartAnalyzer(binary_finder=lambda name, _e: f"/usr/local/bin/{name}")
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaDummySecretKey12345")
     res = asyncio.run(analyzer_all.list_providers())
-    assert [p["id"] for p in res["providers"]] == ["agy", "gemini_api", "codex"]
+    assert [p["id"] for p in res["providers"]] == ["agy", "gemini_api", "codex", "claude", "openai_api", "anthropic_api"]
     assert res["default_provider"] == "agy"
     agy_info = next(p for p in res["providers"] if p["id"] == "agy")
     assert agy_info["models"] == [
@@ -332,6 +332,131 @@ def test_extract_structured_summary_parses_three_line_json_and_strips_prefixes()
     summary3, remaining3 = extract_structured_summary("## 一般分析\n僅文字報告")
     assert summary3 is None
     assert remaining3 == "## 一般分析\n僅文字報告"
+
+
+def test_claude_cli_auto_and_explicit(monkeypatch):
+    analyzer = ChartAnalyzer(binary_finder=lambda name, _: "/bin/claude" if name == "claude" else None)
+    monkeypatch.setattr(analyzer, "_gemini_api_key", lambda: "")
+    info = asyncio.run(analyzer.list_providers())
+    assert info["default_provider"] == "claude"
+
+    calls = []
+
+    async def fake_run(cmd, *, stdin, **_):
+        calls.append((cmd, json.loads(stdin)))
+        answer = '```json\n{"bias":"多","direction":"偏多","short_plan":"觀望","long_plan":"守支撐","levels":[]}\n```'
+        events = [
+            {"type": "system", "subtype": "init"},
+            {"type": "result", "subtype": "success", "is_error": False, "result": answer},
+        ]
+        return 0, "\n".join(json.dumps(e) for e in events), "", 1.0
+
+    monkeypatch.setattr(analyzer, "_run_subprocess", fake_run)
+    cases = [
+        ({}, "claude-sonnet-5-5", ["text"]),
+        (
+            dict(provider="claude", model="claude-opus-5-5", screenshot_data_url=SAMPLE_PNG_DATA_URL),
+            "claude-opus-5-5",
+            ["image", "text"],
+        ),
+    ]
+    for opts, model, content_types in cases:
+        result = asyncio.run(analyzer.analyze(ChartAnalysisRequest(**_sample_payload(**opts))))
+        assert result["provider"] == "claude"
+        assert result["model"] == model
+        cmd, message = calls[-1]
+        assert cmd[:2] == ["/bin/claude", "-p"]
+        assert cmd[cmd.index("--tools") + 1] == ""
+        assert cmd[cmd.index("--model") + 1] == model
+        assert "--no-session-persistence" in cmd and "--strict-mcp-config" in cmd
+        assert [part["type"] for part in message["message"]["content"]] == content_types
+
+
+@pytest.mark.parametrize(
+    "code,stdout",
+    [
+        (1, "private transcript"),
+        (0, "not json"),
+        (0, json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "private transcript"})),
+    ],
+)
+def test_claude_cli_missing_or_failed(monkeypatch, code, stdout):
+    req = ChartAnalysisRequest(**_sample_payload(provider="claude"))
+    with pytest.raises(ChartAnalysisError, match="找不到 claude"):
+        asyncio.run(ChartAnalyzer(binary_finder=lambda *_: None).analyze(req))
+    analyzer = ChartAnalyzer(binary_finder=lambda *_: "/bin/claude")
+
+    async def fake_run(*_, **__):
+        return code, stdout, "private transcript", 1.0
+
+    monkeypatch.setattr(analyzer, "_run_subprocess", fake_run)
+    with pytest.raises(ChartAnalysisError, match="Claude CLI") as error:
+        asyncio.run(analyzer.analyze(req))
+    assert "private transcript" not in error.value.detail
+
+
+_HTTP_ANSWER = '```json\n{"bias":"多","direction":"偏多","short_plan":"觀望","long_plan":"守支撐","levels":[]}\n```'
+_HTTP_CASES = [
+    ("openai_api", "api.openai.com", {"output": [
+        {"type": "reasoning"},
+        {"type": "message", "content": [{"type": "output_text", "text": _HTTP_ANSWER}]},
+    ]}),
+    ("anthropic_api", "api.anthropic.com", {"stop_reason": "end_turn", "content": [
+        {"type": "thinking", "thinking": ""}, {"type": "text", "text": _HTTP_ANSWER},
+    ]}),
+]
+
+
+@pytest.mark.parametrize("provider,host,reply", _HTTP_CASES)
+def test_http_api_engines(provider, host, reply):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=reply)
+
+    analyzer = ChartAnalyzer(
+        binary_finder=lambda *_: None,
+        gemini_key_reader=lambda: None,
+        api_key_readers={provider: lambda: "synthetic-key"},
+        http_client_factory=lambda _: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    req = ChartAnalysisRequest(**_sample_payload(screenshot_data_url=SAMPLE_PNG_DATA_URL))
+    result = asyncio.run(analyzer.analyze(req))
+    assert result["provider"] == provider
+    assert result["summary"]
+    assert seen[0].url.host == host
+    body = json.loads(seen[0].content)
+    messages = body["input"] if provider == "openai_api" else body["messages"]
+    assert {part["type"] for part in messages[0]["content"]} == (
+        {"input_text", "input_image"} if provider == "openai_api" else {"text", "image"}
+    )
+
+
+@pytest.mark.parametrize("provider", ["openai_api", "anthropic_api"])
+@pytest.mark.parametrize("status", [400, 401, 429, 500])
+def test_http_api_errors_never_echo_key(provider, status):
+    secret = "sk-synthetic-secret-123456"
+
+    def handler(_):
+        return httpx.Response(status, json={"error": {"message": f"bad key {secret}"}})
+
+    analyzer = ChartAnalyzer(
+        binary_finder=lambda *_: None,
+        api_key_readers={provider: lambda: secret},
+        http_client_factory=lambda _: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    req = ChartAnalysisRequest(**_sample_payload(provider=provider))
+    with pytest.raises(ChartAnalysisError) as error:
+        asyncio.run(analyzer.analyze(req))
+    assert secret not in error.value.detail
+
+
+@pytest.mark.parametrize("provider", ["openai_api", "anthropic_api"])
+def test_http_api_missing_key(provider):
+    req = ChartAnalysisRequest(**_sample_payload(provider=provider))
+    with pytest.raises(ChartAnalysisError, match="未設定"):
+        asyncio.run(ChartAnalyzer(binary_finder=lambda *_: None).analyze(req))
 
 
 def test_codex_cli_auto_and_explicit(monkeypatch):

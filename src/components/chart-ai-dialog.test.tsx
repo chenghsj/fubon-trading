@@ -401,6 +401,17 @@ describe('ChartAiDialog', () => {
         expect(mocks.requestAnalysis).not.toHaveBeenCalled();
     });
 
+    it('lists only concrete engines and shows the resolved default', async () => {
+        const user = userEvent.setup();
+        render(<Harness />);
+        const engine = screen.getByRole('combobox', { name: 'AI 引擎' });
+        const fallback = providersFixture.providers.find((p) => p.id === providersFixture.default_provider)!;
+        await waitFor(() => expect(engine.textContent).toContain(fallback.label));
+        await user.click(engine);
+        expect(await screen.findAllByRole('option')).toHaveLength(providersFixture.providers.length);
+        expect(screen.queryByRole('option', { name: /自動/ })).toBeNull();
+    });
+
     it('sends the chosen Codex model from the live analysis panel', async () => {
         mocks.fetchProviders.mockResolvedValueOnce({
             ...providersFixture,

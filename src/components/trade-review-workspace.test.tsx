@@ -356,13 +356,13 @@ describe('TradeReviewWorkspace', () => {
         expect(screen.queryByTestId('trade-review-kpis')).toBeNull();
     });
 
-    it('keeps a Codex chart preference out of trade review and protects a late broker result', async () => {
+    it.each([['codex', 'Codex CLI', 'gpt-6-sol'], ['claude', 'Claude CLI', 'claude-sonnet-5-5'], ['openai_api', 'OpenAI API', 'gpt-6-sol'], ['anthropic_api', 'Claude API', 'claude-sonnet-5-5']] as const)('keeps a %s chart preference out of trade review and protects a late broker result', async (cliId, cliLabel, cliModel) => {
         const user = userEvent.setup();
-        localStorage.setItem('fubon.chartAi.prefs.v1', JSON.stringify({ provider: 'codex', modelByProvider: { codex: 'gpt-6-sol' } }));
+        localStorage.setItem('fubon.chartAi.prefs.v1', JSON.stringify({ provider: cliId, modelByProvider: { [cliId]: cliModel } }));
         mocks.fetchProviders.mockResolvedValue({
-            default_provider: 'codex',
+            default_provider: cliId,
             providers: [
-                { ...providersFixture.providers[0]!, id: 'codex', label: 'Codex CLI', available: true },
+                { ...providersFixture.providers[0]!, id: cliId, label: cliLabel, available: true },
                 ...providersFixture.providers,
             ],
         });
@@ -379,7 +379,7 @@ describe('TradeReviewWorkspace', () => {
         await act(async () => { resolveReview(reviewFixture); });
         expect(screen.queryByTestId('trade-review-kpis')).toBeNull();
         expect(screen.queryByTestId('trade-review-verdict')).toBeNull();
-        expect(JSON.parse(localStorage.getItem('fubon.chartAi.prefs.v1')!).provider).toBe('codex');
+        expect(JSON.parse(localStorage.getItem('fubon.chartAi.prefs.v1')!).provider).toBe(cliId);
     });
 
     it('supports quick-sort and column-header sorting in detail tables and blocks money sort under privacy mode', async () => {
