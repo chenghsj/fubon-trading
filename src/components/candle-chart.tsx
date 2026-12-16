@@ -1,3 +1,4 @@
+import { ZoneLayer, type ZoneLayerItem } from '../lib/chart-zone-layer';
 import { Button } from '@/components/ui/button';
 import { isFubonBroker, FUBON_AUTOMATION_UNAVAILABLE } from '../lib/fubon-support';
 import { canTrade } from '../lib/account-tradable';
@@ -1425,6 +1426,31 @@ export function CandleChart({
             }
             const pane = def.category === 'pane' ? paneIdx++ : 0;
             if (pane > 0) paneAssign.set(inst.id, pane);
+            if (def.zones) {
+                const zones = def.zones(bars, params, tf.minutes);
+                const items: ZoneLayerItem[] = def.outputs.flatMap((o) => {
+                    const st = outputStyle(inst, def, o.key);
+                    if (!st.visible) return [];
+                    return (zones[o.key] ?? []).map((zone) => ({
+                        zone, label: o.label, color: st.color, opacity: st.opacity,
+                        width: st.width, dashed: o.border === 'dashed',
+                    }));
+                });
+                if (items.length > 0) {
+                    // Invisible anchor on the candle price scale; it only
+                    // supplies price → pixel conversion for the primitive.
+                    const anchor = chart.addSeries(LineSeries, {
+                        lineVisible: false,
+                        crosshairMarkerVisible: false,
+                        priceLineVisible: false,
+                        lastValueVisible: false,
+                        autoscaleInfoProvider: () => null,
+                    });
+                    anchor.setData(toLineData(bars.map(b => ({ time: b.time, value: b.close }))));
+                    anchor.attachPrimitive(new ZoneLayer(items));
+                    indSeriesRef.current.push(anchor as ISeriesApi<'Line' | 'Histogram'>);
+                }
+            }
             let firstSeries: ISeriesApi<'Line' | 'Histogram'> | null = null;
             const metas: {
                 label: string;

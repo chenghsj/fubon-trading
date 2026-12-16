@@ -27,9 +27,10 @@ import {
     wma,
     type IndicatorPoint,
 } from './indicators';
+import { chartZones, type ChartZone } from './chart-structures';
 import type { Candle } from './types/market';
 
-export type OutputKind = 'line' | 'dashed' | 'histogram' | 'points' | 'band';
+export type OutputKind = 'line' | 'dashed' | 'histogram' | 'points' | 'band' | 'zone';
 
 export interface ParamDef {
     key: string;
@@ -50,7 +51,7 @@ export interface OutputDef {
     signed?: boolean;
     // Volume follows each candle's direction unless a custom color is set.
     colorByCandle?: boolean;
-    // band only: 上下緣線型（預設 solid）。band 輸出的下緣序列放在
+    // band / zone only: 上下緣線型（預設 solid）。band 輸出的下緣序列放在
     // compute 回傳的 `<key>_lo`，不另立 OutputDef。
     border?: 'solid' | 'dashed';
 }
@@ -70,6 +71,19 @@ export interface IndicatorDef {
         bars: Candle[],
         p: Record<string, number>,
     ) => Record<string, IndicatorPoint[]>;
+    // price zones for `zone` outputs; keyed by output key
+    zones?: (
+        bars: Candle[],
+        p: Record<string, number>,
+        tfMinutes: number,
+    ) => Record<string, ChartZone[]>;
+}
+
+function zonesBySide(zones: ChartZone[]): Record<string, ChartZone[]> {
+    return {
+        bull: zones.filter(z => z.side === 'bull'),
+        bear: zones.filter(z => z.side === 'bear'),
+    };
 }
 
 export const INDICATOR_DEFS: IndicatorDef[] = [
@@ -227,6 +241,36 @@ export const INDICATOR_DEFS: IndicatorDef[] = [
             const r = keltner(b, p.period!, p.atrPeriod!, p.mult!);
             return { mid: r.mid, upper: r.upper, lower: r.lower };
         },
+    },
+    {
+        type: 'fvg',
+        label: 'FVG 失衡缺口',
+        short: 'FVG',
+        desc: '三根 K 棒留下、尚未回補的價格缺口，與 AI 分析使用同一套算法',
+        aliases: ['fvg', 'fair value gap', 'imbalance', 'smc', '失衡', '缺口'],
+        category: 'overlay',
+        params: [{ key: 'max', label: '最多顯示幾個', def: 3, min: 1, max: 20 }],
+        outputs: [
+            { key: 'bull', label: '多方 FVG', kind: 'zone', color: '#1fd286', border: 'dashed' },
+            { key: 'bear', label: '空方 FVG', kind: 'zone', color: '#ff4d6a', border: 'dashed' },
+        ],
+        compute: () => ({}),
+        zones: (b, p, tf) => zonesBySide(chartZones('fvg', b, tf, p.max!)),
+    },
+    {
+        type: 'ob',
+        label: 'OB 訂單塊',
+        short: 'OB',
+        desc: '強勢突破前最後一根反向 K 棒，被收盤貫穿即移除，與 AI 分析使用同一套算法',
+        aliases: ['ob', 'order block', 'smc', '訂單塊'],
+        category: 'overlay',
+        params: [{ key: 'max', label: '最多顯示幾個', def: 3, min: 1, max: 20 }],
+        outputs: [
+            { key: 'bull', label: '多方 OB', kind: 'zone', color: '#19b6c9' },
+            { key: 'bear', label: '空方 OB', kind: 'zone', color: '#ff8a3d' },
+        ],
+        compute: () => ({}),
+        zones: (b, p, tf) => zonesBySide(chartZones('ob', b, tf, p.max!)),
     },
     // ---- 副圖震盪 ----
     {
@@ -473,7 +517,7 @@ export function outputStyle(
 // 上下緣設成虛線的 band，預覽也要是虛線
 export function outputLineStyle(o: OutputDef): 'solid' | 'dashed' {
     if (o.kind === 'dashed') return 'dashed';
-    if (o.kind === 'band' && o.border === 'dashed') return 'dashed';
+    if ((o.kind === 'band' || o.kind === 'zone') && o.border === 'dashed') return 'dashed';
     return 'solid';
 }
 

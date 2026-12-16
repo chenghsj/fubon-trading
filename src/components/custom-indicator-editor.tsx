@@ -23,7 +23,7 @@ import * as dlg from './indicator-dialog.css';
 import { COLOR_GRID } from './indicator-dialog';
 import * as styles from './custom-indicator-editor.css';
 
-const KIND_LABEL: Record<OutputDef['kind'], string> = {
+const KIND_LABEL: Record<Exclude<OutputDef['kind'], 'zone'>, string> = {
     line: '線',
     dashed: '虛線',
     histogram: '柱狀',
@@ -481,7 +481,7 @@ export function CustomIndicatorEditor({
                                             {(
                                                 Object.keys(
                                                     KIND_LABEL,
-                                                ) as OutputDef['kind'][]
+                                                ) as (keyof typeof KIND_LABEL)[]
                                             ).map((k) => (
                                                 <SelectOption key={k} value={k}>
                                                     {KIND_LABEL[k]}

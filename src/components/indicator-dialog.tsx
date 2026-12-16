@@ -574,7 +574,7 @@ export function IndicatorSettingsModal({
                                 // band 由 PriceBandPrimitive 繪製，線型選單
                                 // （折線／柱狀／圓點…）對它沒有作用，不顯示；
                                 // 粗細仍套在上下緣線
-                                const isBand = o.kind === 'band';
+                                const isBand = o.kind === 'band' || o.kind === 'zone';
                                 const isLine =
                                     isBand ||
                                     (s.plot !== 'histogram' &&
