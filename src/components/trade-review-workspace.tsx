@@ -874,7 +874,7 @@ export function TradeReviewView({
                     </div>
                 </div>
 
-                {source === 'broker' && <FuturesCostFields />}
+                {source === 'broker' && <FuturesCostFields className={styles.costFields} />}
 
                 <div className={dialogStyles.promptRow}>
                     <Input
