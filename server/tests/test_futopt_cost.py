@@ -123,7 +123,8 @@ def test_index_futures_use_their_own_fee(monkeypatch, code, fee):
     monkeypatch.setattr(tr, '_infer_multiplier', lambda *a, **k: 10)
     fills = [{**fill('1', 'Buy', 100, 'New', '09:00:00'), 'code': code},
              {**fill('2', 'Sell', 101, 'Cover', '09:52:17'), 'code': code}]
-    cost = tr._FutoptCost(50, 0.002, 28, 40, {'TXF': 30, 'MXF': 24, 'TMF': 26})
+    cost = tr._FutoptCost(50, 0.002, 28, 40, (('MXF', 24), ('TMF', 26), ('TXF', 30)))
+    hash(cost)  # 放進 daily_summary 快取鍵
     summary, _ = tr.match_futopt_range_pnl(fills, [], {}, future_products={}, cost=cost)
     assert summary['total_fee'] == fee
 

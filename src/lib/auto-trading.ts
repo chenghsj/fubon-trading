@@ -1,4 +1,4 @@
-import { feeSetting, futuresTaxRateSetting, statementFee } from './costs';
+import { INDEX_FUTURES_TAX_RATE, planFee } from './costs';
 import type { StrategySession } from './strategy-session';
 export interface AutoAccount { account_type: 'F'; broker_id: string; account_id: string }
 export interface AutoConfig {
@@ -42,12 +42,12 @@ export function nextAutoTradeDate(epoch = Date.now(), session: StrategySession =
     return local.toISOString().slice(0, 10);
 }
 export function initialAutoConfig(): AutoConfig {
-    const day = nextAutoTradeDate(Date.now(), 'regular'), fee = statementFee('TMF');
+    const day = nextAutoTradeDate(Date.now(), 'regular'), fee = planFee('TMF');
     return { account: { account_type: 'F', broker_id: '', account_id: '' },
         contract_code: '', trade_date: day,
         stop_points: 30, target_points: 60, slippage_points: 2, max_entries: 2, loss_limit: 1000,
-        strategy_version: 'orb_v1', strategy_session: 'regular', fee_source: fee ? 'statement' : 'assumed',
-        fee_per_side: fee?.perSide ?? feeSetting('TMF').perSide, tax_rate: futuresTaxRateSetting(), use_basket: false,
+        strategy_version: 'orb_v1', strategy_session: 'regular', fee_source: fee.source === 'statement' ? 'statement' : 'assumed',
+        fee_per_side: fee.perSide, tax_rate: INDEX_FUTURES_TAX_RATE, use_basket: false,
         basket: [{ code: '2330', weight: .4 }, { code: '2454', weight: .04 }, { code: '2317', weight: .02 }, { code: '2881', weight: .01 }],
     };
 }
