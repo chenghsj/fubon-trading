@@ -44,10 +44,10 @@ export function passkeysSupported(): boolean {
     return location.hostname === 'localhost' && window.isSecureContext && typeof PublicKeyCredential !== 'undefined' && !!navigator.credentials;
 }
 
-async function confirmPasskeyAction(optionsPath: string, cancelMessage: string) {
+async function confirmPasskeyAction(optionsPath: string, cancelMessage: string, body: object = {}) {
     if (!passkeysSupported()) throw new Error('請使用 localhost 啟動視窗及支援 Passkey 的瀏覽器。');
     const { fubonPost } = await import('./fubon-api-detail');
-    const options = await fubonPost<{ request_id: string; public_key: RequestJSON }>(optionsPath, {});
+    const options = await fubonPost<{ request_id: string; public_key: RequestJSON }>(optionsPath, body);
     let credential: Credential | null;
     try {
         credential = await navigator.credentials.get({ publicKey: requestOptions(options.public_key) });
@@ -67,10 +67,19 @@ export async function confirmCredentialUpdate() {
 }
 
 /** Purpose-bound Passkey confirmation for updating or removing AI API keys in macOS Keychain. */
-export async function confirmAiKeyUpdate() {
+export async function confirmAiKeyUpdate(provider: 'gemini' | 'openai' | 'anthropic' = 'gemini') {
     return confirmPasskeyAction(
-        '/api/v1/settings/ai/gemini-key/options',
+        `/api/v1/settings/ai/${provider}-key/options`,
         'Passkey 驗證已取消，AI 金鑰未變更。請重試。',
+    );
+}
+
+/** Purpose-bound Passkey confirmation for signing one agent CLI in or out. */
+export async function confirmAgentCliAction(cli: string, action: 'login' | 'logout') {
+    return confirmPasskeyAction(
+        '/api/v1/settings/ai/cli/options',
+        'Passkey 驗證已取消，CLI 登入狀態未變更。請重試。',
+        { cli, action },
     );
 }
 

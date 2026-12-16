@@ -38,6 +38,7 @@ from .learning_train import TrainingRequest
 from .mode_settings import ModeChange, ModeSettings, ensure_idle
 from .watchlist_store import WatchlistStore
 from .credential_settings import CredentialChange, CredentialSettings
+from .agent_cli_auth import AgentCliAuth, AgentCliError, AgentCliOptions, AgentCliRequest
 from .ai_key_settings import AiKeySettings, GeminiKeyDelete, GeminiKeySave
 from .keychain import KeychainError
 from .chart_analysis import ChartAnalysisError, ChartAnalysisRequest, ChartAnalyzer
@@ -66,7 +67,7 @@ class AutoHeartbeat(BaseModel):
     execution_allowed: bool
 
 
-def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=None, passkey_store=None, public_origin=None, research_store=None, automation_factory=None, mode_store=None, on_restart=None, credential_store=None, ai_key_store=None, watchlist_store=None, chart_analyzer=None, chart_analysis_store=None, trade_reviewer=None):
+def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=None, passkey_store=None, public_origin=None, research_store=None, automation_factory=None, mode_store=None, on_restart=None, credential_store=None, ai_key_store=None, watchlist_store=None, chart_analyzer=None, chart_analysis_store=None, trade_reviewer=None, agent_cli_auth=None):
     cfg = config or Config.from_env()
     session = Session(launch_token)
     public_origin = localhost_ui_origin(public_origin or "http://localhost:5179")
@@ -79,6 +80,12 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     settings = mode_store or ModeSettings(ROOT / 'server' / '.mode-settings.json')
     credentials = credential_store if credential_store is not None else CredentialSettings()
     ai_keys = ai_key_store if ai_key_store is not None else AiKeySettings()
+    ai_key_stores = {
+        'gemini': ai_keys,
+        'openai': AiKeySettings(provider='openai'),
+        'anthropic': AiKeySettings(provider='anthropic'),
+    }
+    agent_clis = agent_cli_auth if agent_cli_auth is not None else AgentCliAuth()
     clients = set()
     loop = None
 
@@ -102,7 +109,10 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     gateway = PaperGateway(broker) if cfg.mode=='paper' else SandboxGateway(broker)
     automation = automation_factory(broker, research, session.authorize) if automation_factory else SandboxAutoTrader(gateway,AutoStore(research,cfg.mode),session.authorize)
     learning = LearningService(broker,LearningStore(research),automation)
-    analyzer = chart_analyzer or ChartAnalyzer(gemini_key_reader=ai_keys.read_key)
+    analyzer = chart_analyzer or ChartAnalyzer(gemini_key_reader=ai_keys.read_key, api_key_readers={
+        'openai_api': ai_key_stores['openai'].read_key,
+        'anthropic_api': ai_key_stores['anthropic'].read_key,
+    })
     analysis_store = chart_analysis_store or ChartAnalysisStore(research)
     reviewer = trade_reviewer or TradeReviewService(broker, analyzer, TradeReviewStore(research))
 
@@ -179,9 +189,8 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
             '/api/v1/settings/mode',
             '/api/v1/settings/credentials',
             '/api/v1/settings/credentials/options',
-            '/api/v1/settings/ai/gemini-key',
-            '/api/v1/settings/ai/gemini-key/options',
-            '/api/v1/settings/ai/gemini-key/delete',
+            *(f'/api/v1/settings/ai/{slug}-key{suffix}'
+              for slug in ai_key_stores for suffix in ('', '/options', '/delete')),
         } and request.method == 'POST':
             # Serialize settings changes. Ordinary quote requests must never
             # delay a heartbeat or cancellation. Broker and worker locks guard
@@ -362,11 +371,15 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         await asyncio.to_thread(save)
         return restart_response()
 
-    def require_ai_key_editor():
-        if not ai_keys.available():
+    def require_ai_key_editor(store):
+        if not store.available():
             raise HTTPException(409, '目前安全儲存僅支援 macOS Keychain，無法在此系統儲存')
 
-    async def read_ai_key_request(request: Request, model_cls):
+    def ai_key_purpose(slug):
+        # An assertion for one provider's key cannot change another's.
+        return 'ai_credentials' if slug == 'gemini' else f'ai_credentials:{slug}'
+
+    async def read_ai_key_request(request: Request, model_cls, slug, store):
         # Parse manually rather than through FastAPI validation so rejected requests never echo secrets.
         raw = bytearray()
         async for chunk in request.stream():
@@ -376,64 +389,107 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         try:
             body = model_cls.model_validate(json.loads(raw))
         except (ValueError, ValidationError, TypeError):
-            raise HTTPException(400, 'Gemini API Key 格式無效或請求不完整，請檢查欄位後重試') from None
+            raise HTTPException(400, f'{store.label} API Key 格式無效或請求不完整，請檢查欄位後重試') from None
         if body.instance_id != broker.instance_id:
             raise HTTPException(409, '服務已更新，請重新開啟設定頁面')
-        passkeys.authenticate(body.request_id, body.credential, purpose='ai_credentials', binding=credential_binding(request))
+        passkeys.authenticate(body.request_id, body.credential, purpose=ai_key_purpose(slug), binding=credential_binding(request))
         return body
 
-    @app.get('/api/v1/settings/ai/gemini-key')
-    def ai_gemini_key_status():
-        available = ai_keys.available()
+    def register_ai_key_routes(slug, store):
+        path = f'/api/v1/settings/ai/{slug}-key'
+
+        @app.get(path)
+        def status():
+            available = store.available()
+            try:
+                saved = store.status()
+            except Exception:
+                raise HTTPException(503, '無法存取 Keychain，請解鎖 macOS 鑰匙圈後重試') from None
+            return dict(
+                available=available,
+                **saved,
+                storage='macOS Keychain' if available else None,
+                instance_id=broker.instance_id,
+            )
+
+        @app.post(f'{path}/options')
+        async def options(request: Request):
+            require_ai_key_editor(store)
+            return passkeys.authentication_options(purpose=ai_key_purpose(slug), binding=credential_binding(request))
+
+        @app.post(path)
+        async def save_key(request: Request):
+            require_ai_key_editor(store)
+            body = await read_ai_key_request(request, GeminiKeySave, slug, store)
+
+            def save():
+                try:
+                    store.save(body)
+                    return store.status()
+                except KeychainError as error:
+                    raise HTTPException(400, str(error)) from None
+                except Exception:
+                    raise HTTPException(503, 'Keychain 儲存未完成，請確認鑰匙圈存取權限後重試') from None
+
+            saved = await asyncio.to_thread(save)
+            return dict(saved=True, available=True, **saved, storage='macOS Keychain', instance_id=broker.instance_id)
+
+        @app.post(f'{path}/delete')
+        async def delete_key(request: Request):
+            require_ai_key_editor(store)
+            await read_ai_key_request(request, GeminiKeyDelete, slug, store)
+
+            def remove():
+                try:
+                    store.delete()
+                    return store.status()
+                except KeychainError as error:
+                    raise HTTPException(400, str(error)) from None
+                except Exception:
+                    raise HTTPException(503, 'Keychain 清除未完成，請確認鑰匙圈存取權限後重試') from None
+
+            saved = await asyncio.to_thread(remove)
+            return dict(deleted=True, available=True, **saved, storage='macOS Keychain', instance_id=broker.instance_id)
+
+    for key_slug, key_store in ai_key_stores.items():
+        register_ai_key_routes(key_slug, key_store)
+
+    async def read_agent_cli_body(request: Request, model_cls):
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > 32768:
+                raise HTTPException(413, '設定資料過長，請檢查輸入')
         try:
-            saved = ai_keys.status()
-        except Exception:
-            raise HTTPException(503, '無法存取 Keychain，請解鎖 macOS 鑰匙圈後重試') from None
-        return dict(
-            available=available,
-            **saved,
-            storage='macOS Keychain' if available else None,
-            instance_id=broker.instance_id,
-        )
+            return model_cls.model_validate(json.loads(raw))
+        except (ValueError, ValidationError, TypeError):
+            raise HTTPException(400, '請求格式無效，請重新開啟設定後重試') from None
 
-    @app.post('/api/v1/settings/ai/gemini-key/options')
-    async def ai_gemini_key_options(request: Request):
-        require_ai_key_editor()
-        return passkeys.authentication_options(purpose='ai_credentials', binding=credential_binding(request))
+    def agent_cli_purpose(body):
+        # An assertion for one CLI and action cannot be spent on another.
+        return f'ai_cli:{body.cli}:{body.action}'
 
-    @app.post('/api/v1/settings/ai/gemini-key')
-    async def save_ai_gemini_key(request: Request):
-        require_ai_key_editor()
-        body = await read_ai_key_request(request, GeminiKeySave)
+    @app.get('/api/v1/settings/ai/cli')
+    async def agent_cli_status():
+        return dict(clis=await agent_clis.status(), login_available=agent_clis.login_available(),
+                    instance_id=broker.instance_id)
 
-        def save():
-            try:
-                ai_keys.save(body)
-                return ai_keys.status()
-            except KeychainError as error:
-                raise HTTPException(400, str(error)) from None
-            except Exception:
-                raise HTTPException(503, 'Keychain 儲存未完成，請確認鑰匙圈存取權限後重試') from None
+    @app.post('/api/v1/settings/ai/cli/options')
+    async def agent_cli_options(request: Request):
+        body = await read_agent_cli_body(request, AgentCliOptions)
+        return passkeys.authentication_options(purpose=agent_cli_purpose(body), binding=credential_binding(request))
 
-        saved = await asyncio.to_thread(save)
-        return dict(saved=True, available=True, **saved, storage='macOS Keychain', instance_id=broker.instance_id)
-
-    @app.post('/api/v1/settings/ai/gemini-key/delete')
-    async def delete_ai_gemini_key(request: Request):
-        require_ai_key_editor()
-        await read_ai_key_request(request, GeminiKeyDelete)
-
-        def remove():
-            try:
-                ai_keys.delete()
-                return ai_keys.status()
-            except KeychainError as error:
-                raise HTTPException(400, str(error)) from None
-            except Exception:
-                raise HTTPException(503, 'Keychain 清除未完成，請確認鑰匙圈存取權限後重試') from None
-
-        saved = await asyncio.to_thread(remove)
-        return dict(deleted=True, available=True, **saved, storage='macOS Keychain', instance_id=broker.instance_id)
+    @app.post('/api/v1/settings/ai/cli')
+    async def agent_cli_action(request: Request):
+        body = await read_agent_cli_body(request, AgentCliRequest)
+        if body.instance_id != broker.instance_id:
+            raise HTTPException(409, '服務已更新，請重新開啟設定頁面')
+        passkeys.authenticate(body.request_id, body.credential, purpose=agent_cli_purpose(body), binding=credential_binding(request))
+        try:
+            await (agent_clis.login(body.cli) if body.action == 'login' else agent_clis.logout(body.cli))
+        except AgentCliError as error:
+            raise HTTPException(409, str(error)) from None
+        return dict(ok=True)
 
     @app.get('/api/v1/settings/mode')
     def mode_settings():

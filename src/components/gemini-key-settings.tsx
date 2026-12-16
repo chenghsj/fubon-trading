@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { KeyRound, Trash2 } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
+import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { apiGet } from '@/lib/api';
 import { notifyAiProvidersChanged } from '@/lib/chart-ai';
@@ -22,17 +22,27 @@ export interface GeminiKeyStatus {
     instance_id: string;
 }
 
+const PROVIDERS = {
+    gemini: { name: 'Gemini', env: 'GEMINI_API_KEY', placeholder: '輸入 Google Gemini API Key' },
+    openai: { name: 'OpenAI', env: 'OPENAI_API_KEY', placeholder: '輸入 OpenAI API Key' },
+    anthropic: { name: 'Claude', env: 'ANTHROPIC_API_KEY', placeholder: '輸入 Claude (Anthropic) API Key' },
+};
+
+export type AiKeyProvider = keyof typeof PROVIDERS;
+
 type Phase = 'ready' | 'verifying' | 'saving' | 'deleting' | 'unknown';
 
-function formatStatusLabel(status: GeminiKeyStatus): string {
+function formatStatusLabel(status: GeminiKeyStatus, env: string): string {
     if (!status.available) return '此系統不支援 macOS Keychain';
     if (status.keychain_configured) return '已安全儲存於 macOS Keychain';
-    if (status.env_configured) return '目前使用環境變數 GEMINI_API_KEY';
+    if (status.env_configured) return `目前使用環境變數 ${env}`;
     return '尚未設定';
 }
 
-/** Passkey-protected macOS Keychain input for the Gemini API Key inside 設定 → Agent. */
-export function GeminiKeySettings() {
+/** Passkey-protected macOS Keychain input for one provider's API key inside 設定 → Agent. */
+export function GeminiKeySettings({ provider = 'gemini' }: { provider?: AiKeyProvider }) {
+    const { name, env, placeholder } = PROVIDERS[provider];
+    const endpoint = `/api/v1/settings/ai/${provider}-key`;
     const serverInfo = useServerInfo();
     const formRef = useRef<HTMLFormElement>(null);
     const submittingRef = useRef(false);
@@ -48,20 +58,20 @@ export function GeminiKeySettings() {
         if (!isFubon) return;
         let disposed = false;
         setLoadError('');
-        void apiGet<GeminiKeyStatus>('/api/v1/settings/ai/gemini-key').then(
+        void apiGet<GeminiKeyStatus>(endpoint).then(
             (value) => {
                 if (!disposed) setStatus(value);
             },
             () => {
                 if (!disposed) {
-                    setLoadError('無法讀取 Gemini Keychain 狀態。請確認已解鎖介面及 macOS 鑰匙圈。');
+                    setLoadError(`無法讀取 ${name} Keychain 狀態。請確認已解鎖介面及 macOS 鑰匙圈。`);
                 }
             },
         );
         return () => {
             disposed = true;
         };
-    }, [isFubon]);
+    }, [isFubon, endpoint, name]);
 
     useEffect(() => {
         const clear = () => formRef.current?.reset();
@@ -86,7 +96,7 @@ export function GeminiKeySettings() {
         event.currentTarget.reset(); // Clear secret input immediately before Passkey UI.
 
         if (!apiKey) {
-            setError('請先輸入 Gemini API Key。');
+            setError(`請先輸入 ${name} API Key。`);
             setNotice('');
             return;
         }
@@ -97,11 +107,11 @@ export function GeminiKeySettings() {
         setPhase('verifying');
         let sent = false;
         try {
-            const assertion = await confirmAiKeyUpdate();
+            const assertion = await confirmAiKeyUpdate(provider);
             setPhase('saving');
             sent = true;
             const nextStatus = await fubonPost<GeminiKeyStatus & { saved?: boolean }>(
-                '/api/v1/settings/ai/gemini-key',
+                endpoint,
                 { api_key: apiKey, ...assertion, instance_id: status.instance_id },
                 15_000,
             );
@@ -141,11 +151,11 @@ export function GeminiKeySettings() {
         setPhase('verifying');
         let sent = false;
         try {
-            const assertion = await confirmAiKeyUpdate();
+            const assertion = await confirmAiKeyUpdate(provider);
             setPhase('deleting');
             sent = true;
             const nextStatus = await fubonPost<GeminiKeyStatus & { deleted?: boolean }>(
-                '/api/v1/settings/ai/gemini-key/delete',
+                `${endpoint}/delete`,
                 { ...assertion, instance_id: status.instance_id },
                 15_000,
             );
@@ -154,8 +164,8 @@ export function GeminiKeySettings() {
             notifyAiProvidersChanged();
             setNotice(
                 nextStatus.env_configured
-                    ? '已從 macOS Keychain 移除（目前改為使用環境變數 GEMINI_API_KEY）。'
-                    : '已從 macOS Keychain 移除 Gemini API Key。',
+                    ? `已從 macOS Keychain 移除（目前改為使用環境變數 ${env}）。`
+                    : `已從 macOS Keychain 移除 ${name} API Key。`,
             );
         } catch (cause) {
             const rejected =
@@ -178,10 +188,10 @@ export function GeminiKeySettings() {
     }
 
     return (
-        <section className={styles.aiKeySection} aria-label="AI 分析引擎 · Gemini API">
+        <section className={styles.aiCliCard} aria-label={`AI 分析引擎 · ${name} API`}>
             <div className={styles.aiKeyStatusRow}>
-                <span className={hud.settingLabel}>AI 分析引擎 · Gemini API</span>
-                {status && <span className={hud.emptyHint}>{formatStatusLabel(status)}</span>}
+                <span className={styles.aiCliName}>{name} API</span>
+                {status && <span className={hud.emptyHint}>{formatStatusLabel(status, env)}</span>}
             </div>
 
             {loadError && (
@@ -193,7 +203,7 @@ export function GeminiKeySettings() {
             {status && !status.available && (
                 <Alert>
                     <AlertDescription>
-                        此作業系統不支援 macOS Keychain 安全儲存；請於本機環境變數或 .env 設定 GEMINI_API_KEY。
+                        此作業系統不支援 macOS Keychain 安全儲存；請於本機環境變數或 .env 設定 {env}。
                     </AlertDescription>
                 </Alert>
             )}
@@ -208,9 +218,9 @@ export function GeminiKeySettings() {
                     autoComplete="off"
                 >
                     <Field data-disabled={!status.available || busy || phase === 'unknown'}>
-                        <FieldLabel htmlFor="ai-gemini-api-key">Gemini API Key</FieldLabel>
+                        <FieldLabel className="sr-only" htmlFor={`ai-${provider}-api-key`}>{name} API Key</FieldLabel>
                         <Input
-                            id="ai-gemini-api-key"
+                            id={`ai-${provider}-api-key`}
                             name="api_key"
                             type="password"
                             autoComplete="new-password"
@@ -218,13 +228,9 @@ export function GeminiKeySettings() {
                             autoCapitalize="none"
                             maxLength={4096}
                             className={styles.aiKeyInput}
-                            placeholder={status.keychain_configured ? '輸入新金鑰以覆蓋已儲存項目' : '輸入 Google Gemini API Key'}
+                            placeholder={status.keychain_configured ? '輸入新金鑰以覆蓋已儲存項目' : placeholder}
                             disabled={!status.available || busy || phase === 'unknown'}
-                            aria-describedby="ai-gemini-api-key-help"
                         />
-                        <FieldDescription id="ai-gemini-api-key-help">
-                            僅儲存於本機 macOS Keychain（與富邦券商金鑰分開存放），不寫入瀏覽器儲存空間、.env 或記錄檔；已儲存的金鑰不會回傳顯示。存入／移除前須通過 Passkey 驗證，完成後立即生效。
-                        </FieldDescription>
                     </Field>
 
                     {busy && (

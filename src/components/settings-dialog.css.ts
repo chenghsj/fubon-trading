@@ -254,6 +254,34 @@ export const aiKeySection = style({
     paddingTop: vars.space.xs,
 });
 
+export const aiCliCard = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: vars.space.sm,
+    padding: '10px 12px',
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: '8px',
+});
+
+export const aiCliRow = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.sm,
+});
+
+export const aiCliInfo = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '2px',
+    minWidth: 0,
+});
+
+export const aiCliName = style({
+    fontSize: '0.75rem',
+    fontWeight: 600,
+});
+
 export const aiKeyStatusRow = style({
     display: 'flex',
     alignItems: 'center',
