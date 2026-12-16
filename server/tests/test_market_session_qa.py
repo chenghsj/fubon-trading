@@ -171,7 +171,8 @@ def test_paper_quote_session_and_order_expiry_follow_the_same_resolved_window(ma
     assert trade['status']['status'] == 'Submitted'
     assert trade['contract']['market_session'] == 'afterhours'
     assert trade['paper']['expiresAt'] == instant('2026-11-18T05:00:00').timestamp()
-    quote.assert_called_once_with(symbol='TMFL6', session='afterhours')
+    # One day-session read for the night baseline; prices come from the night quote.
+    assert [c.kwargs for c in quote.call_args_list] == [dict(symbol='TMFL6'), dict(symbol='TMFL6', session='afterhours')]
 
 
 @pytest.mark.parametrize('time,expected', [('2026-11-17T13:00:00', 'Future'), ('2026-11-17T15:00:00', 'FutureNight')])
@@ -448,3 +449,51 @@ def test_day_snapshot_is_not_the_baseline_of_a_contract_first_subscribed_at_nigh
     assert [float(t['open']) for t in ticks] == [25150] * 2
     assert [float(t['high']) for t in ticks] == [25150, 25160]
     assert [float(t['low']) for t in ticks] == [25150] * 2
+
+
+# The quote's previousClose is the baseline the day session was compared with.
+# At night it must give way to the day session that has just ended.
+def night_market(market, *, ticker_reference, regular=None):
+    market.rows['TMFL6']['regular']['referencePrice'] = 36000
+    market.rows['TMFL6']['afterhours']['referencePrice'] = ticker_reference
+    day = dict(date='2026-11-17', previousClose=36000, closePrice=36824,
+               lastTrade=dict(price=36824, time=int(instant('2026-11-17T13:45:00').timestamp() * 1e6)))
+    day.update(regular or {})
+    night = dict(date='2026-11-18', previousClose=36000, change=914, changePercent=2.54,
+                 openPrice=36884, highPrice=36920, lowPrice=36840, lastPrice=36914,
+                 lastTrade=dict(time=int(instant('2026-11-17T15:00:00').timestamp() * 1e6)))
+    market.broker.sdk.marketdata.rest_client.futopt.intraday.quote = Mock(
+        side_effect=lambda symbol, session='regular': deepcopy(night if session == 'afterhours' else day))
+    market.broker.paper.tick = Mock()
+    market.broker.subscribe(dict(code='TMFL6', security_type='FUT'), 'Tick')
+    market.clock[0] = instant('2026-11-17T15:00:00')
+    market.broker.refresh_market_sessions()
+    return market
+
+
+@pytest.mark.parametrize('ticker_reference,expected', [(36000, 36824), (36830, 36830)],
+                         ids=['stale-ticker-uses-day-close', 'rolled-ticker-uses-settlement'])
+def test_night_change_resets_after_the_day_session(market, ticker_reference, expected):
+    night_market(market, ticker_reference=ticker_reference)
+    key = dict(code='TMFL6', security_type='FUT')
+    assert market.broker.market_contract(key)['reference'] == expected
+    quote = market.broker.quote(key)
+    assert quote['reference'] == expected
+    assert quote['change_price'] == 36914 - expected
+    assert quote['change_rate'] == pytest.approx((36914 - expected) / expected * 100)
+    ticks = night_trades(market, [36914, 36800])
+    assert [float(t['price_chg']) for t in ticks] == [36914 - expected, 36800 - expected]
+
+
+def test_night_baseline_ignores_a_day_quote_from_another_date(market):
+    night_market(market, ticker_reference=36000, regular=dict(date='2026-11-16'))
+    quote = market.broker.quote(dict(code='TMFL6', security_type='FUT'))
+    assert (quote['reference'], quote['change_price']) == (36000, 914)
+
+
+def test_day_session_keeps_the_previous_close(market):
+    market.broker.sdk.marketdata.rest_client.futopt.intraday.quote = Mock(return_value=dict(
+        previousClose=36000, change=824, lastPrice=36824,
+        lastTrade=dict(time=int(market.clock[0].timestamp() * 1e6))))
+    quote = market.broker.quote(dict(code='TMFL6', security_type='FUT'))
+    assert (quote['reference'], quote['change_price']) == (36000, 824)

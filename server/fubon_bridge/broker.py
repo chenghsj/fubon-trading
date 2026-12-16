@@ -31,6 +31,7 @@ class Broker:
         self.lock = threading.RLock()
         self.accounts_raw = {}
         self.catalog = {}
+        self.night_day_quotes = {}
         self.catalog_loaded = set()
         self.catalog_full = set()
         self.future_product_catalog = None
@@ -182,6 +183,33 @@ class Broker:
             return {"session": "AFTERHOURS" if session == "afterhours" else "REGULAR"}
         return {"session": "afterhours"} if session == "afterhours" else {}
 
+    def _night_reference(self, info, row):
+        """Baseline for a futures night session: the day session that just ended.
+
+        A night quote's previousClose (and, until Fubon rolls it, the night
+        ticker's referencePrice) is still the baseline of that day session.
+        """
+        if info['security_type'] != 'FUT' or row['market_session'] != 'afterhours':
+            return None
+        key = (info['code'], row['market_open'])
+        retry_at, day = self.night_day_quotes.get(key, (0, None))
+        if time.monotonic() >= retry_at:
+            # Also re-read after a success: the night ticker can roll late.
+            self.night_day_quotes[key] = (time.monotonic() + 30, day)
+            try:
+                quote = self._client('FUT').intraday.quote(symbol=info['code'])
+                close, previous = number(quote.get('closePrice')), number(quote.get('previousClose'))
+                if quote.get('date') == stamp(row['market_open']).date().isoformat() and close > 0 and previous > 0:
+                    day = (close, previous)
+                    self.night_day_quotes[key] = (time.monotonic() + 30, day)
+            except Exception:
+                pass  # keep the last good read; without one the quote's own baseline stands
+        if not day:
+            return None
+        close, previous = day
+        official = info['reference']
+        return official if official > 0 and official != previous else close
+
     def market_contract(self, key):
         with self.lock:
             contract = self.contract(key)
@@ -191,6 +219,9 @@ class Broker:
             row = self.market_sessions.resolve(symbol_alias(code))
             info = contract_from_ticker(row, contract['security_type'])
             info.update({k: row[k] for k in ('market_session', 'market_open', 'market_close')})
+            reference = self._night_reference(info, row)
+            if reference:
+                info['reference'] = info['session_reference'] = reference
             if row.get('settleDate'):
                 info['delivery_month'] = row['settleDate'].replace('-', '')
             if info['security_type'] == 'OPT':
@@ -353,6 +384,12 @@ class Broker:
             row = self._client(contract["security_type"]).intraday.quote(
                 symbol=contract.get("target_code") or contract["code"], **self._session_args(contract["security_type"], contract=contract))
             result = snapshot(row, contract["code"])
+            reference = contract.get("session_reference")
+            if reference:
+                result["reference"] = reference
+                if result["close"] > 0:
+                    result["change_price"] = result["close"] - reference
+                    result["change_rate"] = result["change_price"] / reference * 100
             self.quotes[contract["code"]] = result
             return result
 
@@ -886,7 +923,8 @@ class Broker:
                     # first trade with zero fields: take the baseline from the session's contract.
                     previous = {k: v for k, v in quote.items() if k not in {"open", "high", "low"} or number(v)}
                     previous.pop("reference", None)
-                    reference = number(quote.get("reference")) or contract["reference"]
+                    reference = (self.catalog.get(contract["code"], contract).get("session_reference")
+                                 or number(quote.get("reference")) or contract["reference"])
                     if reference:
                         previous["reference"] = reference
                     for event, payload in market_events(channel, enriched, contract["code"], previous):

@@ -333,7 +333,8 @@ def test_auto_market_session_allows_paper_night_prepare_and_real_book_order(mark
     assert trade['paper']['strategyDay'] == '2026-11-17'
     assert trade['paper']['expiresAt'] == instant('2026-11-18T05:00:00').timestamp()
     assert broker.paper.overview(AUTO['account_id'])['positions'][0]['signed_qty'] == 1
-    quote.assert_called_once_with(symbol='TMFL6', session='afterhours')
+    # One day-session read for the night baseline; prices come from the night quote.
+    assert [c.kwargs for c in quote.call_args_list] == [dict(symbol='TMFL6'), dict(symbol='TMFL6', session='afterhours')]
     sdk_submit.assert_not_called()
 
 
