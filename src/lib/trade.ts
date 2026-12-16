@@ -13,6 +13,7 @@ import { accountConfirmLabel, requestOrderConfirm } from './order-confirm';
 import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrderProblem, type CreditLabel } from './odd-lot';
 import { futuresOrderProblem, quickOrderNote } from './order-conditions';
 import { checkOrderAllowed, getRiskSettings } from './risk';
+import { clickNoConfirmActive, withClickLock } from './click-no-confirm';
 import {
     cancelOrders,
     fetchTrades,
@@ -160,11 +161,23 @@ async function confirmManualOrder(
 const CREDIT_NOTE: Record<CreditLabel, string> = { 融資: '融資', 融券: '融券', 借券: '借券', 借券豁免: '借券豁免', 現沖: '現股當沖' };
 
 export async function placeQuickOrder(
+    ...args: Parameters<typeof placeQuickOrderInner> extends [infer C, infer A, infer P, infer Q, infer O, boolean] ? [C, A, P, Q, O?] : never
+): Promise<Trade> {
+    const [contract, action, price, quantity, opts] = args;
+    if (opts?.pointClick && clickNoConfirmActive()) {
+        return withClickLock(() => placeQuickOrderInner(contract, action, price, quantity, opts, true));
+    }
+    return placeQuickOrderInner(contract, action, price, quantity, opts, false);
+}
+
+async function placeQuickOrderInner(
     contract: ContractBase,
     action: Action,
     price: number | null,
     quantity: number,
-    opts?: {
+    opts: {
+        // 閃電點價／市價鈕、圖表點價買賣：「點價買賣免確認」開啟且為正式交易時不跳確認
+        pointClick?: boolean;
         bypassRisk?: boolean;
         orderLot?: StockOrderLot;
         account?: Account;
@@ -198,7 +211,8 @@ export async function placeQuickOrder(
         futuresPriceType?: 'MKT' | 'MKP';
         // 確認視窗多顯示一句（例如閃電下單附自動停損停利，#216）
         confirmNote?: string;
-    },
+    } | undefined,
+    unconfirmed: boolean,
 ): Promise<Trade> {
     const startedBase = getApiBase();
     // 伺服器模式代次：確認期間模擬重啟成正式（同一位址）也不送
@@ -255,7 +269,7 @@ export async function placeQuickOrder(
         const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined);
         if (blocked) throw mutationNotStartedError(blocked);
     }
-    if ((opts?.source ?? 'manual') === 'manual') {
+    if ((opts?.source ?? 'manual') === 'manual' && !unconfirmed) {
         await confirmManualOrder(
             contract,
             action,
@@ -296,6 +310,7 @@ export async function placeQuickOrder(
     if (!opts?.bypassRisk) { const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined); if (blocked) throw mutationNotStartedError(blocked); }
     const beforeDispatch = () => {
         if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
+        if (unconfirmed && !clickNoConfirmActive()) throw mutationNotStartedError('點價買賣免確認已關閉或交易環境已變更，未送出');
         try {
             opts?.beforeSend?.();
         } catch (e) {

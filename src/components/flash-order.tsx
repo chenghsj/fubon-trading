@@ -1230,6 +1230,7 @@ export function FlashOrder({
                 q,
                 {
                     account: capturedAccount,
+                    pointClick: true,
                     isAccountCurrent: stillPanelAccount(capturedAccount),
                     serverMode,
                     // 確認之後重新查可否融資券（不用快取）：確認期間變成 0 就不送；
