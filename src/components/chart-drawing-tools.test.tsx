@@ -178,6 +178,24 @@ describe('設定對話框：規則 R 與欄位 diff', () => {
         expect(clearFibDefault).toHaveBeenCalledTimes(1);
     });
 
+    it('鎖定的斐波那契仍可改色帶、比例與標籤（鎖定只擋位置）', async () => {
+        const anchors = [{ time: 1000, price: 25000 }, { time: 2000, price: 25100 }];
+        const d = addDrawing('TXF', 'fib', anchors, DEFAULT_DRAWING_STYLE, { locked: true })!;
+        flushDrawingWrites();
+        expect(d.locked).toBe(true);
+        const api = { symbolKey: 'TXF', writer: createDrawingWriter(), themeMode: 'dark', onInteraction: vi.fn(), rename: vi.fn(), setText: vi.fn(), setAnchor: vi.fn(), setFib: vi.fn(), applyStyle: vi.fn(), formatPrice: String } as unknown as ChartDrawingsApi;
+        await act(async () => { view = create(createElement(DrawingSettingsDialog, { drawing: d, api, onClose: vi.fn() })); });
+        const band = view.root.findByProps({ 'aria-label': '色帶透明度' });
+        expect(band.props.disabled).toBeFalsy();
+        await act(async () => band.props.onValueChange([20]));
+        expect(api.setFib).toHaveBeenLastCalledWith(d.id, { bandOpacity: 0.2 });
+        const right = view.root.findAll(n => n.type === 'button' && n.children.includes('右'))[0]!;
+        expect(right.props.disabled).toBeFalsy();
+        await act(async () => right.props.onClick());
+        expect(api.setFib).toHaveBeenLastCalledWith(d.id, { labelH: 'right' });
+        expect(view.root.findAll(n => n.type === 'button' && n.children.includes('新增比例'))[0]!.props.disabled).toBeFalsy();
+    });
+
     it('文字、名稱、樣式與含秒數的時間未改動，失焦／確定都不寫', async () => {
         const { api, d } = await dialog();
         await act(async () => {
