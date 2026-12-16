@@ -25,6 +25,7 @@ import {
 } from 'lightweight-charts';
 import { ChevronLeft, ChevronRight, Settings2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createTradeVolumeDelta, type TradeVolumeDelta } from '../lib/live-bars';
 import { useQuote } from '../hooks/use-stream';
 import { ensureContract } from '../lib/contracts-cache';
 import { colorWithOpacity } from '../lib/indicator-defs';
@@ -690,7 +691,13 @@ function MiniIntraday({
     }, [contract, reloadSeq, themeKey, dispKey]);
 
     const liveQuote = quote?.tick ?? quote?.index;
+    // 行情通知每 50ms 合併一次：量取累計成交量差分，只看 tick.volume 會漏掉被合併的成交
+    const tradeVolumeRef = useRef<TradeVolumeDelta>(null!);
+    tradeVolumeRef.current ??= createTradeVolumeDelta();
     useEffect(() => {
+        // 先取量再過濾：載入中、換時段或試撮丟掉的通知，量也一起丟（歷史會補），
+        // 不會累進下一筆通知的差分
+        const tickVolume = tradeVolumeRef.current.take(contract.code, quote);
         if (!liveQuote || liveQuote.code !== contract.code) return;
         if (
             loadedRef.current !==
@@ -734,7 +741,7 @@ function MiniIntraday({
         }
         hiRef.current = Math.max(hiRef.current, p);
         loRef.current = Math.min(loRef.current, p);
-        const vol = quote?.tick?.volume ?? 0;
+        const vol = tickVolume;
         if (label > lastLabelRef.current) {
             prevMinCloseRef.current =
                 minOhlcRef.current?.close ?? refPriceRef.current;

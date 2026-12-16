@@ -173,47 +173,6 @@ describe('CandleChart K 棒讀值（#240）', () => {
         await move(undefined);
         expect(value()).toBe(String(before + 6));
     });
-    it('volume keeps updating after a symbol switch when the new symbol reuses the same quote seq', async () => {
-        setNow('2026-10-08T09:14:00');
-        fetchMock.mockResolvedValue(DATA);
-        saveInstances([newInstance('volume')]);
-        const r = mount({ contract: fut });
-        await flush();
-        const value = () => text(r.root.findAll(node => node.type === 'span' && node.props['data-indicator-output'] === '成交量')[0]);
-        const tick = async (code: string, volume: number) => {
-            quote = { tick: { code, date: '2026-10-08', time: '09:14:30', close: 20010, volume }, seq: 1, lastDir: 0, flashSeq: 0 };
-            act(() => listeners.forEach((l) => l()));
-            await flush();
-        };
-        const first = Number(value());
-        await tick('TXFR1', 2);
-        expect(value()).toBe(String(first + 2));
-        quote = undefined;
-        act(() => r.update(createElement(CandleChart, { contract: { ...fut, code: 'MXFR1', target_code: 'MXFJ6' } } as any)));
-        await flush();
-        const before = Number(value());
-        await tick('MXFR1', 3);
-        expect(value()).toBe(String(before + 3));
-    });
-    it('volume counts every trade coalesced into one quote notification', async () => {
-        setNow('2026-10-08T09:14:00');
-        fetchMock.mockResolvedValue(DATA);
-        saveInstances([newInstance('volume')]);
-        const r = mount({ contract: fut });
-        await flush();
-        const value = () => text(r.root.findAll(node => node.type === 'span' && node.props['data-indicator-output'] === '成交量')[0]);
-        const tick = async (volume: number, total: number, seq: number) => {
-            quote = { tick: { code: 'TXFR1', date: '2026-10-08', time: '09:14:30', close: 20010, volume }, tradeVolume: { epoch: 1, total }, seq, lastDir: 0, flashSeq: 0 };
-            act(() => listeners.forEach((l) => l()));
-            await flush();
-        };
-        const before = Number(value());
-        await tick(2, 2, 1);
-        expect(value()).toBe(String(before + 2));
-        // 5 口與 3 口落在同一個 50ms 視窗：只通知最後一筆
-        await tick(3, 10, 3);
-        expect(value()).toBe(String(before + 10));
-    });
     it('other indicators refresh their last point within the current candle', async () => {
         setNow('2026-10-08T09:14:00');
         fetchMock.mockResolvedValue(DATA);
@@ -251,6 +210,7 @@ describe('CandleChart K 棒讀值（#240）', () => {
         await flush();
         expect(value()).toBe(String(before + 2));
     });
+    // 量差分、去重、試撮過濾的細節在 src/lib/live-bars.test.ts；這裡只驗圖表接線
     it('does not count trades made while the chart was on another symbol', async () => {
         setNow('2026-10-08T09:14:00');
         fetchMock.mockResolvedValue(DATA);

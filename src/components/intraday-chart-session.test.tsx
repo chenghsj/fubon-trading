@@ -582,3 +582,33 @@ describe('IntradayChart session toggle', () => {
         expect(iso((price().last as any[])[0].time)).toBe('2026-09-25T15:01');
     });
 });
+
+describe('IntradayChart live volume', () => {
+    // 行情通知每 50ms 合併：同一視窗的多筆成交只通知最後一筆，量要取累計差分
+    const trade = (time: string, close: number, volume: number, total: number) => {
+        quote = {
+            tick: { code: 'TXFR1', date: '2026/09/25', time, close: String(close), volume, total_volume: 999999, price_chg: '0' },
+            tradeVolume: { epoch: 1, total },
+            seq: Math.random(),
+            lastDir: 0,
+            flashSeq: 0,
+        };
+        act(() => listeners.forEach((l) => l()));
+    };
+    const volume = () => created.filter((c) => c.kind === 'Histogram').at(-1)!;
+
+    it('counts every trade coalesced into one quote notification', async () => {
+        setNow('2026-09-25T20:00:30');
+        fetchMock.mockResolvedValue(DATA);
+        mount({ contract: fut });
+        await flush();
+        trade('20:00:40.000000', 22810, 2, 2);
+        expect(volume().update).toHaveBeenLastCalledWith(expect.objectContaining({ time: T('2026-09-25T20:01:00'), value: 2 }));
+        // 5 口與 3 口擠在同一次通知：只看得到最後一筆的 3 口，累計到 10
+        trade('20:00:50.000000', 22812, 3, 10);
+        expect(volume().update).toHaveBeenLastCalledWith(expect.objectContaining({ time: T('2026-09-25T20:01:00'), value: 10 }));
+        // 換分鐘：新的一根從這次通知涵蓋的量起算
+        trade('20:01:05.000000', 22813, 1, 14);
+        expect(volume().update).toHaveBeenLastCalledWith(expect.objectContaining({ time: T('2026-09-25T20:02:00'), value: 4 }));
+    });
+});
