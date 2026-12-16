@@ -274,3 +274,40 @@ def test_non_macos_fails_closed_with_409(ai_runtime):
 
     store.write.assert_not_called()
     store.delete.assert_not_called()
+
+
+@pytest.mark.parametrize('slug,provider', [('openai', 'openai_api'), ('anthropic', 'anthropic_api')])
+def test_other_provider_keys_are_isolated_and_purpose_bound(ai_runtime, monkeypatch, slug, provider):
+    client, app, auth, gemini_store, *_ = ai_runtime
+    monkeypatch.setattr(AiKeySettings, 'available', lambda self: True)
+    path = f'/api/v1/settings/ai/{slug}-key'
+    assert client.get(path).json()['source'] == 'none'
+
+    # A Gemini assertion cannot save another provider's key.
+    assert client.post(path, json=make_ai_body(ai_runtime, api_key=SECRET)).status_code == 400
+
+    def body(**extra):
+        opts = client.post(f'{path}/options', json={}).json()
+        auth.counter = getattr(auth, 'counter', 1) + 1
+        return {'instance_id': app.state.broker.instance_id, 'request_id': opts['request_id'],
+                'credential': auth.credential(opts, counter=auth.counter), **extra}
+
+    saved = client.post(path, json=body(api_key=SECRET))
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['source'] == 'keychain'
+    assert SECRET not in saved.text
+    gemini_store.write.assert_not_called()
+    others = {'openai', 'anthropic'} - {slug}
+    assert all(client.get(f'/api/v1/settings/ai/{o}-key').json()['source'] == 'none' for o in others)
+
+    deleted = client.post(f'{path}/delete', json=body())
+    assert deleted.json()['source'] == 'none'
+
+
+def test_non_ascii_api_key_is_rejected():
+    import pytest as _pytest
+    from fubon_bridge.ai_key_settings import validate_api_key
+    from fubon_bridge.keychain import KeychainError as _KeychainError
+
+    with _pytest.raises(_KeychainError):
+        validate_api_key("sk-test\uff21key")

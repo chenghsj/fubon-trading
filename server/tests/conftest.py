@@ -23,6 +23,9 @@ class _IsolatedMemoryKeychain:
 @pytest.fixture(autouse=True)
 def isolated_default_research_root(monkeypatch, tmp_path):
     monkeypatch.setattr(app_module, 'ROOT', tmp_path)
-    mem_keychain = _IsolatedMemoryKeychain()
-    monkeypatch.setattr(ai_key_settings_module, 'default_ai_keychain', lambda: mem_keychain)
+    mem_keychains = {}
+    monkeypatch.setattr(ai_key_settings_module, 'default_ai_keychain',
+                        lambda account='gemini': mem_keychains.setdefault(account, _IsolatedMemoryKeychain()))
+    for name in ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY'):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(chart_analysis_module, '_DISABLE_LIVE_MODEL_DISCOVERY', True)

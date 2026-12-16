@@ -3,8 +3,8 @@ import { useSyncExternalStore } from 'react';
 import { fibLevelPrice } from './chart-drawing-fib';
 import { getApiBase } from './runtime';
 
-export type ChartAiProviderId = 'auto' | 'agy' | 'gemini_api' | 'codex';
-export type ChartAiConcreteProviderId = 'agy' | 'gemini_api' | 'codex';
+export type ChartAiProviderId = 'auto' | 'agy' | 'gemini_api' | 'codex' | 'claude' | 'openai_api' | 'anthropic_api';
+export type ChartAiConcreteProviderId = Exclude<ChartAiProviderId, 'auto'>;
 export type ChartAiEffort = 'low' | 'medium' | 'high' | 'xhigh';
 export type ChartAiFocus = 'overview' | 'entry_exit' | 'structure' | 'risk';
 
@@ -268,7 +268,7 @@ export const CHART_AI_EFFORT_OPTIONS: { id: ChartAiEffort; label: string }[] = [
 ];
 
 const PREFS_STORAGE_KEY = 'fubon.chartAi.prefs.v1';
-const VALID_PROVIDERS: ChartAiProviderId[] = ['auto', 'agy', 'gemini_api', 'codex'];
+const VALID_PROVIDERS: ChartAiProviderId[] = ['auto', 'agy', 'gemini_api', 'codex', 'claude', 'openai_api', 'anthropic_api'];
 const VALID_EFFORTS: ChartAiEffort[] = ['low', 'medium', 'high', 'xhigh'];
 const VALID_FOCUSES: ChartAiFocus[] = ['overview', 'entry_exit', 'structure', 'risk'];
 
@@ -558,7 +558,7 @@ function parseChartAiPrefs(raw: string | null): ChartAiPrefs {
         if (!parsed || typeof parsed !== 'object') return fallback;
         const modelByProvider: Partial<Record<ChartAiConcreteProviderId, string>> = {};
         if (parsed.modelByProvider && typeof parsed.modelByProvider === 'object') {
-            for (const key of ['agy', 'gemini_api', 'codex'] as const) {
+            for (const key of ['agy', 'gemini_api', 'codex', 'claude', 'openai_api', 'anthropic_api'] as const) {
                 const value = parsed.modelByProvider[key];
                 if (typeof value === 'string') modelByProvider[key] = value;
             }

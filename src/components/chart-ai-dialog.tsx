@@ -307,6 +307,13 @@ export function ChartAiWorkspace({
         return providersResp.providers.find((p) => p.id === targetId) ?? null;
     }, [prefs.provider, providersResp]);
 
+    // There is no "auto" option: store the engine the menu shows, or it could change on its own.
+    useEffect(() => {
+        if (prefs.provider !== 'auto' || !resolvedProviderInfo?.available) return;
+        const id = resolvedProviderInfo.id;
+        updatePrefs((prev) => (prev.provider === 'auto' ? { ...prev, provider: id } : prev));
+    }, [prefs.provider, resolvedProviderInfo, updatePrefs]);
+
     const {
         model: currentModel,
         availableEfforts,
@@ -743,7 +750,7 @@ export function ChartAiWorkspace({
     );
 
     const activeEngineLabel = resolvedProviderInfo?.label
-        ?? (prefs.provider === 'auto' ? '自動選擇' : prefs.provider);
+        ?? (prefs.provider === 'auto' ? 'AI 引擎' : prefs.provider);
     const selectCls = compact ? styles.panelSelectTrigger : styles.selectTrigger;
 
     return (
@@ -779,21 +786,19 @@ export function ChartAiWorkspace({
                         <SelectControl
                             aria-label="AI 引擎"
                             className={selectCls}
-                            value={prefs.provider}
+                            value={resolvedProviderInfo?.id ?? (prefs.provider === 'auto' ? '' : prefs.provider)}
                             onValueChange={(value) => {
                                 const nextProvider = value as ChartAiProviderId;
                                 updatePrefs((prev) => ({ ...prev, provider: nextProvider }));
                             }}
                         >
-                            <SelectOption value="auto">
-                                {providersResp?.default_provider
-                                    ? `自動（${providersResp.providers.find((p) => p.id === providersResp.default_provider)?.label ?? providersResp.default_provider}）`
-                                    : '自動選擇'}
-                            </SelectOption>
                             {(providersResp?.providers ?? [
                                 { id: 'agy', label: 'AGY (Antigravity CLI)', available: true },
                                 { id: 'codex', label: 'Codex CLI', available: false },
+                                { id: 'claude', label: 'Claude CLI', available: false },
                                 { id: 'gemini_api', label: 'Gemini API', available: false },
+                                { id: 'openai_api', label: 'OpenAI API', available: false },
+                                { id: 'anthropic_api', label: 'Claude API', available: false },
                             ]).map((p) => (
                                 <SelectOption key={p.id} value={p.id}>
                                     {p.available ? p.label : `${p.label}（未就緒）`}

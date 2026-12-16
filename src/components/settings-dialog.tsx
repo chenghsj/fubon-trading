@@ -91,6 +91,7 @@ import { CustomThemeEditor } from './custom-theme-editor';
 import { BackgroundExecutionSetting } from './background-execution-setting';
 import { ExternalLink } from './external-link';
 import { GeminiKeySettings } from './gemini-key-settings';
+import { AgentCliSettings } from './agent-cli-settings';
 import { Orb } from './orb';
 import { SettingsBackupPanel, type SettingsBackupApplied } from './settings-backup-controls';
 import type { Profile, Workspace } from '../lib/workspace';
@@ -592,7 +593,25 @@ function AgentSection() {
 
     return (
         <>
-            <GeminiKeySettings />
+            {isFubon && (
+                <Tabs defaultValue="cli">
+                    <TabsList aria-label="AI 引擎設定分類">
+                        <TabsTrigger value="cli">CLI 登入</TabsTrigger>
+                        <TabsTrigger value="api">API Key</TabsTrigger>
+                    </TabsList>
+                    <TabsContent value="cli">
+                        <AgentCliSettings />
+                    </TabsContent>
+                    <TabsContent value="api" className={styles.aiKeySection}>
+                        <p className={hud.emptyHint}>
+                            僅儲存於本機 macOS Keychain（與富邦券商金鑰分開存放），不寫入瀏覽器儲存空間、.env 或記錄檔；已儲存的金鑰不會回傳顯示。存入／移除前須通過 Passkey 驗證，完成後立即生效。
+                        </p>
+                        <GeminiKeySettings provider="gemini" />
+                        <GeminiKeySettings provider="openai" />
+                        <GeminiKeySettings provider="anthropic" />
+                    </TabsContent>
+                </Tabs>
+            )}
             {isFubon && <Separator />}
             {isTauri ? (
                 <>

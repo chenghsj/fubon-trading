@@ -366,6 +366,9 @@ export const screenshotWrap = style({
     background: vars.color.inset,
     padding: vars.space.xs,
     overflow: 'hidden',
+    // overflow:hidden drops the flex min-height to 0; without this the scrolling
+    // result column squeezes the screenshot down to its border.
+    flexShrink: 0,
 });
 
 export const screenshotImg = style({

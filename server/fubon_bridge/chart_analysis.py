@@ -71,6 +71,27 @@ CODEX_MODELS = {
 DEFAULT_CODEX_MODEL = "gpt-6.3-astra"
 CODEX_UNAVAILABLE = "找不到 codex 指令，請安裝 Codex CLI 並執行 codex login"
 
+CLAUDE_MODELS = {
+    "claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "claude-opus-5-5": "Claude Opus 5.5",
+    "claude-fable-5-2": "Claude Fable 5.2",
+    "claude-haiku-5-5": "Claude Haiku 5.5",
+}
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
+CLAUDE_UNAVAILABLE = "找不到 claude 指令，請安裝 Claude Code CLI 並執行 claude auth login"
+
+# Chart-only HTTP engines: id -> label, env key name, model catalog, default model.
+HTTP_API_PROVIDERS: dict[str, dict[str, Any]] = {
+    "openai_api": {
+        "label": "OpenAI API", "env": "OPENAI_API_KEY", "url": "https://api.openai.com/v1/responses",
+        "models": CODEX_MODELS, "default_model": DEFAULT_CODEX_MODEL,
+    },
+    "anthropic_api": {
+        "label": "Claude API", "env": "ANTHROPIC_API_KEY", "url": "https://api.anthropic.com/v1/messages",
+        "models": CLAUDE_MODELS, "default_model": DEFAULT_CLAUDE_MODEL,
+    },
+}
+
 GEMINI_API_MODELS: list[dict[str, Any]] = [
     {"id": "gemini-3.1-pro-preview", "label": "Gemini 3.1 Pro Preview", "efforts": ["low", "medium", "high"]},
     {"id": "gemini-3-flash-preview", "label": "Gemini 3 Flash Preview", "efforts": ["low", "medium", "high"]},
@@ -254,7 +275,7 @@ class ChartAnalysisRequest(BaseModel):
     exchange: str = Field(default="", max_length=16)
     interval: str = Field(min_length=1, max_length=16)
     session_mode: Literal["all", "day"] = "all"
-    provider: Literal["auto", "agy", "gemini_api", "codex"] = "auto"
+    provider: Literal["auto", "agy", "gemini_api", "codex", "claude", "openai_api", "anthropic_api"] = "auto"
     model: str = Field(default="", max_length=80)
     effort: Literal["low", "medium", "high", "xhigh"] = "low"
     focus: Literal["overview", "entry_exit", "structure", "risk"] = "overview"
@@ -332,7 +353,7 @@ def find_binary(name: str, env_var: str) -> str | None:
         Path("/opt/homebrew/bin") / name,
         Path("/usr/local/bin") / name,
     ]
-    if name in {"gemini", "codex"}:
+    if name in {"gemini", "codex", "claude"}:
         candidates.extend(_nvm_node_bins(name))
     for path in candidates:
         if path.is_file() and os.access(path, os.X_OK):
@@ -1200,12 +1221,18 @@ def _parse_agy_models_output(output: str) -> list[dict[str, Any]]:
     return models
 
 
+# Keys for this app's HTTP engines. A CLI that inherits one bills it instead of its own login.
+_APP_API_KEY_ENV = frozenset({
+    "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+})
+
+
 def _sanitized_subprocess_env() -> dict[str, str]:
     """Strip sensitive API keys and broker credentials before invoking CLI subprocesses."""
     return {
         k: v
         for k, v in os.environ.items()
-        if k not in {"GEMINI_API_KEY", "GOOGLE_API_KEY"} and not k.startswith("FUBON_")
+        if k not in _APP_API_KEY_ENV and not k.startswith("FUBON_")
     }
 
 
@@ -1437,7 +1464,9 @@ class ChartAnalyzer:
         http_client_factory: Callable[[int], httpx.AsyncClient] | None = None,
         max_concurrency: int = 2,
         gemini_key_reader: Callable[[], str | None] | None = None,
+        api_key_readers: dict[str, Callable[[], str | None]] | None = None,
     ):
+        self._api_key_readers = api_key_readers or {}
         self._find_binary = binary_finder
         self._http_client_factory = http_client_factory
         self._semaphore = asyncio.Semaphore(max_concurrency)
@@ -1454,6 +1483,17 @@ class ChartAnalyzer:
             except Exception:
                 pass
         return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+
+    def _http_api_key(self, provider: str) -> str:
+        reader = self._api_key_readers.get(provider)
+        if reader is not None:
+            try:
+                key = reader()
+                if isinstance(key, str) and key.strip():
+                    return key.strip()
+            except Exception:
+                pass
+        return os.getenv(HTTP_API_PROVIDERS[provider]["env"], "").strip()
 
     def _default_gemini_api_model(self) -> str:
         env_model = os.getenv("FUBON_GEMINI_API_MODEL", "").strip()
@@ -1625,11 +1665,18 @@ class ChartAnalyzer:
         return await self._resolve_agy_model_and_effort_args(req.model, req.effort, agy_bin)
 
     async def _resolve_target(
-        self, provider: Literal["auto", "agy", "gemini_api", "codex"], *, allow_codex: bool = False
-    ) -> tuple[Literal["agy", "gemini_api", "codex"], str | None, str]:
+        self,
+        provider: str,
+        *,
+        allow_chart_clis: bool = False,
+    ) -> tuple[str, str | None, str]:
         agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
-        codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN") if allow_codex else None
+        codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN") if allow_chart_clis else None
+        claude_bin = self._find_binary("claude", "FUBON_CLAUDE_BIN") if allow_chart_clis else None
         api_key = await asyncio.to_thread(self._gemini_api_key)
+        http_keys = {
+            p: await asyncio.to_thread(self._http_api_key, p) for p in HTTP_API_PROVIDERS
+        } if allow_chart_clis else {}
         target = provider
         if target == "auto":
             if agy_bin:
@@ -1638,8 +1685,12 @@ class ChartAnalyzer:
                 target = "gemini_api"
             elif codex_bin:
                 target = "codex"
+            elif claude_bin:
+                target = "claude"
+            elif any(http_keys.values()):
+                target = next(p for p, key in http_keys.items() if key)
             else:
-                cli = "AGY 或 Codex CLI" if allow_codex else "AGY CLI"
+                cli = "AGY、Codex 或 Claude CLI" if allow_chart_clis else "AGY CLI"
                 raise ChartAnalysisError(
                     503,
                     f"目前沒有可用的 AI 分析引擎。請確認本機已登入 {cli}，或在「設定 → Agent」存入 Gemini API Key（或設定 .env 的 GEMINI_API_KEY）。",
@@ -1648,14 +1699,25 @@ class ChartAnalyzer:
             raise ChartAnalysisError(503, "找不到 agy CLI；請確認已安裝 Antigravity CLI 並完成登入")
         if target == "gemini_api" and not api_key:
             raise ChartAnalysisError(503, "未設定 Gemini API Key，無法使用 Gemini API；請至「設定 → Agent」存入 Keychain 或設定 GEMINI_API_KEY。")
+        if target in HTTP_API_PROVIDERS:
+            key = http_keys.get(target)
+            if not key:
+                label = HTTP_API_PROVIDERS[target]["label"]
+                raise ChartAnalysisError(503, f"未設定 {label} Key；請至「設定 → Agent」存入 Keychain 或設定 {HTTP_API_PROVIDERS[target]['env']}。")
+            return target, None, key
         if target == "codex":
             if not codex_bin:
                 raise ChartAnalysisError(503, CODEX_UNAVAILABLE)
             return target, codex_bin, api_key
+        if target == "claude":
+            if not claude_bin:
+                raise ChartAnalysisError(503, CLAUDE_UNAVAILABLE)
+            return target, claude_bin, api_key
         return target, agy_bin, api_key
 
     async def list_providers(self) -> dict[str, Any]:
         codex_bin = self._find_binary("codex", "FUBON_CODEX_BIN")
+        claude_bin = self._find_binary("claude", "FUBON_CLAUDE_BIN")
         agy_bin = self._find_binary("agy", "FUBON_AGY_BIN")
         api_key = await asyncio.to_thread(self._gemini_api_key)
 
@@ -1702,7 +1764,35 @@ class ChartAnalyzer:
                 ],
                 "reason": "" if codex_bin else CODEX_UNAVAILABLE,
             },
+            {
+                "id": "claude",
+                "label": "Claude CLI",
+                "available": bool(claude_bin),
+                "supports_vision": True,
+                "supports_effort": True,
+                "default_model": DEFAULT_CLAUDE_MODEL,
+                "models": [
+                    {"id": model, "label": label, "efforts": list(EFFORT_ORDER)}
+                    for model, label in CLAUDE_MODELS.items()
+                ],
+                "reason": "" if claude_bin else CLAUDE_UNAVAILABLE,
+            },
         ]
+        for provider_id, spec in HTTP_API_PROVIDERS.items():
+            configured = bool(await asyncio.to_thread(self._http_api_key, provider_id))
+            providers.append({
+                "id": provider_id,
+                "label": spec["label"],
+                "available": configured,
+                "supports_vision": True,
+                "supports_effort": True,
+                "default_model": spec["default_model"],
+                "models": [
+                    {"id": model, "label": label, "efforts": list(EFFORT_ORDER)}
+                    for model, label in spec["models"].items()
+                ],
+                "reason": "" if configured else f"未設定 {spec['label']} Key；可於「設定 → Agent」存入 macOS Keychain 或設定 {spec['env']} 環境變數",
+            })
         default_provider = next((p["id"] for p in providers if p["available"]), None)
         return {"default_provider": default_provider, "providers": providers}
 
@@ -1758,7 +1848,7 @@ class ChartAnalyzer:
         if req.screenshot_data_url:
             screenshot = decode_png_data_url(req.screenshot_data_url)
 
-        target, cli_bin, api_key = await self._resolve_target(req.provider, allow_codex=True)
+        target, cli_bin, api_key = await self._resolve_target(req.provider, allow_chart_clis=True)
         timeout = _timeout_seconds()
         async with self._semaphore:
             if target == "agy":
@@ -1767,6 +1857,11 @@ class ChartAnalyzer:
             if target == "codex":
                 assert cli_bin is not None
                 return await self._run_codex(req, cli_bin, screenshot, timeout)
+            if target == "claude":
+                assert cli_bin is not None
+                return await self._run_claude(req, cli_bin, screenshot, timeout)
+            if target in HTTP_API_PROVIDERS:
+                return await self._run_http_api(req, target, api_key, screenshot, timeout)
             return await self._run_gemini_api(req, api_key, screenshot, timeout)
 
     async def _run_subprocess(
@@ -1780,6 +1875,9 @@ class ChartAnalyzer:
     ) -> tuple[int, str, str, float]:
         started = time.monotonic()
         proc: asyncio.subprocess.Process | None = None
+        env = _sanitized_subprocess_env()
+        # npm-installed CLIs use `#!/usr/bin/env node`; node lives next to them under nvm.
+        env["PATH"] = os.pathsep.join(filter(None, [os.path.dirname(cmd[0]), env.get("PATH", "")]))
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -1787,7 +1885,7 @@ class ChartAnalyzer:
                 stdin=asyncio.subprocess.PIPE if stdin is not None else None,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=_sanitized_subprocess_env(),
+                env=env,
             )
             communicate = proc.communicate(stdin) if stdin is not None else proc.communicate()
             stdout_bytes, stderr_bytes = await asyncio.wait_for(communicate, timeout=timeout + 5)
@@ -1863,6 +1961,70 @@ class ChartAnalyzer:
             "duration_seconds": round(elapsed, 2),
             "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
             "usage": None,
+            "warnings": [],
+        }
+
+    async def _run_claude(
+        self,
+        req: ChartAnalysisRequest,
+        claude_bin: str,
+        screenshot: tuple[bytes, str] | None,
+        timeout: int,
+    ) -> dict[str, Any]:
+        model = req.model or DEFAULT_CLAUDE_MODEL
+        system, user = build_chart_prompt(req, has_inline_image=screenshot is not None)
+        content: list[dict[str, Any]] = []
+        if screenshot is not None:
+            content.append({
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": screenshot[1]},
+            })
+        content.append({"type": "text", "text": user})
+        message = {"type": "user", "message": {"role": "user", "content": content}}
+        # The screenshot travels inline over stdin, so the CLI needs no tools at all.
+        cmd = [
+            os.path.abspath(claude_bin), "-p",
+            "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--safe-mode", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+            "--disable-slash-commands", "--no-session-persistence", "--permission-prompts", "none",
+            "--system-prompt", system, "--model", model, "--effort", req.effort,
+        ]
+        with tempfile.TemporaryDirectory(prefix="fubon_chart_claude_") as tmpdir:
+            code, stdout_text, _, elapsed = await self._run_subprocess(
+                cmd, cwd=tmpdir, timeout=timeout, provider_label="Claude CLI",
+                stdin=(json.dumps(message, ensure_ascii=False) + "\n").encode(),
+            )
+
+        payload: dict[str, Any] | None = None
+        for line in reversed(stdout_text.splitlines()):
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "result":
+                payload = event
+                break
+        # The event stream can echo the prompt. Only expose the final answer.
+        if code or not payload or payload.get("is_error") or payload.get("subtype") != "success":
+            raise ChartAnalysisError(502, "Claude CLI 分析失敗，請檢查 claude auth login、CLI 版本、模型權限與額度")
+        raw = str(payload.get("result") or "").strip()
+
+        summary, fib, analysis = _extract_structured_for_request(raw, req)
+        if not summary and not fib and not analysis:
+            raise ChartAnalysisError(502, "Claude CLI 未回傳分析內容，請重試")
+        usage = payload.get("usage")
+        return {
+            "provider": "claude",
+            "provider_label": "Claude CLI",
+            "model": model,
+            "summary": summary,
+            "fib_retracement": fib,
+            "analysis": analysis,
+            "used_screenshot": screenshot is not None,
+            "bar_count": len(req.candles),
+            "duration_seconds": round(elapsed, 2),
+            "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
+            "usage": usage if isinstance(usage, dict) else None,
             "warnings": [],
         }
 
@@ -2068,6 +2230,117 @@ class ChartAnalyzer:
             "raw_text": raw_text,
             "duration_seconds": round(elapsed, 2),
             "usage": usage if isinstance(usage, dict) else None,
+        }
+
+    async def _run_http_api(
+        self,
+        req: ChartAnalysisRequest,
+        provider: str,
+        api_key: str,
+        screenshot: tuple[bytes, str] | None,
+        timeout: int,
+    ) -> dict[str, Any]:
+        spec = HTTP_API_PROVIDERS[provider]
+        label = spec["label"]
+        model = req.model or spec["default_model"]
+        system, user = build_chart_prompt(req, has_inline_image=screenshot is not None)
+        content: list[dict[str, Any]] = []
+        if provider == "openai_api":
+            content.append({"type": "input_text", "text": user})
+            if screenshot is not None:
+                content.append({"type": "input_image", "image_url": PNG_DATA_URL_PREFIX + screenshot[1]})
+            headers = {"Authorization": f"Bearer {api_key}"}
+            body: dict[str, Any] = {
+                "model": model, "instructions": system, "store": False,
+                "reasoning": {"effort": req.effort},
+                "input": [{"role": "user", "content": content}],
+            }
+        else:
+            if screenshot is not None:
+                content.append({
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/png", "data": screenshot[1]},
+                })
+            content.append({"type": "text", "text": user})
+            headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+            body = {
+                "model": model, "max_tokens": 16000, "system": system,
+                "output_config": {"effort": req.effort},
+                "messages": [{"role": "user", "content": content}],
+            }
+
+        started = time.monotonic()
+        client = (
+            self._http_client_factory(timeout)
+            if self._http_client_factory is not None
+            else httpx.AsyncClient(timeout=timeout)
+        )
+        try:
+            async with client:
+                response = await client.post(spec["url"], headers=headers, json=body)
+        except httpx.TimeoutException as exc:
+            raise ChartAnalysisError(504, f"{label} 分析逾時（超過 {timeout} 秒），請稍後重試") from exc
+        except httpx.HTTPError as exc:
+            raise ChartAnalysisError(502, f"無法連線至 {label}：{_sanitize_error_text(str(exc), api_key)}") from exc
+        elapsed = time.monotonic() - started
+
+        if response.status_code in {401, 403}:
+            raise ChartAnalysisError(502, f"{label} 金鑰無效或無權限，請至「設定 → Agent」檢查")
+        if response.status_code == 429:
+            raise ChartAnalysisError(429, f"{label} 請求過於頻繁或額度已滿，請稍後再試或改用其他引擎")
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        if not response.is_success:
+            err_obj = data.get("error") if isinstance(data, dict) else None
+            err_msg = str(err_obj.get("message") or "") if isinstance(err_obj, dict) else ""
+            # Upstream messages can quote a masked key; redact provider key shapes too.
+            cleaned = re.sub(r"sk-[A-Za-z0-9_*.-]{6,}", "[REDACTED]",
+                             _sanitize_error_text(err_msg or f"HTTP {response.status_code}", api_key))
+            raise ChartAnalysisError(502, f"{label} 分析失敗：{cleaned}")
+        if not isinstance(data, dict):
+            raise ChartAnalysisError(502, f"{label} 回應格式無法解析")
+
+        def dicts(value: Any) -> list[dict[str, Any]]:
+            return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+        truncated = (
+            data.get("status") == "incomplete" if provider == "openai_api"
+            else data.get("stop_reason") == "max_tokens"
+        )
+        if truncated:
+            raise ChartAnalysisError(502, f"{label} 的回覆未完整產生（達到輸出上限），請改用較低推理強度後重試")
+
+        if provider == "openai_api":
+            blocks = [
+                part
+                for item in dicts(data.get("output")) if item.get("type") == "message"
+                for part in dicts(item.get("content")) if part.get("type") == "output_text"
+            ]
+        else:
+            if data.get("stop_reason") == "refusal":
+                raise ChartAnalysisError(502, "Claude API 拒絕了這次請求，請調整問題後重試")
+            blocks = [b for b in dicts(data.get("content")) if b.get("type") == "text"]
+        raw = "\n".join(str(b.get("text") or "") for b in blocks).strip()
+
+        summary, fib, analysis = _extract_structured_for_request(raw, req)
+        if not summary and not fib and not analysis:
+            raise ChartAnalysisError(502, f"{label} 未回傳分析內容，請重試")
+        usage = data.get("usage")
+        return {
+            "provider": provider,
+            "provider_label": label,
+            "model": model,
+            "summary": summary,
+            "fib_retracement": fib,
+            "analysis": analysis,
+            "used_screenshot": screenshot is not None,
+            "bar_count": len(req.candles),
+            "duration_seconds": round(elapsed, 2),
+            "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
+            "usage": usage if isinstance(usage, dict) else None,
+            "warnings": [],
         }
 
     async def _run_gemini_api(

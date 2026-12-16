@@ -165,6 +165,11 @@ export interface TradeReviewController {
     removeHistoryItem: (id: string) => void;
 }
 
+// Trade review runs on the text-only path, which supports these engines only.
+function isTradeReviewProvider(id: ChartAiProviderId): id is 'auto' | 'agy' | 'gemini_api' {
+    return id === 'auto' || id === 'agy' || id === 'gemini_api';
+}
+
 export function useTradeReviewController({ active }: { active: boolean }): TradeReviewController {
     const [accountsResp, setAccountsResp] = useState<TradeReviewAccountsResponse | null>(null);
     const [accountsError, setAccountsError] = useState<string | null>(null);
@@ -177,7 +182,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
     const [userNotes, setUserNotes] = useState('');
     const [prefs, setPrefs] = useState<ChartAiPrefs>(() => {
         const saved = loadChartAiPrefs(REVIEW_PREFS_KEY);
-        return saved.provider === 'codex' ? { ...saved, provider: 'auto' } : saved;
+        return isTradeReviewProvider(saved.provider) ? saved : { ...saved, provider: 'auto' };
     });
 
     const [providersResp, setProvidersResp] = useState<ChartAiProvidersResponse | null>(null);
@@ -293,7 +298,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
             void fetchChartAiProviders(nextController.signal)
                 .then((data) => {
                     if (disposed || nextController.signal.aborted) return;
-                    const providers = data.providers.filter(provider => provider.id !== 'codex');
+                    const providers = data.providers.filter(provider => isTradeReviewProvider(provider.id));
                     setProvidersResp({
                         providers,
                         default_provider: providers.find(provider => provider.available)?.id ?? null,
@@ -395,7 +400,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         reviewAbortRef.current = controller;
 
         const requestedProvider = overrideProvider ?? prefs.provider;
-        const targetProvider = requestedProvider === 'codex' ? 'auto' : requestedProvider;
+        const targetProvider = isTradeReviewProvider(requestedProvider) ? requestedProvider : 'auto';
         const concreteProviderId: ChartAiConcreteProviderId | null = targetProvider === 'auto'
             ? (providersResp?.default_provider ?? null)
             : targetProvider;
@@ -586,6 +591,13 @@ export function TradeReviewView({
         return providersResp.providers.find((p) => p.id === targetId) ?? null;
     }, [prefs.provider, providersResp]);
 
+    // There is no "auto" option: store the engine the menu shows, or it could change on its own.
+    useEffect(() => {
+        if (prefs.provider !== 'auto' || !resolvedProviderInfo?.available) return;
+        const id = resolvedProviderInfo.id;
+        updatePrefs((prev) => (prev.provider === 'auto' ? { ...prev, provider: id } : prev));
+    }, [prefs.provider, resolvedProviderInfo, updatePrefs]);
+
     const {
         model: currentModel,
         availableEfforts,
@@ -641,7 +653,7 @@ export function TradeReviewView({
     );
 
     const activeEngineLabel = resolvedProviderInfo?.label
-        ?? (prefs.provider === 'auto' ? '自動選擇' : prefs.provider);
+        ?? (prefs.provider === 'auto' ? 'AI 引擎' : prefs.provider);
 
     const selectCls = compact ? dialogStyles.panelSelectTrigger : dialogStyles.selectTrigger;
     const canAnalyze = hasSnapshotActivity(snapshot) && !loadingSummary && !analyzing;
@@ -764,16 +776,11 @@ export function TradeReviewView({
                         <SelectControl
                             aria-label="AI 引擎"
                             className={selectCls}
-                            value={prefs.provider}
+                            value={resolvedProviderInfo?.id ?? (prefs.provider === 'auto' ? '' : prefs.provider)}
                             onValueChange={(value) => {
                                 updatePrefs((prev) => ({ ...prev, provider: value as ChartAiProviderId }));
                             }}
                         >
-                            <SelectOption value="auto">
-                                {providersResp?.default_provider
-                                    ? `自動（${providersResp.providers.find((p) => p.id === providersResp.default_provider)?.label ?? providersResp.default_provider}）`
-                                    : '自動選擇'}
-                            </SelectOption>
                             {(providersResp?.providers ?? [
                                 { id: 'agy', label: 'AGY (Antigravity CLI)', available: true },
                                 { id: 'gemini_api', label: 'Gemini API', available: false },

@@ -401,6 +401,17 @@ describe('ChartAiDialog', () => {
         expect(mocks.requestAnalysis).not.toHaveBeenCalled();
     });
 
+    it('lists only concrete engines and shows the resolved default', async () => {
+        const user = userEvent.setup();
+        render(<Harness />);
+        const engine = screen.getByRole('combobox', { name: 'AI 引擎' });
+        const fallback = providersFixture.providers.find((p) => p.id === providersFixture.default_provider)!;
+        await waitFor(() => expect(engine.textContent).toContain(fallback.label));
+        await user.click(engine);
+        expect(await screen.findAllByRole('option')).toHaveLength(providersFixture.providers.length);
+        expect(screen.queryByRole('option', { name: /自動/ })).toBeNull();
+    });
+
     it('sends the chosen Codex model from the live analysis panel', async () => {
         mocks.fetchProviders.mockResolvedValueOnce({
             ...providersFixture,
@@ -520,6 +531,12 @@ describe('ChartAiDialog', () => {
         expect(await screen.findByText('快取報告')).toBeDefined();
         await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
         expect(mocks.requestAnalysis).not.toHaveBeenCalled();
+    });
+
+    it('stores the engine shown for an auto preference so it cannot change on its own later', async () => {
+        localStorage.setItem('fubon.chartAi.prefs.v1', JSON.stringify({ provider: 'auto' }));
+        render(<Harness />);
+        await waitFor(() => expect(loadChartAiPrefs().provider).not.toBe('auto'));
     });
 
     it('switches focus without auto-running, triggers on 開始分析／Enter, and cancels in-flight requests', async () => {
