@@ -24,14 +24,14 @@ def test_automation_reads_fresh_rows_without_inheriting_merged_cache():
     account = broker.account_rows()[0]
     first = broker.automation_orders(account)
     assert first[0]["automation_day"]=="20261113"
-    broker.sdk.futopt.get_order_results = lambda _:NS(is_success=True,data=[])
+    broker.sdk.futopt.get_order_results = lambda *_:NS(is_success=True,data=[])
     assert broker.automation_orders(account)==[]
     assert broker.order_list(account,refresh=False)  # manual cache semantics remain unchanged
 
 
 def test_automation_rejects_duplicate_broker_ids_instead_of_overwriting():
     broker,row,_ = sandbox_broker()
-    broker.sdk.futopt.get_order_results = lambda _:NS(is_success=True,data=[row,row])
+    broker.sdk.futopt.get_order_results = lambda *_:NS(is_success=True,data=[row,row])
     with pytest.raises(ValueError,match="重複"):
         broker.automation_orders(broker.account_rows()[0])
 
