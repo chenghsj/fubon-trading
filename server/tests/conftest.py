@@ -23,6 +23,7 @@ class _IsolatedMemoryKeychain:
 @pytest.fixture(autouse=True)
 def isolated_default_research_root(monkeypatch, tmp_path):
     monkeypatch.setattr(app_module, 'ROOT', tmp_path)
+    monkeypatch.delenv('FUBON_DATA_DIR', raising=False)
     mem_keychains = {}
     monkeypatch.setattr(ai_key_settings_module, 'default_ai_keychain',
                         lambda account='gemini': mem_keychains.setdefault(account, _IsolatedMemoryKeychain()))

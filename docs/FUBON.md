@@ -26,6 +26,16 @@ React → 同來源 /api proxy → 127.0.0.1:21323
 - 未授權交易／行情／帳務／SSE 回 401；既有 Host、Origin 與 JSON Content-Type 檢查仍適用。授權不替代 paper/live 雙開關、單筆數量上限或券商金鑰權限。
 - 保護範圍不包含已被惡意程式控制的作業系統使用者或瀏覽器；不把同一 OS 帳號視為可隔離的安全主體。
 
+## 本機資料目錄
+
+研究資料庫（含 Paper 帳簿、自動交易、學習與 AI 分析紀錄）、自選清單、交易模式設定依下列順序決定位置：
+
+1. 有設定環境變數 `FUBON_DATA_DIR`（絕對路徑；不從 `.env` 讀取）：該目錄下的 `research.sqlite3`、`watchlists.json`、`mode-settings.json`。
+2. 主 checkout（`.git` 是目錄）：與 Passkey 相同的作業系統應用程式資料夾，macOS 為 `~/Library/Application Support/Fubon Trading/`，檔名同上。
+3. linked worktree 與其他情況：維持各自的 `server/.research.sqlite3`、`server/.watchlists.json`、`server/.mode-settings.json`，功能分支預設不碰正式資料。
+
+主 checkout 第一次以此版本啟動時，會把既有的 `server/.*` 三個檔案複製到共用目錄（SQLite 使用 backup API，包含 WAL 內容），完成後寫入 `.checkout-data-migrated`，不再重複；沒有舊檔的 clone 不寫這個標記。API 埠仍有服務在執行時拒絕搬移。原檔保留不刪。目的地已有同名檔案時拒絕啟動，不覆蓋任一份。升級前請先停止舊服務（`pnpm stop`），否則複製之後寫入舊檔的內容不會帶過來。
+
 ## 語意與邊界
 
 - 倉別：New → New、Cover → Close、Auto → Auto、DayTrade → FdayTrade。
@@ -84,7 +94,7 @@ React → 同來源 /api proxy → 127.0.0.1:21323
 
 切入 `live` 必須開啟「允許正式下單」、輸入「確認啟用正式下單」，再按「確認並啟用正式下單」。正式模式的每筆手動委託都會顯示既有委託確認，無法關閉；環境尚未確認時也先取得最新模式並確認，不直接送單。這是介面的人工確認流程，不代表取得券商權限，也不是策略獲利驗證；自動策略仍僅支援 paper／sandbox。
 
-套用前，後端會檢查目前服務版本、確認內容、策略監控／曝險、研究工作及委託／持倉。官方帳戶需成功讀取權威委託清單與空庫存，不能以查詢失敗當成空倉。通過後原子保存非秘密設定到此工作目錄的 `server/.mode-settings.json`，停止接受舊環境操作，優雅重建整個後端。原有工作階段失效，需沿用既有 Passkey 解鎖；策略不自動啟動，Paper 帳簿與研究資料保留。
+套用前，後端會檢查目前服務版本、確認內容、策略監控／曝險、研究工作及委託／持倉。官方帳戶需成功讀取權威委託清單與空庫存，不能以查詢失敗當成空倉。通過後原子保存非秘密設定到[本機資料目錄](#本機資料目錄)的模式設定檔，停止接受舊環境操作，優雅重建整個後端。原有工作階段失效，需沿用既有 Passkey 解鎖；策略不自動啟動，Paper 帳簿與研究資料保留。
 
 保存後 UI 設定優先於 `.env` 的初始模式，其他 worktree 與 Keychain 不變。尚未在 UI 保存時仍依 `.env`；單純關閉設定視窗不保存。切換後重啟若超時，請重新整理核對目前模式，不要重複套用。Sandbox 的測試帳號與憑證仍需依下節預先配置；介面不顯示或保存登入秘密。
 

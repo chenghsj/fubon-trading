@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, lstatSync, unlinkSync, realpathSync, existsSync, readlinkSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -96,10 +97,26 @@ async function recordOwner(root, record) {
     return [path.join(root, 'scripts/dev-fubon.mjs'), 'scripts/dev-fubon.mjs', './scripts/dev-fubon.mjs'].some(script => executesScript(owner, script)) ? owner : undefined;
 }
 
+// Mirrors server/fubon_bridge/data_dir.py: override, then main checkout, then this worktree.
+export function modeSettingsPath(root, env = process.env, platform = process.platform, home = os.homedir()) {
+    const override = env.FUBON_DATA_DIR;
+    if (override) return path.join(override.replace(/^~(?=\/|$)/, home), 'mode-settings.json');
+    let main = false;
+    try { main = lstatSync(path.join(root, '.git')).isDirectory(); } catch { /* not a checkout */ }
+    if (!main) return path.join(root, 'server/.mode-settings.json');
+    const folder = platform === 'darwin' ? path.join(home, 'Library/Application Support/Fubon Trading')
+        : platform === 'win32' ? path.join(env.LOCALAPPDATA || path.join(home, 'AppData/Local'), 'Fubon Trading')
+        : path.join(home, '.local/share/fubon-trading');
+    const shared = path.join(folder, 'mode-settings.json');
+    // Until the backend has migrated once, the checkout's file is still the current one.
+    const old = path.join(root, 'server/.mode-settings.json');
+    return existsSync(path.join(folder, '.checkout-data-migrated')) || !existsSync(old) ? shared : old;
+}
+
 export function configuredMode(root) {
     // The backend applies the checkout's saved selection after environment config.
     try {
-        const saved = JSON.parse(readFileSync(path.join(root, 'server/.mode-settings.json'), 'utf8'));
+        const saved = JSON.parse(readFileSync(modeSettingsPath(root), 'utf8'));
         if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return 'unknown';
         const liveEnabled = 'live_enabled' in saved ? saved.live_enabled : false;
         return Object.keys(saved).every(key => ['mode', 'live_enabled'].includes(key)) &&
