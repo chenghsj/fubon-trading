@@ -84,7 +84,7 @@ pnpm credentials delete   # 刪除儲存資料；另需停止服務才能結束�
 
 未設定 `FUBON_MODE` 時即為 `paper`；`.env` 若設為其他模式，改回 `paper` 後重啟 `pnpm start`。API Key、憑證與帳號需完成富邦規定的申請及權限設定。建議先使用僅行情權限的金鑰，設定有效期限及可用的 IP 白名單。
 
-舊版 `.env` 的四個登入欄位已停用；若其中仍有值，paper/live 會拒絕啟動。請先執行 `pnpm credentials set`，確認設定成功，再自行清除舊檔與備份中的明文資料。程式不會自動搬移或刪除你的秘密。
+舊版 `.env` 的四個登入欄位已停用；若其中仍有值，paper/live 會拒絕啟動；未設定 `FUBON_MODE` 即為 paper，所以原本不設模式、以展示模式啟動的 `.env` 也會受影響（要繼續用展示模式請明確設 `FUBON_MODE=demo`）。請先執行 `pnpm credentials set`，確認設定成功，再自行清除舊檔與備份中的明文資料。程式不會自動搬移或刪除你的秘密。
 
 - `paper`：富邦真實行情，委託只進本機 SQLite 模擬帳簿，保存委託／持倉／成交費稅；支援微台策略，見 [Paper 操作規格](docs/design/paper-trading.md)。
 - `sandbox`：使用官方測試帳戶登入固定的 `neoapitest.fbs.com.tw`，委託送到富邦測試主機，不讀正式 Keychain；設定方式見 [FUBON.md](docs/FUBON.md#官方測試環境)。
