@@ -236,6 +236,45 @@ describe('CandleChart K 棒讀值（#240）', () => {
         expect(created.filter(s => s.kind === 'Line').at(-1)!.update).toHaveBeenLastCalledWith(expect.objectContaining({ time: bars.at(-1).time, value: expected }));
         expect(created).toHaveLength(seriesCount);
     });
+    it('volume still updates live when other indicators are on the chart', async () => {
+        setNow('2026-10-08T09:14:00');
+        fetchMock.mockResolvedValue(DATA);
+        const ma = newInstance('sma');
+        ma.params.period = 2;
+        saveInstances([ma, newInstance('volume')]);
+        const r = mount({ contract: fut });
+        await flush();
+        const value = () => text(r.root.findAll(node => node.type === 'span' && node.props['data-indicator-output'] === '成交量')[0]);
+        const before = Number(value());
+        quote = { tick: { code: 'TXFR1', date: '2026-10-08', time: '09:14:30', close: 20010, volume: 2 }, seq: 1, lastDir: 0, flashSeq: 0 };
+        act(() => listeners.forEach((l) => l()));
+        await flush();
+        expect(value()).toBe(String(before + 2));
+    });
+    it('does not count trades made while the chart was on another symbol', async () => {
+        setNow('2026-10-08T09:14:00');
+        fetchMock.mockResolvedValue(DATA);
+        saveInstances([newInstance('volume')]);
+        const r = mount({ contract: fut });
+        await flush();
+        const value = () => text(r.root.findAll(node => node.type === 'span' && node.props['data-indicator-output'] === '成交量')[0]);
+        const emit = async (next: any) => {
+            quote = next;
+            act(() => listeners.forEach((l) => l()));
+            await flush();
+        };
+        const tick = (volume: number, total: number, seq: number) => emit({ tick: { code: 'TXFR1', date: '2026-10-08', time: '09:14:30', close: 20010, volume }, tradeVolume: { epoch: 1, total }, seq, lastDir: 0, flashSeq: 0 });
+        await tick(2, 2, 1);
+        await emit(undefined);
+        act(() => r.update(createElement(CandleChart, { contract: { ...fut, code: 'MXFR1', target_code: 'MXFJ6' } } as any)));
+        await flush();
+        act(() => r.update(createElement(CandleChart, { contract: fut } as any)));
+        await flush();
+        const before = Number(value());
+        // A 在離開期間累計到 502；歷史已含那些量，只能加這一筆的 3 口
+        await tick(3, 502, 9);
+        expect(value()).toBe(String(before + 3));
+    });
     it('groups MA periods in one compact row and follows the hovered bar without warmup lookahead', async () => {
         setNow('2026-10-08T09:16:00');
         fetchMock.mockResolvedValue(DATA);

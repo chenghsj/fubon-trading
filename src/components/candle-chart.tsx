@@ -1274,6 +1274,8 @@ export function CandleChart({
         if (Number.isFinite(p)) lastPriceRef.current = p;
     }
     useEffect(() => {
+        // 換商品後不沿用舊的累計基準：離開期間的量已在重新載入的歷史裡
+        if (seenVolumeRef.current && seenVolumeRef.current.code !== contract.code) seenVolumeRef.current = null;
         if (!liveQuote || liveQuote.code !== contract.code) return;
         // 試撮 (simtrade) 揭示價可以是漲跌停天地價 — 畫進 K 棒會把
         // Y 軸尺度撐爆（issue #5），一律排除
@@ -1326,7 +1328,8 @@ export function CandleChart({
         const bar = appendTrade(barsRef.current, bucket, price, volume);
         if (!bar) return;
         if (bar !== last) setDataVersion((v) => v + 1);
-        else if (liveIndicatorRef.current.length) {
+        else {
+        if (liveIndicatorRef.current.length) {
             liveIndicatorTimerRef.current ??= setTimeout(() => {
                 liveIndicatorTimerRef.current = undefined;
                 let changed = false;
@@ -1338,11 +1341,12 @@ export function CandleChart({
         }
         // 同一筆行情換了物件參照時不再 setState，避免 render 迴圈。seq 是各商品
         // 各自遞增（重連後重數），要連同商品與成交時間一起比
-        else if (liveVolumeRef.current.length && liveVolumeKeyRef.current !== `${liveQuote.code}|${tickTime}|${quote?.seq}`) {
+        if (liveVolumeRef.current.length && liveVolumeKeyRef.current !== `${liveQuote.code}|${tickTime}|${quote?.seq}`) {
             liveVolumeKeyRef.current = `${liveQuote.code}|${tickTime}|${quote?.seq}`;
             for (const update of liveVolumeRef.current) update(bar);
             const hover = crosshairParamRef.current;
             updateLegendRef.current(hover?.point ? hover : undefined);
+        }
         }
         try {
             series.update({
