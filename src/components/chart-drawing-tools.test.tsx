@@ -153,6 +153,31 @@ describe('設定對話框：規則 R 與欄位 diff', () => {
         expect(takeDrawingNotices()).toEqual([expect.stringMatching(/其他視窗.*清除/)]);
     });
 
+    it('遠端改動後，「設為預設」與「恢復內建預設」的舊事件都不執行', async () => {
+        const anchors = [{ time: 1000, price: 25000 }, { time: 2000, price: 25100 }];
+        const d = addDrawing('TXF', 'fib', anchors, DEFAULT_DRAWING_STYLE)!;
+        flushDrawingWrites();
+        const saveFibDefault = vi.fn();
+        const clearFibDefault = vi.fn();
+        const fibDefault = { style: { ...d.style, width: 4 }, options: d.fib! };
+        const api = { symbolKey: 'TXF', writer: createDrawingWriter(), themeMode: 'dark', onInteraction: vi.fn(), rename: vi.fn(), setText: vi.fn(), setAnchor: vi.fn(), setFib: vi.fn(), applyStyle: vi.fn(), formatPrice: String, fibDefault, saveFibDefault, clearFibDefault } as unknown as ChartDrawingsApi;
+        await act(async () => { view = create(createElement(DrawingSettingsDialog, { drawing: d, api, onClose: vi.fn() })); });
+        const click = (label: string) => view.root.findAll(n => n.type === 'button' && n.children.includes(label))[0]!.props.onClick as () => void;
+        const save = click('設為預設');
+        const clear = click('恢復內建預設');
+        await act(async () => { save(); clear(); });
+        expect(saveFibDefault).toHaveBeenCalledTimes(1);
+        expect(clearFibDefault).toHaveBeenCalledTimes(1);
+        storage.set('sj-pro-chart-drawings', JSON.stringify({ TXF: [{ ...d, revision: '0000000000000100:remote' }] }));
+        await act(async () => {
+            reloadDrawingsFromStorage();
+            save();
+            clear();
+        });
+        expect(saveFibDefault).toHaveBeenCalledTimes(1);
+        expect(clearFibDefault).toHaveBeenCalledTimes(1);
+    });
+
     it('文字、名稱、樣式與含秒數的時間未改動，失焦／確定都不寫', async () => {
         const { api, d } = await dialog();
         await act(async () => {

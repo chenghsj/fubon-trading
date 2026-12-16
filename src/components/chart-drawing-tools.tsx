@@ -918,6 +918,12 @@ export function DrawingSettingsDialog({
             const diff = Object.fromEntries(Object.entries(patch).filter(([k, v]) => JSON.stringify(fib[k as keyof FibOptions]) !== JSON.stringify(v)));
             if (Object.keys(diff).length) sourceApi.setFib(id, diff);
         },
+        saveFibDefault: (id) => {
+            if (!invalidated.current) sourceApi.saveFibDefault(id);
+        },
+        clearFibDefault: () => {
+            if (!invalidated.current) sourceApi.clearFibDefault();
+        },
     };
     // Esc 關閉：入 modal stack（preventDefault），不算進 Esc×2 全部刪單。
     // 輸入框裡的 Esc 是還原輸入（輸入框自己處理），不關視窗
