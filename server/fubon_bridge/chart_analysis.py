@@ -1221,12 +1221,18 @@ def _parse_agy_models_output(output: str) -> list[dict[str, Any]]:
     return models
 
 
+# Keys for this app's HTTP engines. A CLI that inherits one bills it instead of its own login.
+_APP_API_KEY_ENV = frozenset({
+    "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+})
+
+
 def _sanitized_subprocess_env() -> dict[str, str]:
     """Strip sensitive API keys and broker credentials before invoking CLI subprocesses."""
     return {
         k: v
         for k, v in os.environ.items()
-        if k not in {"GEMINI_API_KEY", "GOOGLE_API_KEY"} and not k.startswith("FUBON_")
+        if k not in _APP_API_KEY_ENV and not k.startswith("FUBON_")
     }
 
 
@@ -1869,6 +1875,9 @@ class ChartAnalyzer:
     ) -> tuple[int, str, str, float]:
         started = time.monotonic()
         proc: asyncio.subprocess.Process | None = None
+        env = _sanitized_subprocess_env()
+        # npm-installed CLIs use `#!/usr/bin/env node`; node lives next to them under nvm.
+        env["PATH"] = os.pathsep.join(filter(None, [os.path.dirname(cmd[0]), env.get("PATH", "")]))
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -1876,7 +1885,7 @@ class ChartAnalyzer:
                 stdin=asyncio.subprocess.PIPE if stdin is not None else None,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=_sanitized_subprocess_env(),
+                env=env,
             )
             communicate = proc.communicate(stdin) if stdin is not None else proc.communicate()
             stdout_bytes, stderr_bytes = await asyncio.wait_for(communicate, timeout=timeout + 5)
@@ -2295,6 +2304,13 @@ class ChartAnalyzer:
 
         def dicts(value: Any) -> list[dict[str, Any]]:
             return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+        truncated = (
+            data.get("status") == "incomplete" if provider == "openai_api"
+            else data.get("stop_reason") == "max_tokens"
+        )
+        if truncated:
+            raise ChartAnalysisError(502, f"{label} 的回覆未完整產生（達到輸出上限），請改用較低推理強度後重試")
 
         if provider == "openai_api":
             blocks = [

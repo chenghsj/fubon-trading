@@ -533,6 +533,12 @@ describe('ChartAiDialog', () => {
         expect(mocks.requestAnalysis).not.toHaveBeenCalled();
     });
 
+    it('stores the engine shown for an auto preference so it cannot change on its own later', async () => {
+        localStorage.setItem('fubon.chartAi.prefs.v1', JSON.stringify({ provider: 'auto' }));
+        render(<Harness />);
+        await waitFor(() => expect(loadChartAiPrefs().provider).not.toBe('auto'));
+    });
+
     it('switches focus without auto-running, triggers on 開始分析／Enter, and cancels in-flight requests', async () => {
         const user = userEvent.setup();
         render(<Harness />);

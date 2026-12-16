@@ -371,7 +371,7 @@ describe('TradeReviewWorkspace', () => {
         render(<TradeReviewWorkspace active />);
         await screen.findByTestId('trade-review-kpis');
         await user.click(screen.getByRole('button', { name: '開始 AI 檢討' }));
-        expect(mocks.requestReview.mock.calls[0]?.[0]).toMatchObject({ provider: 'auto' });
+        expect(mocks.requestReview.mock.calls[0]?.[0]).toMatchObject({ provider: 'agy' });
         const signal = mocks.requestReview.mock.calls[0]?.[1] as AbortSignal;
         await user.click(screen.getByRole('combobox', { name: '交易資料來源' }));
         await user.click(await screen.findByRole('option', { name: 'Paper 模擬帳簿' }));

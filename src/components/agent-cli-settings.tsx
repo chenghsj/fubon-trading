@@ -31,6 +31,7 @@ const STATE_LABELS: Record<CliState, string> = {
     unknown: '無法確認狀態',
 };
 
+const READ_ERROR = '無法讀取 CLI 登入狀態，請確認介面已解鎖後重試。';
 const POLL_INTERVAL_MS = 3_000;
 const POLL_LIMIT_MS = 5 * 60_000;
 
@@ -49,10 +50,13 @@ export function AgentCliSettings() {
         setLoading(true);
         try {
             const next = await apiGet<CliStatusResponse>('/api/v1/settings/ai/cli');
-            if (mounted.current) setStatus(next);
+            if (mounted.current) {
+                setStatus(next);
+                setError((current) => (current === READ_ERROR ? '' : current));
+            }
             return next;
         } catch {
-            if (mounted.current) setError('無法讀取 CLI 登入狀態，請確認介面已解鎖後重試。');
+            if (mounted.current) setError(READ_ERROR);
             return null;
         } finally {
             if (mounted.current) setLoading(false);

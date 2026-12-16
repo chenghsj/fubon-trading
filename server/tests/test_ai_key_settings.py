@@ -302,3 +302,12 @@ def test_other_provider_keys_are_isolated_and_purpose_bound(ai_runtime, monkeypa
 
     deleted = client.post(f'{path}/delete', json=body())
     assert deleted.json()['source'] == 'none'
+
+
+def test_non_ascii_api_key_is_rejected():
+    import pytest as _pytest
+    from fubon_bridge.ai_key_settings import validate_api_key
+    from fubon_bridge.keychain import KeychainError as _KeychainError
+
+    with _pytest.raises(_KeychainError):
+        validate_api_key("sk-test\uff21key")

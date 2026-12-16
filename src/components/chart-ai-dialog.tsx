@@ -307,6 +307,13 @@ export function ChartAiWorkspace({
         return providersResp.providers.find((p) => p.id === targetId) ?? null;
     }, [prefs.provider, providersResp]);
 
+    // There is no "auto" option: store the engine the menu shows, or it could change on its own.
+    useEffect(() => {
+        if (prefs.provider !== 'auto' || !resolvedProviderInfo?.available) return;
+        const id = resolvedProviderInfo.id;
+        updatePrefs((prev) => (prev.provider === 'auto' ? { ...prev, provider: id } : prev));
+    }, [prefs.provider, resolvedProviderInfo, updatePrefs]);
+
     const {
         model: currentModel,
         availableEfforts,

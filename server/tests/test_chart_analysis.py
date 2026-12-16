@@ -1920,3 +1920,59 @@ def test_default_model_prefers_gemini_4_hydrogen_for_agy_and_live_gemini_api(mon
 
 
 
+
+
+import asyncio
+import os
+
+import httpx
+import pytest
+
+from fubon_bridge import chart_analysis
+
+
+
+def test_cli_env_excludes_app_api_keys(monkeypatch):
+    names = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+    for name in names:
+        monkeypatch.setenv(name, "test-secret")
+    env = chart_analysis._sanitized_subprocess_env()
+    assert not set(names) & set(env)
+
+
+def test_cli_subprocess_can_find_an_interpreter_next_to_the_binary(monkeypatch, tmp_path):
+    seen = {}
+
+    class Proc:
+        returncode = 0
+
+        async def communicate(self, *_):
+            return b"", b""
+
+    async def fake_exec(*cmd, **kwargs):
+        seen.update(kwargs["env"])
+        return Proc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    asyncio.run(chart_analysis.ChartAnalyzer()._run_subprocess(
+        [str(tmp_path / "bin" / "claude")], cwd=str(tmp_path), timeout=1, provider_label="Claude CLI",
+    ))
+    assert seen["PATH"] == f"{tmp_path / 'bin'}{os.pathsep}/usr/bin"
+
+
+@pytest.mark.parametrize(("provider", "payload"), [
+    ("anthropic_api", {"stop_reason": "max_tokens", "content": [{"type": "text", "text": "```json\n{\"bias\":"}]}),
+    ("openai_api", {"status": "incomplete", "output": [
+        {"type": "message", "content": [{"type": "output_text", "text": "```json\n{\"bias\":"}]},
+    ]}),
+])
+def test_http_api_rejects_a_truncated_answer(provider, payload):
+    analyzer = chart_analysis.ChartAnalyzer(http_client_factory=lambda _: httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload)),
+    ))
+    req = chart_analysis.ChartAnalysisRequest.model_construct(model="", effort="low")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(chart_analysis, "build_chart_prompt", lambda *_a, **_k: ("system", "user"))
+        with pytest.raises(chart_analysis.ChartAnalysisError, match="未完整產生"):
+            asyncio.run(analyzer._run_http_api(req, provider, "test-key", None, 5))

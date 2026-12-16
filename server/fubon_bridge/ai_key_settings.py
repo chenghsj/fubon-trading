@@ -25,7 +25,8 @@ def validate_api_key(value: str) -> str:
     if not isinstance(value, str):
         raise KeychainError("API Key 格式無效，請確認不含空白或換行字元")
     cleaned = value.strip()
-    if not cleaned or len(cleaned) > 4096 or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+    # Keys travel in HTTP headers, which only carry ASCII.
+    if not cleaned or len(cleaned) > 4096 or not cleaned.isascii() or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
         raise KeychainError("API Key 格式無效，請確認不含空白或換行字元")
     return cleaned
 

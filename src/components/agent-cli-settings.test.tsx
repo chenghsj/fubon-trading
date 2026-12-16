@@ -55,6 +55,20 @@ describe('AgentCliSettings', () => {
         expect(screen.queryByText('檢查中…')).toBeNull();
     });
 
+    it('clears a status-read error once a later read succeeds', async () => {
+        const user = userEvent.setup();
+        mocks.apiGet.mockRejectedValueOnce(new Error('offline'));
+        render(<AgentCliSettings />);
+        expect((await screen.findByRole('alert')).textContent).toContain('無法讀取 CLI 登入狀態');
+        // Call refresh through the button; its own handler clears the error first, so fail once more.
+        mocks.apiGet.mockRejectedValueOnce(new Error('offline'));
+        await user.click(screen.getByRole('button', { name: '重新整理' }));
+        expect(await screen.findByRole('alert')).toBeDefined();
+        await user.click(screen.getByRole('button', { name: '重新整理' }));
+        expect(await screen.findByText('未登入')).toBeDefined();
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
     it('asks before logging out and does nothing on cancel', async () => {
         const user = userEvent.setup();
         render(<AgentCliSettings />);
