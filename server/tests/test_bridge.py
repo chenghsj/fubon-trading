@@ -253,6 +253,16 @@ def test_failed_night_query_still_fails_the_order_list():
         broker.order_list(a)
 
 
+def test_same_order_id_in_day_and_night_results_is_refused():
+    broker, row, captured = fake_live_broker()
+    a = broker.account_rows()[0]
+    day = NS(**{**vars(row), "market_type": "Future"})
+    night = NS(**{**vars(row), "market_type": "FutureNight"})
+    broker.sdk.futopt.get_order_results = night_order_results([day], [night])
+    with pytest.raises(ValueError, match="序號重複"):
+        broker.order_list(a)
+
+
 def test_night_order_can_be_cancelled_from_this_terminal():
     broker, row, captured = fake_live_broker("afterhours")
     a = broker.account_rows()[0]

@@ -321,10 +321,10 @@ def test_live_to_paper_paces_three_accounts(live_runtime):
     broker.sdk.futopt_accounting = NS(query_single_position=lambda raw: query('inventory', raw))
     response = client.post('/api/v1/settings/mode', json=change(app))
     assert response.status_code == 200, response.text
-    # Futures orders are read per session: day, then FutureNight.
+    # Futures orders are read per session: day, FutureNight, OptionNight.
     assert [(kind, raw) for kind, raw, _ in calls] == [
         ('orders', 'A'), ('inventory', 'A'), ('orders', 'B'), ('inventory', 'B'),
-        ('orders', 'C'), ('orders', 'C'), ('inventory', 'C')]
+        ('orders', 'C'), ('orders', 'C'), ('orders', 'C'), ('inventory', 'C')]
     assert settings.apply(Config()).mode == 'paper'
     restart.assert_called_once()
 
@@ -382,4 +382,24 @@ def test_switch_guard_sees_working_night_futures_order():
     broker.sdk = NS(futopt=NS(get_order_results=orders),
                     futopt_accounting=NS(query_single_position=lambda _: NS(is_success=True, data=[])))
     with pytest.raises(ValueError, match='未完成委託'):
+        broker.assert_mode_switch_idle()
+
+
+def test_switch_guard_sees_night_option_order_from_another_device():
+    broker = Broker(Config(mode='sandbox'))
+    broker.accounts_raw = {('F', 'TEST', 'OFFLINE'): NS(name='fixture')}
+    orders = lambda _raw, *market: NS(is_success=True, data=[NS(status=10)] if market and str(market[0]).endswith('OptionNight') else [])
+    broker.sdk = NS(futopt=NS(get_order_results=orders),
+                    futopt_accounting=NS(query_single_position=lambda _: NS(is_success=True, data=[])))
+    with pytest.raises(ValueError, match='未完成委託'):
+        broker.assert_mode_switch_idle()
+
+
+def test_switch_guard_does_not_read_an_access_error_as_empty():
+    broker = Broker(Config(mode='sandbox'))
+    broker.accounts_raw = {('F', 'TEST', 'OFFLINE'): NS(name='fixture')}
+    orders = lambda _raw, *market: NS(is_success=False, message='帳號無資料存取權限') if market else NS(is_success=True, data=[])
+    broker.sdk = NS(futopt=NS(get_order_results=orders),
+                    futopt_accounting=NS(query_single_position=lambda _: NS(is_success=True, data=[])))
+    with pytest.raises(ValueError, match='無資料存取權限'):
         broker.assert_mode_switch_idle()

@@ -20,6 +20,9 @@ from .market_session import MarketSessions
 from .market_link import Attempt, Link, MarketConnectionError, RETRY_DELAYS, connect_within
 
 
+# Whole-message replies Fubon uses for "no rows"; see Broker._order_results.
+_EMPTY_ORDER_REPLIES = frozenset({"查無資料", "無資料", "無此資料", "查無紀錄", "查無委託資料"})
+
 # Refused order changes and cancels (written to a file by the service entry point).
 MUTATION_LOG = logging.getLogger("fubon_bridge.mutations")
 
@@ -1188,22 +1191,25 @@ class Broker:
                         break
 
     @staticmethod
-    def _order_result_markets(account):
+    def _order_result_markets(account, *, options=False):
         """Extra arguments for each get_order_results call that covers this account.
 
         Fubon's futopt query without a market type returns only day-session
         orders; night orders appear only under FutureNight. Missing them leaves
         a cancelled or filled night order working on screen and makes every
         cancel from this terminal fail as "not in the latest broker query".
+        `options` adds OptionNight: this terminal cannot trade options, but an
+        option order from another device still blocks a mode switch.
         """
         if account["account_type"] != "F":
             return [()]
+        names = ["FutureNight"] + (["OptionNight"] if options else [])
         try:
             from fubon_neo.constant import FutOptMarketType
-            night = FutOptMarketType.FutureNight
+            nights = [getattr(FutOptMarketType, name) for name in names]
         except ImportError:  # Test doubles without the SDK installed.
-            night = "FutureNight"
-        return [(), (night,)]
+            nights = names
+        return [()] + [(night,) for night in nights]
 
     @staticmethod
     def _order_results(client, raw_account, market):
@@ -1213,10 +1219,11 @@ class Broker:
         a "no data" reply into a failed order list when nothing traded at night.
         """
         result = client.get_order_results(raw_account, *market)
-        if market and not field(result, "is_success", False):
-            from .trade_review import _is_empty_message
-            if _is_empty_message(str(field(result, "message", "") or "")):
-                return SimpleNamespace(is_success=True, data=[])
+        # Exact replies only: a longer error that merely mentions "無資料"
+        # (permissions, access) must stay a failure.
+        if (market and not field(result, "is_success", False)
+                and str(field(result, "message", "") or "").strip() in _EMPTY_ORDER_REPLIES):
+            return SimpleNamespace(is_success=True, data=[])
         return result
 
     def order_list(self, account, refresh=True):
@@ -1231,7 +1238,15 @@ class Broker:
                     rows += unwrap(self._order_results(client, raw_account, market)) or []
                 seen = set()
                 contracts = [self._row_contract(row, account) for row in rows]
-                listed = {normalize_trade(row, contract, account)["order"]["id"] for row, contract in zip(rows, contracts)}
+                sessions = {}
+                for row, contract in zip(rows, contracts):
+                    ident = normalize_trade(row, contract, account)["order"]["id"]
+                    market = enum_name(field(row, "market_type", ""))
+                    # Day and night results are merged by id; one id in two sessions
+                    # would let a cancel reach the other session's order.
+                    if sessions.setdefault(ident, market) != market:
+                        raise ValueError("日盤與夜盤委託序號重複，無法辨識委託；請到券商 App 核對後再操作")
+                listed = set(sessions)
                 # Rebuild one account only; a missing broker order is not a cancellation.
                 for row, contract in zip(rows, contracts):
                     trade = self._remember(row, contract, account, listed=listed)
@@ -1488,7 +1503,7 @@ class Broker:
             futures = account['account_type'] == 'F'
             client = self.sdk.futopt if futures else self.sdk.stock
             orders = []
-            for market in self._order_result_markets(account):
+            for market in self._order_result_markets(account, options=True):
                 part = read(lambda r, m=market: self._order_results(client, r, m), raw)
                 if not isinstance(part, list):
                     orders = None
