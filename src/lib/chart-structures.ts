@@ -123,6 +123,11 @@ export interface ChartZone extends Zone {
  * their close; daily, weekly and monthly bars by the first day of the period.
  */
 function isForming(bar: Candle, tfMinutes: number, nowMs: number): boolean {
+    return msUntilClosed(bar, tfMinutes, nowMs) > 0;
+}
+
+/** Milliseconds until `bar` counts as closed; zero or less once it does. */
+export function msUntilClosed(bar: Candle, tfMinutes: number, nowMs: number): number {
     let end = bar.time;
     if (tfMinutes === 43200) {
         const date = new Date(bar.time * 1000);
@@ -132,7 +137,7 @@ function isForming(bar: Candle, tfMinutes: number, nowMs: number): boolean {
     } else if (tfMinutes >= 1440) {
         end += 86400;
     }
-    return end > nowMs / 1000 + 8 * 3600;
+    return (end - 8 * 3600) * 1000 - nowMs;
 }
 
 export function chartZones(

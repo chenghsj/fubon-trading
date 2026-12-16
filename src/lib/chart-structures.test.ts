@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import cases from '../../server/tests/fixtures/chart-structures.json';
-import { atr14, chartZones, detectFvgs, detectOrderBlocks, nearestZones } from './chart-structures';
+import { atr14, chartZones, detectFvgs, detectOrderBlocks, msUntilClosed, nearestZones } from './chart-structures';
 import type { Candle } from './types/market';
 
 const toBars = (rows: number[][]): Candle[] => rows.map(([open, high, low, close], i) => ({
@@ -39,6 +39,13 @@ describe('chartZones', () => {
         const taipei = 8 * 3600 * 1000;
         expect(chartZones('fvg', dated, tf, 3, endMs - taipei - 1000)).toEqual([]);
         expect(chartZones('fvg', dated, tf, 3, endMs - taipei)).toHaveLength(1);
+    });
+
+    it('reports how long until the last bar closes', () => {
+        const last = bars.at(-1)!;
+        const closeMs = (last.time - 8 * 3600) * 1000;
+        expect(msUntilClosed(last, 5, closeMs - 1500)).toBe(1500);
+        expect(msUntilClosed(last, 5, closeMs)).toBe(0);
     });
 
     it('returns nothing without bars or enough history for ATR', () => {
