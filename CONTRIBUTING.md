@@ -13,8 +13,7 @@ CI 以唯讀 deploy key 拉取。GitHub 不會把 secrets 提供給 fork PR，
 
 | 檢查 | fork PR 何時執行 | 是否 merge 必要 |
 | --- | --- | --- |
-| `CI / checks`（tsc＋vitest＋vite build） | 自動（首次貢獻者需維護者按一次 Approve and run） | **是** |
-| `web-build`（不含私有模組的開源 build） | 自動 | 否 |
+| `CI / checks`（tsc＋vitest＋不含私有模組的 vite build） | 自動（首次貢獻者需維護者按一次 Approve and run） | **是** |
 | `desktop-agent-ci / combined-agent` | 顯示 **skipped**（不是失敗），summary 會說明原因 | 否 |
 | `desktop-agent-ci-fork`＋status `desktop-agent-ci (maintainer-approved)` | 維護者 review、Approve 目前 head 後加上 `run-desktop-ci` label 才執行 | 否（維護者判斷） |
 
@@ -68,8 +67,8 @@ access for low-trust workflow triggers](https://docs.github.com/en/actions/refer
 
 ## English summary
 
-- Fork PRs run the public checks automatically: `CI / checks` (the only required
-  check) and `web-build`.
+- Fork PRs run the public check automatically: `CI / checks` (the only required
+  check; it includes the open-source build without private modules).
 - The private desktop CI (`combined-agent`) is **skipped** on fork PRs because it
   needs a read-only deploy key for the private desktop modules. A job summary
   explains this.
