@@ -21,6 +21,10 @@ def _unauthenticated():
     return AuthenticationState.UNAUTHENTICATED
 
 
+class MarketConnectionError(ValueError):
+    """The market feed is down for now; registered subscriptions replay once it returns."""
+
+
 class Attempt:
     def __init__(self):
         self.done = threading.Event()
@@ -30,7 +34,7 @@ class Attempt:
     def wait(self, timeout):
         # The attempt enforces its own deadline; the margin covers its cleanup.
         if not self.done.wait(timeout + 5) or self.error is not None:
-            raise ValueError('富邦行情連線失敗，服務會自動重試') from self.error
+            raise MarketConnectionError('富邦行情連線失敗，服務會自動重試') from self.error
 
 
 class Link:

@@ -244,3 +244,64 @@ def test_real_sdk_client_is_released_when_the_endpoint_is_unreachable(link):
     while set(threading.enumerate()) - threads and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not set(threading.enumerate()) - threads
+
+
+def test_recovery_leaves_futures_to_session_refresh_while_the_schedule_is_unavailable(link):
+    drop(link)
+    link.socket.up = True
+    link.broker.session_error = '期權自動盤別更新失敗'
+    before = link.socket.attempts
+    link.broker.recover_market_sockets()
+    time.sleep(0.2)
+    assert link.socket.attempts == before
+    assert not link.broker.market_connecting('futopt')
+
+
+def test_market_timeout_during_login_does_not_fail_the_broker_session(monkeypatch):
+    from dataclasses import replace
+    socket = SDKSocket()
+    socket.up = False
+    socket.refuse = True
+    account = NS(account_type='futopt', branch_no='1', account='2', name='offline QA')
+    sdk = Mock()
+    sdk.apikey_login.return_value = NS(is_success=True, data=[account])
+    sdk.marketdata.websocket_client.futopt = socket
+    config = replace(Config(mode='paper', session='regular'), personal_id='x', api_key='x',
+                     cert_path='x', cert_password='x')
+    monkeypatch.setattr(Config, 'with_credentials', lambda self: self)
+    broker = Broker(config, sdk_factory=lambda: sdk)
+    broker.catalog['TXFK6'] = contract_from_ticker(dict(symbol='TXFK6'), 'FUT')
+    broker.catalog_full.add('TXFK6')
+    working = dict(contract=KEY, order=dict(id='resting'), status=dict(status='Submitted'))
+    broker.paper = NS(refresh=Mock(), orders=dict(resting=working), tick=Mock())
+    broker.connect()
+    assert broker.error is None
+    assert broker.sdk is sdk
+    assert {key[1] for key in broker.subscriptions} == {'Tick', 'BidAsk'}
+
+
+def test_concurrent_index_subscribers_attach_socket_handlers_once(link):
+    attached = []
+    original = link.socket.on
+    def slow_on(event, handler):
+        if threading.current_thread().name.startswith('index-'):
+            attached.append(event)
+            time.sleep(0.05)
+        original(event, handler)
+    link.broker.market_socket('stock')
+    link.socket.on = slow_on
+    class SlowRead(NativePanels):
+        # Widens the gap between checking and setting the attached socket.
+        def __getattribute__(self, name):
+            try:
+                return super().__getattribute__(name)
+            finally:
+                if name == '_attached_index_socket':
+                    time.sleep(0.05)
+    panels = SlowRead(link.broker)
+    threads = [threading.Thread(target=panels._index_socket, name=f'index-{i}') for i in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert sorted(attached) == ['disconnect', 'error', 'message']

@@ -14,7 +14,7 @@ from .mapping import (TAIPEI, contract_from_ticker, enum_name, field, market_eve
 from .paper import ACTIVE, PaperBook
 from .option_catalog import OptionCatalog
 from .market_session import MarketSessions
-from .market_link import Attempt, Link, RETRY_DELAYS, connect_within
+from .market_link import Attempt, Link, MarketConnectionError, RETRY_DELAYS, connect_within
 
 
 # Allow for small differences between request and arrival times at Fubon.
@@ -102,8 +102,11 @@ class Broker:
                         # Expire old ROD before allowing a fresh quote to reach it.
                         self.paper.tick(trade['contract']['code'],{})
                         if self.paper.orders[trade['order']['id']]['status']['status'] in ACTIVE:
-                            self.subscribe(trade['contract'],'Tick')
-                            self.subscribe(trade['contract'],'BidAsk')
+                            for quote_type in ('Tick','BidAsk'):
+                                try:
+                                    self.subscribe(trade['contract'],quote_type)
+                                except MarketConnectionError:
+                                    pass  # Registered; recovery replays it. Login itself succeeded.
         except Exception:
             # SDK errors can contain identity/certificate details. Keep them out
             # of browser responses and logs; diagnose login locally with the SDK.
@@ -703,7 +706,7 @@ class Broker:
             if link.attempt:
                 return link.attempt
             if self._retry_clock() < link.retry_at:
-                raise ValueError('富邦行情連線中斷，服務會自動重試')
+                raise MarketConnectionError('富邦行情連線中斷，服務會自動重試')
             attempt = link.attempt = Attempt()
         threading.Thread(target=self._connect_market, args=(kind, link, socket, attempt),
                          name=f'fubon-market-{kind}', daemon=True).start()
@@ -770,6 +773,8 @@ class Broker:
                 return
             needed = {sub["kind"] for sub in self.subscriptions.values()} | getattr(self,'extra_socket_requirements',set())
             for kind in needed - self.connected_sockets:
+                if kind == 'futopt' and self.session_error:
+                    continue  # refresh_market_sessions owns this retry.
                 try:
                     self._start_connect(kind)
                 except ValueError:

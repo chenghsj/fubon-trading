@@ -1013,15 +1013,16 @@ class NativePanels:
         return lambda: client.multi_condition(account,b.start.strftime('%Y%m%d'),b.end.strftime('%Y%m%d'),c('StopSign','Full'),triggers,order,child)
 
     def _index_socket(self):
-        """Connect (possibly waiting for the network) before any lock is taken."""
+        """Waits for the network, so callers must not hold the broker lock."""
         if 'stock' not in self.broker.connected_sockets:
             self._index_disconnected()
         socket = self.broker.market_socket('stock')
-        if getattr(self,'_attached_index_socket',None) is not socket:
-            self._attached_index_socket = socket
-            socket.on('message',lambda raw,owner=socket:self._index_message(raw) if self._attached_index_socket is owner else None)
-            socket.on('disconnect',lambda *_,owner=socket:self._index_disconnected() if self._attached_index_socket is owner else None)
-            socket.on('error',lambda *_,owner=socket:self._index_disconnected() if self._attached_index_socket is owner else None)
+        with self.lock:
+            if getattr(self,'_attached_index_socket',None) is not socket:
+                self._attached_index_socket = socket
+                socket.on('message',lambda raw,owner=socket:self._index_message(raw) if self._attached_index_socket is owner else None)
+                socket.on('disconnect',lambda *_,owner=socket:self._index_disconnected() if self._attached_index_socket is owner else None)
+                socket.on('error',lambda *_,owner=socket:self._index_disconnected() if self._attached_index_socket is owner else None)
         return socket
 
     def _index_disconnected(self):
