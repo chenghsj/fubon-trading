@@ -237,3 +237,27 @@ describe('IntradayWall session rollover / reload', () => {
         expect(price().last).toHaveLength(300);
     });
 });
+
+describe('IntradayWall live volume', () => {
+    it('counts every trade coalesced into one quote notification', async () => {
+        setNow('2026-09-25T20:00:30');
+        fetchMock.mockResolvedValueOnce(NIGHT);
+        await mount();
+        const trade = (time: string, volume: number, total: number) => {
+            quote = {
+                tick: { code: 'TXFR1', date: '2026/09/25', time, close: '22810', volume, total_volume: 999999, price_chg: '0' },
+                tradeVolume: { epoch: 1, total },
+                seq: Math.random(),
+                lastDir: 0,
+                flashSeq: 0,
+            };
+            act(() => listeners.forEach((l) => l()));
+        };
+        const volume = () => seriesOf('Histogram').at(-1)!;
+        trade('20:00:40.000000', 2, 2);
+        expect(volume().update).toHaveBeenLastCalledWith(expect.objectContaining({ time: T('2026-09-25T20:01:00'), value: 2 }));
+        // 5 口與 3 口擠在同一次通知：只看得到最後一筆的 3 口，累計到 10
+        trade('20:00:50.000000', 3, 10);
+        expect(volume().update).toHaveBeenLastCalledWith(expect.objectContaining({ time: T('2026-09-25T20:01:00'), value: 10 }));
+    });
+});

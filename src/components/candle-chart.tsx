@@ -14,6 +14,7 @@ import {
     appendTrade, availableDays, barsForWindow, compatibleHistory,
     historyTimeframe, prependPage, type MinuteHistory,
 } from '../lib/chart-minute-history';
+import { appendLiveTrade, createLiveBarAggregator, liveBucket, type LiveBarAggregator } from '../lib/live-bars';
 import { logicalToTime, timeToLogical } from '../lib/chart-drawing-geometry';
 import { getApiBase } from '../lib/runtime';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
@@ -106,7 +107,6 @@ import {
     daySessionLabel,
     hasNightSession,
     isDaySessionLabel,
-    isDaySessionTick,
     parseChartSessionMode,
     type ChartSessionMode,
     supportsSessionSplit,
@@ -186,7 +186,6 @@ import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { fmtPrice } from '../lib/utils/format';
 import {
     aggregate,
-    candleBucket,
     calendarHistoryDays,
     dateStrOffset,
     kbarsToCandles,
@@ -622,14 +621,14 @@ export function CandleChart({
     const barsRef = useRef<Candle[]>([]);
     const historyRef = useRef({ key: '', cache: new Map<number, MinuteHistory>() });
     const liveQuote = quote?.tick ?? quote?.index;
-    const appliedQuoteRef = useRef<typeof liveQuote>(undefined);
+    // 即時成交 → K 棒：量差分、去重、試撮／僅日盤過濾（src/lib/live-bars.ts）
+    const liveBarsRef = useRef<LiveBarAggregator>(null!);
+    liveBarsRef.current ??= createLiveBarAggregator();
     const loadMoreRef = useRef<(() => boolean) | null>(null);
     const [historyPaging, setHistoryPaging] = useState<HistoryPaging>({ busy: false, error: false, exhausted: false });
     const indSeriesRef = useRef<ISeriesApi<'Line' | 'Histogram'>[]>([]);
     // 成交量柱：同一根 K 棒內的 tick 不會 bump dataVersion，由 live effect 就地更新
     const liveVolumeRef = useRef<((bar: Candle) => void)[]>([]);
-    const liveVolumeKeyRef = useRef('');
-    const seenVolumeRef = useRef<{ code: string; epoch: number; total: number } | null>(null);
     // 其他指標：同一根內節流重算，只更新最後一點
     const liveIndicatorRef = useRef<((bars: Candle[]) => boolean)[]>([]);
     const liveIndicatorTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -1138,7 +1137,7 @@ export function CandleChart({
         if (historyRef.current.key !== key) {
             const cache = repairing ? new Map(historyRef.current.cache) : new Map<number, MinuteHistory>();
             historyRef.current = { key, cache };
-            if (!repairing) appliedQuoteRef.current = undefined;
+            if (!repairing) liveBarsRef.current.rearm();
         }
         const { cache } = historyRef.current;
         const previous = compatibleHistory(cache, initialDays, timeframe);
@@ -1369,43 +1368,18 @@ export function CandleChart({
         }
     }
     useEffect(() => {
+        const live = liveBarsRef.current;
         // 換商品後不沿用舊的累計基準：離開期間的量已在重新載入的歷史裡
-        if (seenVolumeRef.current && seenVolumeRef.current.code !== contract.code) seenVolumeRef.current = null;
-        if (!liveQuote || liveQuote.code !== contract.code) return;
-        // 試撮 (simtrade) 揭示價可以是漲跌停天地價 — 畫進 K 棒會把
-        // Y 軸尺度撐爆（issue #5），一律排除
-        if ('simtrade' in liveQuote && liveQuote.simtrade) return;
+        live.follow(contract.code);
+        if (!candleSeriesRef.current) return;
+        const fed = live.feed(quote, { code: contract.code, dayOnly: dayOnly ? contract.security_type : undefined });
+        if (fed.kind !== 'trade') return;
+        const { trade } = fed;
         const series = candleSeriesRef.current;
-        if (!series) return;
-        const price = Number(liveQuote.close);
-        if (!Number.isFinite(price)) return;
-        const tickTime = wallClockToUtc(
-            `${liveQuote.date}T${liveQuote.time}`,
-        );
-        const tradeVolume = quote?.tick ? quote.tradeVolume : undefined;
-        // 僅日盤：夜盤/盤外成交不入圖（與歷史濾法同一套 label 判斷）
-        if (dayOnly && !isDaySessionTick(contract.security_type, tickTime)) {
-            if (tradeVolume) seenVolumeRef.current = { code: liveQuote.code, ...tradeVolume };
-            return;
-        }
         const bucketSec = tf.minutes * 60;
-        // close-label-right（與 aggregate/1 分 K 歷史同慣例）：成交 τ 屬
-        // 於哪個「收盤 label」桶 — floor 會把 live 桶標早一格，1 分 K
-        // 時甚至會併進前一分鐘的歷史 bar
-        const bucket = candleBucket(tickTime, tf.minutes, 'tick', sessionType);
-        // A timeframe change re-runs this effect with the previous quote.
-        if (appliedQuoteRef.current === liveQuote) return;
-        appliedQuoteRef.current = liveQuote;
-        // 通知合併了 50ms 內的 tick，量要取累計差分；沒有前值時退回這一筆的量
-        const seen = seenVolumeRef.current;
-        const volume = tradeVolume && seen?.code === liveQuote.code && seen.epoch === tradeVolume.epoch
-            ? tradeVolume.total - seen.total
-            : quote?.tick?.volume ?? 0;
-        if (tradeVolume) seenVolumeRef.current = { code: liveQuote.code, ...tradeVolume };
+        const bucket = liveBucket(trade, tf.minutes, sessionType);
         // Keep inactive resolutions current even during a cold switch.
-        for (const entry of historyRef.current.cache.values()) {
-            appendTrade(entry.raw, candleBucket(tickTime, entry.resolution, 'tick'), price, volume);
-        }
+        for (const entry of historyRef.current.cache.values()) appendLiveTrade(entry.raw, trade, entry.resolution);
         if (loadedKeyRef.current !== `${contract.code}|${tf.minutes}|${dayOnly}|${marketSession}`) return;
         const last = barsRef.current.at(-1);
         // live 桶與歷史尾端出現 3 個桶以上的斷層（換時段/上游資料晚發布）
@@ -1420,7 +1394,7 @@ export function CandleChart({
             gapRevisionRef.current = nextChartHistoryRevision();
             setHistorySeq(gapRevisionRef.current);
         }
-        const bar = appendTrade(barsRef.current, bucket, price, volume);
+        const bar = appendTrade(barsRef.current, bucket, trade.price, trade.volume);
         if (!bar) return;
         if (bar !== last) setDataVersion((v) => v + 1);
         else {
@@ -1434,10 +1408,8 @@ export function CandleChart({
                 updateLegendRef.current(hover?.point ? hover : undefined);
             }, 250);
         }
-        // 同一筆行情換了物件參照時不再 setState，避免 render 迴圈。seq 是各商品
-        // 各自遞增（重連後重數），要連同商品與成交時間一起比
-        if (liveVolumeRef.current.length && liveVolumeKeyRef.current !== `${liveQuote.code}|${tickTime}|${quote?.seq}`) {
-            liveVolumeKeyRef.current = `${liveQuote.code}|${tickTime}|${quote?.seq}`;
+        // 重複的行情已由 live-bars 去重，這裡每筆都是新成交
+        if (liveVolumeRef.current.length) {
             for (const update of liveVolumeRef.current) update(bar);
             const hover = crosshairParamRef.current;
             updateLegendRef.current(hover?.point ? hover : undefined);
@@ -1461,7 +1433,7 @@ export function CandleChart({
         setEmpty(false);
         // Live candles do not repair a failed history read. Keep its retry
         // state until history succeeds, including for MA warmup.
-    }, [liveQuote, quote?.tick?.volume, contract.code, tf.minutes, dayOnly, marketSession, sessionType]);
+    }, [liveQuote, quote?.tick?.volume, contract.code, tf.minutes, dayOnly, marketSession, sessionType, contract.security_type]);
 
     // 自訂指標增刪改 → 重算指標 effect；被刪掉的型別把殘留實例一併清掉
     const [customVer, setCustomVer] = useState(0);

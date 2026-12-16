@@ -1,0 +1,164 @@
+// 即時行情 → K 棒的純邏輯：成交量差分、去重、試撮／僅日盤過濾。
+// 不碰 React 與 lightweight-charts；圖表元件只負責把結果畫上去。
+//
+// 行情通知每 50ms 合併一次（stream.ts QUOTE_FLUSH_MS），同一個視窗內的
+// 多筆成交只會通知最後一筆。quote store 另記累計真實成交量
+// `tradeVolume {epoch,total}`，消費端以前後兩次通知的差分得到「這次通知
+// 涵蓋的成交量」；只看 `tick.volume` 會漏掉被合併的那幾筆。
+import { appendTrade } from './chart-minute-history';
+import { isDaySessionTick } from './intraday-session';
+import type { Candle } from './types/market';
+import type { SecurityType } from './types/contract';
+import { candleBucket, wallClockToUtc } from './utils/kbars';
+
+export interface TradeVolume {
+    epoch: number;
+    total: number;
+}
+
+/** quote store 的一筆狀態（stream.ts QuoteState 的結構子集） */
+export interface LiveQuoteLike {
+    tick?: {
+        code: string;
+        date: string;
+        time: string;
+        close: string | number;
+        volume?: number;
+        simtrade?: boolean;
+    };
+    index?: { code: string; date: string; time: string; close: string | number };
+    tradeVolume?: TradeVolume;
+    seq?: number;
+}
+
+export interface TradeVolumeDelta {
+    /** 這次通知涵蓋的真實成交量；同一份累計值重複送入時回傳 0 */
+    take(code: string, quote: LiveQuoteLike | undefined): number;
+    /** 改追蹤另一個商品：基準屬於別的商品就丟掉 */
+    follow(code: string): void;
+    reset(): void;
+}
+
+/**
+ * 累計成交量差分。基準以「商品＋epoch」為準：換商品或 store 重建
+ * （epoch 變了）時沒有可比的前值，退回這一筆 tick 自己的量 — 離開期間
+ * 的量已在重新載入的歷史裡，不能再加一次。
+ */
+export function createTradeVolumeDelta(): TradeVolumeDelta {
+    let seen: ({ code: string } & TradeVolume) | null = null;
+    const follow = (code: string) => {
+        if (seen && seen.code !== code) seen = null;
+    };
+    return {
+        follow,
+        reset() {
+            seen = null;
+        },
+        take(code, quote) {
+            follow(code);
+            const tick = quote?.tick;
+            if (!tick || tick.code !== code) return 0;
+            // 試撮不吃量：同一視窗裡先成交、後試撮時，累計值已含那些成交，
+            // 留給下一筆真實成交的通知一起算，否則呼叫端丟掉試撮時量也跟著丟
+            if (tick.simtrade) return 0;
+            const tradeVolume = quote.tradeVolume;
+            const volume = tradeVolume && seen?.epoch === tradeVolume.epoch
+                ? Math.max(0, tradeVolume.total - seen.total)
+                : (tick.volume ?? 0);
+            if (tradeVolume) seen = { code, ...tradeVolume };
+            return volume;
+        },
+    };
+}
+
+/** 一筆可以畫進 K 棒的即時成交 */
+export interface LiveTrade {
+    code: string;
+    /** 成交時間（台灣牆上時間編成 UTC 秒，與 K 棒同一套） */
+    time: number;
+    price: number;
+    /** 這次通知涵蓋的真實成交量 */
+    volume: number;
+}
+
+export type LiveFeedSkip = 'no-quote' | 'other-code' | 'simtrade' | 'bad-price' | 'off-session' | 'duplicate';
+
+export type LiveFeedResult = { kind: 'trade'; trade: LiveTrade } | { kind: 'skip'; reason: LiveFeedSkip };
+
+export interface LiveFeedContext {
+    /** 圖表目前的商品 */
+    code: string;
+    /** 僅日盤：給商品類別時夜盤／盤外成交不入圖（量仍計入基準） */
+    dayOnly?: SecurityType;
+}
+
+export interface LiveBarAggregator {
+    feed(quote: LiveQuoteLike | undefined, ctx: LiveFeedContext): LiveFeedResult;
+    /** 改追蹤另一個商品（同商品時不動） */
+    follow(code: string): void;
+    /** 允許同一筆行情再送一次（換圖表脈絡後重套；量的差分仍精確為 0） */
+    rearm(): void;
+    /** 忘掉所有基準與去重狀態 */
+    reset(): void;
+}
+
+export function createLiveBarAggregator(): LiveBarAggregator {
+    const volume = createTradeVolumeDelta();
+    let lastTick: object | undefined;
+    let lastKey = '';
+    let followed = '';
+    const rearm = () => {
+        lastTick = undefined;
+        lastKey = '';
+    };
+    const follow = (code: string) => {
+        volume.follow(code);
+        if (followed !== code) rearm();
+        followed = code;
+    };
+    return {
+        follow,
+        rearm,
+        reset() {
+            volume.reset();
+            rearm();
+        },
+        feed(quote, ctx) {
+            follow(ctx.code);
+            const live = quote?.tick ?? quote?.index;
+            if (!quote || !live) return { kind: 'skip', reason: 'no-quote' };
+            if (live.code !== ctx.code) return { kind: 'skip', reason: 'other-code' };
+            // 試撮 (simtrade) 揭示價可以是漲跌停天地價 — 畫進 K 棒會把
+            // Y 軸尺度撐爆（issue #5），一律排除
+            if (quote.tick?.simtrade) return { kind: 'skip', reason: 'simtrade' };
+            const price = Number(live.close);
+            if (!Number.isFinite(price)) return { kind: 'skip', reason: 'bad-price' };
+            const time = wallClockToUtc(`${live.date}T${live.time}`);
+            // 僅日盤：夜盤/盤外成交不入圖（與歷史濾法同一套 label 判斷），
+            // 但量要記進基準，否則下一筆日盤成交會把它們算進來
+            if (ctx.dayOnly && !isDaySessionTick(ctx.dayOnly, time)) {
+                volume.take(ctx.code, quote);
+                return { kind: 'skip', reason: 'off-session' };
+            }
+            // 同一筆行情換了物件參照、或圖表其他依賴變動重跑時不重複套用。
+            // seq 是各商品各自遞增（重連後重數），要連同商品、原始成交時間
+            // （含微秒）與累計量一起比
+            const tv = quote.tradeVolume;
+            const key = `${live.code}|${live.date}|${live.time}|${quote.seq ?? ''}|${tv ? `${tv.epoch}:${tv.total}` : ''}`;
+            if (live === lastTick || key === lastKey) return { kind: 'skip', reason: 'duplicate' };
+            lastTick = live;
+            lastKey = key;
+            return { kind: 'trade', trade: { code: live.code, time, price, volume: volume.take(ctx.code, quote) } };
+        },
+    };
+}
+
+/** 即時成交落在哪個 close-label-right 桶（與 aggregate/1 分 K 歷史同慣例） */
+export function liveBucket(trade: LiveTrade, minutes: number, sessionType?: SecurityType): number {
+    return candleBucket(trade.time, minutes, 'tick', sessionType);
+}
+
+/** 把即時成交併進 K 棒序列；比尾端還舊的桶回傳 null */
+export function appendLiveTrade(bars: Candle[], trade: LiveTrade, minutes: number, sessionType?: SecurityType): Candle | null {
+    return appendTrade(bars, liveBucket(trade, minutes, sessionType), trade.price, trade.volume);
+}
