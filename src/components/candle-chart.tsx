@@ -193,6 +193,7 @@ import {
     wallClockToUtc
 } from '../lib/utils/kbars';
 import { roundToTick, tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
+import { wheelDeltaPx, wheelZoomFactor, zoomPriceRange } from '../lib/price-axis-zoom';
 import { createOhlcStore } from '../lib/ohlc-legend';
 import { HighLowLayer, type HighLowStyle } from '../lib/chart-highlow';
 import type { ChartColors } from '../lib/theme-store';
@@ -333,9 +334,16 @@ export function CandleChart({
     // A view choice, like a manual price-axis zoom: keep it local to this chart.
     // Far-away overlays stay outside the candle-focused view until requested.
     const [includeIndicatorsInScale, setIncludeIndicatorsInScale] = useState(false);
+    // 主圖價格軸是否為自動縮放；手動縮放（拖曳／滾輪）時右下角「自動」鈕亮起
+    const [priceAutoScale, setPriceAutoScale] = useState(true);
+    const syncPriceAutoRef = useRef(() => {});
+    const restorePriceAutoScale = () => {
+        candleSeriesRef.current?.priceScale().applyOptions({ autoScale: true });
+        syncPriceAutoRef.current();
+    };
     const toggleIndicatorScale = () => {
         setIncludeIndicatorsInScale(value => !value);
-        candleSeriesRef.current?.priceScale().applyOptions({ autoScale: true });
+        restorePriceAutoScale();
     };
     const highLowRef = useRef<HighLowLayer | null>(null);
     // 讀值列自己訂閱這個 store：讀值變動只重繪讀值列
@@ -929,7 +937,44 @@ export function CandleChart({
             if (range && range.from < 30 && maRequiredRef.current <= barsRef.current.length) loadMoreRef.current?.();
         });
 
+        // 價格軸垂直縮放：滑鼠在主圖價格軸上滾輪，或在主圖上 Alt（⌥）＋滾輪，
+        // 以游標價位為中心伸縮。其餘滾輪（含觸控板 ctrl＋滾輪的捏合）照舊縮放時間軸。
+        const syncAuto = () => setPriceAutoScale(candles.priceScale().options().autoScale !== false);
+        syncPriceAutoRef.current = syncAuto;
+        const onWheel = (e: WheelEvent) => {
+            if (e.ctrlKey || e.metaKey || !e.deltaY) return;
+            const pane = chart.panes()[0]?.getHTMLElement();
+            if (!pane) return;
+            const rect = pane.getBoundingClientRect();
+            if (e.clientY < rect.top || e.clientY > rect.bottom || e.clientX < rect.left || e.clientX > rect.right) return;
+            const onAxis = e.clientX >= rect.right - chart.priceScale('right').width();
+            if (!onAxis && !e.altKey) return;
+            const scale = candles.priceScale();
+            const range = scale.getVisibleRange();
+            if (!range) return;
+            // capture 階段攔下，圖表自己的時間軸縮放不會再收到這一下
+            e.preventDefault();
+            e.stopPropagation();
+            const raw = candles.coordinateToPrice(e.clientY - rect.top);
+            const minSpan = tickSizeFor(contractRef.current, (range.from + range.to) / 2) * 4;
+            const next = zoomPriceRange(range, raw === null ? null : Number(raw),
+                wheelZoomFactor(wheelDeltaPx(e.deltaY, e.deltaMode)), minSpan);
+            if (!next) return;
+            scale.setAutoScale(false);
+            scale.setVisibleRange(next);
+            syncAuto();
+        };
+        // 拖曳價格軸／雙擊價格軸復原由圖表本身處理，事後讀回狀態
+        const syncSoon = () => requestAnimationFrame(syncAuto);
+        host.addEventListener('wheel', onWheel, { capture: true, passive: false });
+        host.addEventListener('pointerup', syncSoon, true);
+        host.addEventListener('dblclick', syncSoon, true);
+
         return () => {
+            host.removeEventListener('wheel', onWheel, true);
+            host.removeEventListener('pointerup', syncSoon, true);
+            host.removeEventListener('dblclick', syncSoon, true);
+            syncPriceAutoRef.current = () => {};
             chart.remove();
             chartRef.current = null;
             candleSeriesRef.current = null;
@@ -1238,10 +1283,12 @@ export function CandleChart({
                     Math.max(0, Math.min(last, timeToLogical(bars.map(b => b.time), tf.minutes * 60, viewport.rightTime)));
                 timeScale?.setVisibleLogicalRange({ from: to - viewport.span, to });
                 if (viewport.prices) priceScale?.setVisibleRange(viewport.prices);
+                syncPriceAutoRef.current();
             } else if (!sameView) {
                 // Avoid an animation that can keep running into a later switch.
                 timeScale?.scrollToPosition(0, false);
                 priceScale?.applyOptions({ autoScale: true });
+                syncPriceAutoRef.current();
             }
         };
         if (reusable) {
@@ -2030,7 +2077,7 @@ export function CandleChart({
     const resetView = () => {
         const chart = chartRef.current;
         if (!chart) return;
-        candleSeriesRef.current?.priceScale().applyOptions({ autoScale: true });
+        restorePriceAutoScale();
         chart.timeScale().fitContent();
     };
 
@@ -2750,6 +2797,17 @@ export function CandleChart({
                     {mainLegendInsts.filter(inst => inst.type !== 'sma').map(renderLegendRow)}
                 </div>}
             <div ref={hostRef} className={styles.chartHost} data-chart-canvas="true">
+                <button type="button"
+                    className={priceAutoScale ? styles.priceAutoBtn.auto : styles.priceAutoBtn.manual}
+                    aria-pressed={priceAutoScale}
+                    title={priceAutoScale
+                        ? '價格軸自動縮放中｜價格軸上滾輪或 Alt（⌥）＋滾輪：垂直縮放'
+                        : '價格軸已手動縮放，點此恢復自動（或雙擊價格軸）'}
+                    onPointerDown={e => e.stopPropagation()}
+                    onMouseDown={e => e.stopPropagation()}
+                    onClick={restorePriceAutoScale}>
+                    自動
+                </button>
                 {loading && (
                     <div className={styles.emptyMsg}>
                         <AsyncStatus phase='loading' text={`載入 ${interval} K 線…`} className={panel.mono} />
