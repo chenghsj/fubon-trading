@@ -60,8 +60,31 @@ import {
 import * as styles from './bottom-dock.css';
 import * as panel from './panel.css';
 import { useOpenOrdersTabRequest } from '../lib/dock-events';
+import { useServerInfo } from '../lib/server-info-store';
+import { FubonAccountQuery, type SharedNativeQuery } from './fubon-api-panel';
+import { PnlPanel } from './pnl-panel';
 
-type TabKey = 'positions' | 'orders' | 'account';
+type TabKey = 'positions' | 'orders' | 'account' | 'pnl';
+type Source = 'local' | 'broker';
+type BrokerMarket = 'F' | 'S';
+
+// 富邦券商來源：各分頁對應的查詢頁（index 為 fubon-api-panel 的 fubonaccount views）
+const BROKER_VIEWS: Record<BrokerMarket, Record<TabKey, { view: number; label: string }[]>> = {
+    F: {
+        positions: [{ view: 6, label: '目前持倉' }],
+        orders: [{ view: 11, label: '今日委託' }, { view: 7, label: '成交明細' }],
+        account: [{ view: 5, label: '權益／當日損益' }],
+        pnl: [{ view: 4, label: '配對損益（估算）' }, { view: 2, label: '平倉紀錄' }],
+    },
+    S: {
+        positions: [{ view: 8, label: '目前持倉' }],
+        orders: [{ view: 10, label: '今日委託' }, { view: 9, label: '成交明細' }],
+        account: [{ view: 0, label: '交割明細' }, { view: 3, label: '信用維持率' }],
+        pnl: [{ view: 1, label: '已實現' }],
+    },
+};
+const TAB_LABELS: Record<TabKey, string> = { positions: '持倉', orders: '委託／成交', account: '資金', pnl: '損益' };
+const MODE_LABELS: Record<string, string> = { paper: '模擬', demo: '展示', sandbox: '測試環境', live: '正式交易' };
 
 export function BottomDock({
     positions,
@@ -80,10 +103,18 @@ export function BottomDock({
 }) {
     const portfolio = useTradingState();
     const [tab, setTab] = useState<TabKey>('positions');
+    const info = useServerInfo();
+    const brokerAvailable = info?.broker === 'fubon' && info.native_panel_api === 1;
+    const [source, setSource] = useState<Source>('local');
+    const broker = brokerAvailable && source === 'broker';
+    const [brokerMarket, setBrokerMarket] = useState<BrokerMarket>('F');
+    const [brokerView, setBrokerView] = useState<Partial<Record<string, number>>>({});
+    const [sharedQuery, setSharedQuery] = useState<SharedNativeQuery>({});
     // 待確認卡「開啟委託查詢」(#201 ③)：委託分頁、全部狀態與帳戶、更新一次
     const [showAllOrders, setShowAllOrders] = useState(0);
     const [accountRefresh, setAccountRefresh] = useState<AccountRefreshControls | null>(null);
-    const queryStatus = portfolio.queries[tab];
+    // 損益分頁沒有自己的交易狀態查詢，沿用帳務的
+    const queryStatus = portfolio.queries[tab === 'pnl' ? 'account' : tab];
     const positionsQuery = portfolio.queries.positions;
     const positionsStatus = queryDisplayState(positionsQuery);
     const ordersQuery = portfolio.queries.orders;
@@ -93,8 +124,9 @@ export function BottomDock({
         && queryStatus.error === '刪單／改單結果待確認；請手動更新委託，不要自動重送'
         ? null : queryStatus.error;
     const refreshing = portfolio.loading || (tab === 'account' && !!accountRefresh?.loading);
-    const tabLabel = { positions: '持倉', orders: '委託', account: '帳務' }[tab];
+    const tabLabel = TAB_LABELS[tab];
     const refreshTab = () => {
+        if (tab === 'pnl') return;
         void refreshTradingState(tab);
         if (tab === 'account') void accountRefresh?.refresh();
     };
@@ -117,6 +149,7 @@ export function BottomDock({
     // 另外灰字列出。模擬模式允許未簽署帳戶。
     const [scope, setScope] = useState('');
     useOpenOrdersTabRequest(() => {
+        setSource('local');
         setTab('orders');
         setMarket('all');
         setScope('');
@@ -155,12 +188,13 @@ export function BottomDock({
     ).length;
 
     const tabs: { key: TabKey; label: string }[] = [
-        { key: 'positions', label: `持倉 Positions [${positionsStatus === 'ready' ? positions.length : positions.length > 0 ? `${positions.length}+` : '…'}]` },
+        { key: 'positions', label: broker ? TAB_LABELS.positions : `持倉 [${positionsStatus === 'ready' ? positions.length : positions.length > 0 ? `${positions.length}+` : '…'}]` },
         {
             key: 'orders',
-            label: `委託 Orders [${ordersStatus === 'ready' ? `${activeOrders}/${scopedTrades.length}` : trades.length > 0 ? `${activeOrders}/${scopedTrades.length}+` : '…'}]`,
+            label: broker ? TAB_LABELS.orders : `委託／成交 [${ordersStatus === 'ready' ? `${activeOrders}/${scopedTrades.length}` : trades.length > 0 ? `${activeOrders}/${scopedTrades.length}+` : '…'}]`,
         },
-        { key: 'account', label: '帳務/交割 Account' },
+        { key: 'account', label: TAB_LABELS.account },
+        { key: 'pnl', label: TAB_LABELS.pnl },
     ];
 
     // ---- 摘要列：scope＋市場篩選後的彙總 ----
@@ -174,14 +208,25 @@ export function BottomDock({
     const funds = canMark ? portfolio.funds?.map(row => paperDisplayFunds(row, positions)) : portfolio.funds;
     const future = scopeAccount ?? selectedFutures;
     const selected = funds?.find(row => accountMatches(row.account, future));
-    const margin = selected?.margin ?? (scopeAccount ? undefined : snapshotMargin);
-    const estimated = !!selected && !portfolio.funds?.includes(selected);
+    // 全部帳戶時與下方資金分頁同一口徑：加總所有期貨帳戶
+    const futureFunds = scopeAccount ? [] : (funds ?? []).filter(row =>
+        row.account.account_type === 'F' && tradable.some(a => accountMatches(row.account, a)));
+    const futureCount = tradable.filter(a => a.account_type === 'F').length;
+    const combined = futureCount > 1;
+    const combinedMargin = combined && futureFunds.length === futureCount && futureFunds.every(row => row.margin && !row.error)
+        ? { ...futureFunds[0]!.margin!, risk_indicator: 0, equity: futureFunds.reduce((sum, row) => sum + row.margin!.equity, 0) }
+        : undefined;
+    const margin = combined ? combinedMargin : selected?.margin ?? (scopeAccount ? undefined : snapshotMargin);
+    const estimated = combined
+        ? futureFunds.some(row => !portfolio.funds?.includes(row))
+        : !!selected && !portfolio.funds?.includes(selected);
     const accountEstimate = funds?.some((row, i) => row !== portfolio.funds?.[i] &&
         (!scopeAccount || accountMatches(row.account, scopeAccount)));
     const status = {
         positions: sumRows.length ? '即時估算' : '串流已連線',
         orders: '即時回報',
         account: accountEstimate ? '期貨權益即時估算' : '帳務快照',
+        pnl: '',
     };
     const needsReconcile = queryStatus.needsReconcile || (tab === 'account' && accountRefresh?.error);
     const markedAt = sumRows.reduce((latest, p) => Math.max(latest, p.markedAt ?? 0), 0);
@@ -227,6 +272,37 @@ export function BottomDock({
 
     return (
         <div className={styles.dock}>
+            {brokerAvailable && (
+                <div className={styles.filters}>
+                    <span className={styles.ctrlGroup} role='group' aria-label='資料來源'>
+                        {([['local', MODE_LABELS[info.mode ?? ''] ?? '目前模式'], ['broker', '富邦券商']] as const).map(([key, label]) => (
+                            <Button size="compact" variant="ghost" key={key}
+                                aria-pressed={source === key}
+                                className={styles.ctrlOpt[source === key ? 'on' : 'off']}
+                                onClick={() => setSource(key)}
+                            >
+                                {label}
+                            </Button>
+                        ))}
+                    </span>
+                    {broker && (
+                        <>
+                            <span className={styles.ctrlGroup} role='group' aria-label='市場'>
+                                {([['F', '期貨'], ['S', '證券']] as const).map(([key, label]) => (
+                                    <Button size="compact" variant="ghost" key={key}
+                                        aria-pressed={brokerMarket === key}
+                                        className={styles.ctrlOpt[brokerMarket === key ? 'on' : 'off']}
+                                        onClick={() => setBrokerMarket(key)}
+                                    >
+                                        {label}
+                                    </Button>
+                                ))}
+                            </span>
+                            <span className={styles.queryStatus}>富邦券商帳戶 · 唯讀查詢</span>
+                        </>
+                    )}
+                </div>
+            )}
             <div className={styles.tabBar}>
                 <div className={styles.tabGroup}>
                     {tabs.map((t) => (
@@ -239,6 +315,7 @@ export function BottomDock({
                         </Button>
                     ))}
                 </div>
+                {!broker && tab !== 'pnl' && <>
                 <span className={styles.queryStatus} title={queryStatus.error ?? (tab === 'positions' ? '持倉依成交與行情在本機估算' : tab === 'orders' ? '委託依主動回報更新' : accountEstimate ? 'Paper 期貨權益依行情估算，未模擬保證金占用' : '帳務為上次查詢快照')}>
                     {needsReconcile ? reconcileLabel(queryStatus.reasons) : connected ? status[tab] : '串流未連線'}
                     {tab === 'positions' && connected && positionsStatus === 'ready' && markedAt > 0 &&
@@ -247,7 +324,48 @@ export function BottomDock({
                 </span>
                 <span className={styles.tabSpacer} />
                 <RefreshButton label={`更新${tabLabel}`} loading={refreshing} onClick={refreshTab} />
+                </>}
             </div>
+            {broker && (() => {
+                const views = BROKER_VIEWS[brokerMarket][tab];
+                const current = views.find(v => v.view === brokerView[`${brokerMarket}:${tab}`]) ?? views[0]!;
+                return (
+                    <>
+                        <div className={styles.filters}>
+                            <span className={styles.ctrlGroup} role='group' aria-label='查詢項目'>
+                                {views.map(v => (
+                                    <Button size="compact" variant="ghost" key={v.view}
+                                        aria-pressed={v === current}
+                                        className={styles.ctrlOpt[v === current ? 'on' : 'off']}
+                                        onClick={() => setBrokerView(old => ({ ...old, [`${brokerMarket}:${tab}`]: v.view }))}
+                                    >
+                                        {v.label}
+                                    </Button>
+                                ))}
+                            </span>
+                        </div>
+                        <div className={panel.panelBody}>
+                            <FubonAccountQuery
+                                key={current.view}
+                                tab={current.view}
+                                shared={sharedQuery}
+                                onShared={patch => setSharedQuery(old => ({ ...old, ...patch }))}
+                            />
+                        </div>
+                    </>
+                );
+            })()}
+            {!broker && tab === 'pnl' && (
+                <div className={panel.panelBody}>
+                    {info?.broker === 'fubon' && info.mode !== 'paper' && info.mode !== 'demo' ? (
+                        <div role='status' style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start', fontSize: 12 }}>
+                            <span>這個模式沒有本機損益紀錄；已實現與配對損益請看富邦券商的資料。</span>
+                            {brokerAvailable && <Button size="compact" variant="outline" onClick={() => setSource('broker')}>改看富邦券商損益</Button>}
+                        </div>
+                    ) : <PnlPanel />}
+                </div>
+            )}
+            {!broker && tab !== 'pnl' && <>
             <div className={styles.filters}>
                 <SelectControl
                     className={styles.accountSelect}
@@ -354,7 +472,7 @@ export function BottomDock({
                 )}
                 {showFut && margin && (
                     <span className={styles.sumItem}>
-                        <span className={styles.sumLabel}>期貨權益{estimated && '（估）'}</span>
+                        <span className={styles.sumLabel}>{`期貨權益${combined ? `（${futureCount} 個帳戶合計）` : ''}${estimated ? '（估）' : ''}`}</span>
                         <span className={styles.sumValue}>
                             {maskMoney(fmtMoney(margin.equity), privMoney)}
                         </span>
@@ -375,7 +493,7 @@ export function BottomDock({
                 )}
             </div>
             {queryError && <div role="status" style={{ padding: '4px 10px', fontSize: 12 }}>{queryError}</div>}
-            {tab === 'positions' && (
+            {!broker && tab === 'positions' && (
                 <PositionsPane
                     positions={positions}
                     initialStatus={positionsStatus}
@@ -387,7 +505,7 @@ export function BottomDock({
                     onSelectCode={onSelectCode}
                 />
             )}
-            {tab === 'orders' && (
+            {!broker && tab === 'orders' && (
                 <OrdersPane
                     trades={trades}
                     initialStatus={ordersStatus}
@@ -405,7 +523,8 @@ export function BottomDock({
                     onShowAllRequestHandled={() => setShowAllOrders(0)}
                 />
             )}
-            {tab === 'account' && (
+            </>}
+            {!broker && tab === 'account' && (
                 <div className={panel.panelBody}>
                     <AccountPane
                         mode={mode}

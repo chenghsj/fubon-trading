@@ -483,6 +483,40 @@ def test_readonly_paper_trade_review_native_ops_dispatch_for_both_markets(native
         native.fut_accounting.query_margin_equity.assert_called_once_with(raw)
 
 
+def _by_market(day, night):
+    def filled(_account, market, _start, _end):
+        outcome = night if market.endswith('Night') else day
+        if isinstance(outcome, Exception):
+            raise outcome
+        return ok(outcome)
+    return filled
+
+
+def test_futopt_fills_without_a_session_return_day_and_night_together(native):
+    native.futopt.filled_history.side_effect = _by_market(
+        [NS(filled_no='d1', symbol='TMF', filled_lots=1, filled_price=23000)],
+        [NS(filled_no='n1', symbol='TMF', filled_lots=2, filled_price=23100)])
+    view = native.adapter.query(query('filled_history', FUTURE, start=TODAY, end=TODAY))
+    assert [(row['market_session'], row['filled_no']) for row in view['rows']] == [('日盤', 'd1'), ('夜盤', 'n1')]
+    assert {c['key']: c['label'] for c in view['columns']}['market_session'] == '盤別'
+
+
+@pytest.mark.parametrize('broken,kept', [('day', '夜盤'), ('night', '日盤')])
+def test_futopt_fills_keep_one_session_and_warn_when_the_other_fails(native, broken, kept):
+    rows = [NS(filled_no='x', symbol='TMF', filled_lots=1, filled_price=23000)]
+    error = ValueError('upstream')
+    native.futopt.filled_history.side_effect = _by_market(error if broken == 'day' else rows, error if broken == 'night' else rows)
+    view = native.adapter.query(query('filled_history', FUTURE, start=TODAY, end=TODAY))
+    assert [row['market_session'] for row in view['rows']] == [kept]
+    assert ('日盤' if broken == 'day' else '夜盤') + '查詢失敗' in view['note']
+
+
+def test_futopt_fills_fail_when_both_sessions_fail(native):
+    native.futopt.filled_history.side_effect = ValueError('upstream')
+    with pytest.raises(Exception):
+        native.adapter.query(query('filled_history', FUTURE, start=TODAY, end=TODAY))
+
+
 def test_filled_history_rejects_missing_dates_and_30_day_stock_limit(native):
     with pytest.raises(ValueError, match='日期'):
         native.adapter.query(query('filled_history', STOCK))
@@ -635,6 +669,8 @@ def test_futopt_matched_pnl_includes_active_night_session_and_falls_back(monkeyp
         ])
 
     def fake_filled(_raw, mkt, start_ymd, end_ymd):
+        if end_ymd == '20261210':  # 期初部位回推
+            return ok([])
         if mkt == 'FutOptMarketType.Future':
             assert end_ymd == '20261214'
             return ok([
@@ -834,3 +870,103 @@ def test_futopt_matched_pnl_rolls_post_midnight_night_fills_to_actual_calendar_d
     )
     assert [r['date'] for r in view_end_14['rows']] == ['2026-12-14', '2026-12-15', '2026-12-15']
     assert view_end_14['rows'][2]['exit_at'] == '2026-12-15 夜盤 01:17:44.950'
+
+
+def _tmf_fill(day, side, price, kind, at, no, lots=1):
+    return NS(date=day, symbol='TMF', expiry_date='202612', buy_sell=side, filled_no=no, order_no=no,
+              filled_lots=lots, filled_price=price, order_type=kind, filled_time=at)
+
+
+def _tmf_close(day, price, no, *, lots=1, fee=13, tax=7):
+    return NS(date=day, position_kind=1, symbol='TMF', expiry_date='202612', buy_sell='Sell',
+              order_no=no, price=price, orig_lots=lots, transaction_fee=fee, tax=tax)
+
+
+def _matched_pnl(native, monkeypatch, *, day=(), night=(), closes=(), start=date(2026, 12, 10), fail_before=None):
+    import fubon_bridge.native_panels as module
+    monkeypatch.setattr(module, 'now', lambda: datetime(2026, 12, 15, 14, 30, tzinfo=TAIPEI))
+    native.adapter._pacing_seconds = 0
+    native.fut_accounting.close_position_record.return_value = ok(list(closes))
+
+    def filled(_raw, mkt, s, e):
+        if fail_before and e < fail_before:
+            return NS(is_success=False, data=None, message='日期超出可查詢範圍')
+        rows = day if mkt == 'FutOptMarketType.Future' else night if mkt == 'FutOptMarketType.FutureNight' else ()
+        return ok([row for row in rows if s <= row.date.replace('/', '') <= e])
+
+    native.futopt.filled_history.side_effect = filled
+    return native.adapter.query(query('futopt_matched_pnl', FUTURE, start=start, end=date(2026, 12, 15)))
+
+
+_DAY_PAIR = (_tmf_fill('2026/12/14', 'Buy', 100., 'New', '09:00:00', 'a'),
+             _tmf_fill('2026/12/14', 'Sell', 110., 'Close', '10:00:00', 'b'))
+_NIGHT_PAIR = (_tmf_fill('2026/12/14', 'Buy', 100., 'New', '20:00:00', 'c'),
+               _tmf_fill('2026/12/14', 'Sell', 50., 'Close', '21:00:00', 'e'))
+_BOTH_CLOSES = (_tmf_close('2026/12/14', 110., 'b'), _tmf_close('2026/12/14', 50., 'e'))
+
+
+def test_futopt_matched_pnl_complete_data_has_no_warning(monkeypatch, native):
+    view = _matched_pnl(native, monkeypatch, day=_DAY_PAIR, night=_NIGHT_PAIR, closes=_BOTH_CLOSES)
+    assert view['summary']['estimated_net_pnl'] == -440
+    assert not view['metadata'].get('warning')
+
+
+def test_futopt_matched_pnl_flags_close_records_without_fills(monkeypatch, native):
+    # 日盤抓到、夜盤整批沒抓到：同日同契約有成交，仍不能算淨利
+    view = _matched_pnl(native, monkeypatch, day=_DAY_PAIR, closes=_BOTH_CLOSES)
+    assert view['summary']['matched_gross_pnl'] == 100
+    assert view['summary']['estimated_net_pnl'] is None
+    assert '1 口平倉紀錄找不到對應成交' in view['metadata']['warning']
+
+
+def test_futopt_matched_pnl_compares_lots_but_counts_split_close_rows_once(monkeypatch, native):
+    fills = (_tmf_fill('2026/12/14', 'Buy', 100., 'New', '09:00:00', 'a', 2),
+             _tmf_fill('2026/12/14', 'Sell', 110., 'Close', '10:00:00', 'b', 2))
+    split = [_tmf_close('2026/12/14', 110., 'b', lots=2) for _ in range(2)]
+    assert not _matched_pnl(native, monkeypatch, day=fills, closes=split)['metadata'].get('warning')
+    view = _matched_pnl(native, monkeypatch, day=fills, closes=[_tmf_close('2026/12/14', 110., 'b', lots=3)])
+    assert '1 口平倉紀錄找不到對應成交' in view['metadata']['warning']
+
+
+@pytest.mark.parametrize('missing', ['fee', 'tax'])
+def test_futopt_matched_pnl_missing_fee_or_tax_stays_unknown(monkeypatch, native, missing):
+    closes = (_BOTH_CLOSES[0], _tmf_close('2026/12/14', 50., 'e', **{missing: None}))
+    view = _matched_pnl(native, monkeypatch, day=_DAY_PAIR, night=_NIGHT_PAIR, closes=closes)
+    other = 'tax' if missing == 'fee' else 'fee'
+    assert view['summary'][f'total_{missing}'] is None
+    assert view['summary'][f'total_{other}'] is not None
+    assert view['summary']['estimated_net_pnl'] is None
+    assert '1 筆平倉紀錄缺手續費或稅' in view['metadata']['warning']
+
+
+def test_futopt_matched_pnl_pairs_closes_with_positions_opened_before_start(monkeypatch, native):
+    day = (_tmf_fill('2026/12/08', 'Buy', 100., 'New', '09:00:00', 'a'),
+           _tmf_fill('2026/12/14', 'Buy', 200., 'New', '09:00:00', 'b'),
+           _tmf_fill('2026/12/14', 'Sell', 210., 'Close', '10:00:00', 'c'))
+    view = _matched_pnl(native, monkeypatch, day=day, closes=[_tmf_close('2026/12/14', 210., 'c')])
+    assert view['summary']['matched_gross_pnl'] == 1100
+    assert view['summary']['unmatched_open_lots'] == 1
+    assert view['rows'][0]['entry_price'] == 100
+    assert view['metadata']['day_fills'] == 2
+    assert not view['metadata'].get('warning')
+
+
+def test_futopt_matched_pnl_excludes_round_trips_closed_before_start(monkeypatch, native):
+    day = (_tmf_fill('2026/12/07', 'Buy', 100., 'New', '09:00:00', 'x'),
+           _tmf_fill('2026/12/08', 'Sell', 900., 'Close', '10:00:00', 'y'), *_DAY_PAIR)
+    view = _matched_pnl(native, monkeypatch, day=day, closes=_BOTH_CLOSES[:1])
+    assert view['summary']['round_trip_count'] == 1
+    assert view['summary']['matched_gross_pnl'] == 100
+
+
+def test_futopt_matched_pnl_warns_when_opening_position_predates_lookback(monkeypatch, native):
+    day = (_tmf_fill('2026/12/08', 'Sell', 90., 'Close', '10:00:00', 'y'), *_DAY_PAIR)
+    view = _matched_pnl(native, monkeypatch, day=day, closes=_BOTH_CLOSES[:1])
+    assert view['summary']['unmatched_close_lots'] == 0
+    assert '期初部位' in view['metadata']['warning']
+
+
+def test_futopt_matched_pnl_warns_when_lookback_query_fails(monkeypatch, native):
+    view = _matched_pnl(native, monkeypatch, day=_DAY_PAIR, closes=_BOTH_CLOSES[:1], fail_before='20261210')
+    assert view['summary']['matched_gross_pnl'] == 100
+    assert '期初部位' in view['metadata']['warning']

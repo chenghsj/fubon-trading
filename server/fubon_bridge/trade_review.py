@@ -455,6 +455,7 @@ def _match_fifo_round_trips(
     future_products: dict[str, Any] | None = None,
     sort_key: Callable[[dict[str, Any]], Any] = _session_sort_key,
     skip_unmatched_close: bool = False,
+    unmatched_closes: list[tuple[dict[str, Any], float]] | None = None,
 ) -> tuple[list[dict[str, Any]], int, float, float]:
     """Match opposing fills per (account_key, code) using FIFO."""
     queues: dict[tuple[str, str, int], deque[dict[str, Any]]] = defaultdict(deque)
@@ -532,6 +533,7 @@ def _match_fifo_round_trips(
                     "fee": fee_part,
                     "tax": tax_part,
                     "pnl_basis": pnl_basis,
+                    "exit_lookback": bool(fill.get("lookback")),
                 }
             )
             remaining -= matched
@@ -542,6 +544,8 @@ def _match_fifo_round_trips(
         if remaining > 1e-9:
             if skip_unmatched_close and octype in {"Close", "Cover"}:
                 unmatched_close_lots += remaining
+                if unmatched_closes is not None:
+                    unmatched_closes.append((fill, remaining))
             else:
                 queues[(*key, sign)].append(
                     {
@@ -583,16 +587,28 @@ def match_futopt_range_pnl(
     close_records: list[dict[str, Any]],
     catalog: dict[str, Any],
     future_products: dict[str, Any] | None = None,
+    unmatched_lookback: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Compute multi-day FIFO round-trip P&L and aggregate close-record fees/taxes for futopt."""
-    round_trips, _, unmatched_close_lots, unmatched_open_lots = _match_fifo_round_trips(
+    """Compute multi-day FIFO round-trip P&L and aggregate close-record fees/taxes for futopt.
+
+    Fills marked ``lookback`` precede the requested range: they only build the opening
+    position, so round trips and unmatched closes that end on them are not reported.
+    A missing fee or tax on any close record leaves that total unknown.
+    """
+    unmatched_closes: list[tuple[dict[str, Any], float]] = []
+    round_trips, _, _, unmatched_open_lots = _match_fifo_round_trips(
         fills,
         catalog,
         pnl_basis="intraday_fifo_estimate",
         future_products=future_products,
         sort_key=_multi_day_sort_key,
         skip_unmatched_close=True,
+        unmatched_closes=unmatched_closes,
     )
+    round_trips = [rt for rt in round_trips if not rt["exit_lookback"]]
+    if unmatched_lookback is not None:
+        unmatched_lookback.extend(fill for fill, _ in unmatched_closes if fill.get("lookback"))
+    unmatched_close_lots = round(sum(lots for fill, lots in unmatched_closes if not fill.get("lookback")), 4)
 
     gross_values = [rt["estimated_gross_pnl"] for rt in round_trips if rt.get("estimated_gross_pnl") is not None]
     missing_multiplier_count = sum(1 for rt in round_trips if rt.get("estimated_gross_pnl") is None)
@@ -604,8 +620,8 @@ def match_futopt_range_pnl(
 
     fees = [_safe_float(r.get("fee")) for r in close_records if _safe_float(r.get("fee")) is not None]
     taxes = [_safe_float(r.get("tax")) for r in close_records if _safe_float(r.get("tax")) is not None]
-    total_fee = round(sum(fees), 2) if fees else None
-    total_tax = round(sum(taxes), 2) if taxes else None
+    total_fee = round(sum(fees), 2) if fees and len(fees) == len(close_records) else None
+    total_tax = round(sum(taxes), 2) if taxes and len(taxes) == len(close_records) else None
 
     estimated_net_pnl: float | None = None
     if (
