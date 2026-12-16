@@ -4,7 +4,7 @@
 // tick 欄位取自 Shioaji tick_fop 的實際事件（close 為字串）。
 import { describe, expect, it } from 'vitest';
 import type { Candle } from './types/market';
-import { appendLiveTrade, createLiveBarAggregator, createTradeVolumeDelta, liveBucket, type LiveFeedResult, type LiveQuoteLike } from './live-bars';
+import { appendLiveTrade, createIndexAmountDelta, createLiveBarAggregator, createTradeVolumeDelta, liveBucket, type LiveFeedResult, type LiveQuoteLike } from './live-bars';
 import { wallClockToUtc } from './utils/kbars';
 
 // tick_fop 事件（sidecar 轉送的 JSON，欄位與型別照實際 payload）
@@ -68,6 +68,43 @@ describe('createTradeVolumeDelta', () => {
         // 試撮沒有真實成交：無基準時也不能退回它的揭示量
         expect(v.take('TXFR1', q(wire({ simtrade: true, volume: 99 }), undefined, 2))).toBe(0);
         expect(v.take('TXFR1', undefined)).toBe(0);
+    });
+});
+
+// quote_idx 正規化後的 index（stream.ts normalizeIndexQuote 的形狀；amount 為字串）
+const idx = (amount: string | undefined, code = 'IX0001') =>
+    ({ code, date: '2026/10/19', time: '13:20:15.000000', close: '46821.90', ...(amount === undefined ? {} : { amount }) });
+const iq = (index: ReturnType<typeof idx>, indexAmount: { epoch: number; total: number } | undefined, seq: number): LiveQuoteLike =>
+    ({ index, ...(indexAmount ? { indexAmount } : {}), seq }) as LiveQuoteLike;
+
+describe('createIndexAmountDelta', () => {
+    it('counts every index update coalesced into one notification', () => {
+        const a = createIndexAmountDelta();
+        expect(a.take('IX0001', iq(idx('1230000000'), { epoch: 1, total: 1_230_000_000 }, 1))).toBe(1_230_000_000);
+        // 8 億、15 億、9 億同一次通知：index.amount 只剩 9 億，累計差分是 32 億
+        expect(a.take('IX0001', iq(idx('900000000'), { epoch: 1, total: 4_430_000_000 }, 4))).toBe(3_200_000_000);
+    });
+
+    it('falls back to the update amount when the store was rebuilt or the symbol changed', () => {
+        const a = createIndexAmountDelta();
+        a.take('IX0001', iq(idx('100'), { epoch: 1, total: 5_000 }, 1));
+        // store 重建（epoch 換新）：沒有可比的前值，只算這一筆
+        expect(a.take('IX0001', iq(idx('300'), { epoch: 2, total: 300 }, 1))).toBe(300);
+        // 換到別的指數再回來：離開期間的額在重新載入的歷史裡
+        a.follow('IX0043');
+        expect(a.take('IX0001', iq(idx('70'), { epoch: 2, total: 9_000 }, 9))).toBe(70);
+        // reset() 同樣丟掉基準
+        a.reset();
+        expect(a.take('IX0001', iq(idx('20'), { epoch: 2, total: 9_020 }, 10))).toBe(20);
+    });
+
+    it('ignores ticks, other indices and updates without an amount', () => {
+        const a = createIndexAmountDelta();
+        expect(a.take('IX0001', undefined)).toBe(0);
+        expect(a.take('TXFR1', q(wire(), { epoch: 1, total: 2 }, 1))).toBe(0);
+        expect(a.take('IX0001', iq(idx('500', 'IX0043'), { epoch: 1, total: 500 }, 1))).toBe(0);
+        expect(a.take('IX0001', iq(idx(undefined), undefined, 1))).toBe(0);
+        expect(a.take('IX0001', iq(idx('abc'), undefined, 2))).toBe(0);
     });
 });
 

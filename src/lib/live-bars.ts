@@ -4,7 +4,8 @@
 // 行情通知每 50ms 合併一次（stream.ts QUOTE_FLUSH_MS），同一個視窗內的
 // 多筆成交只會通知最後一筆。quote store 另記累計真實成交量
 // `tradeVolume {epoch,total}`，消費端以前後兩次通知的差分得到「這次通知
-// 涵蓋的成交量」；只看 `tick.volume` 會漏掉被合併的那幾筆。
+// 涵蓋的成交量」；只看 `tick.volume` 會漏掉被合併的那幾筆。指數的分鐘成交金額
+// 同理：store 以 AmountSum 增量記 `indexAmount {epoch,total}`，以 createIndexAmountDelta 取差分。
 import { appendTrade } from './chart-minute-history';
 import { isDaySessionTick } from './intraday-session';
 import type { Candle } from './types/market';
@@ -26,8 +27,9 @@ export interface LiveQuoteLike {
         volume?: number;
         simtrade?: boolean;
     };
-    index?: { code: string; date: string; time: string; close: string | number };
+    index?: { code: string; date: string; time: string; close: string | number; amount?: string };
     tradeVolume?: TradeVolume;
+    indexAmount?: TradeVolume;
     seq?: number;
 }
 
@@ -40,11 +42,14 @@ export interface TradeVolumeDelta {
 }
 
 /**
- * 累計成交量差分。基準以「商品＋epoch」為準：換商品或 store 重建
- * （epoch 變了）時沒有可比的前值，退回這一筆 tick 自己的量 — 離開期間
+ * 累計值差分的共用骨架。基準以「商品＋epoch」為準：換商品或 store 重建
+ * （epoch 變了）時沒有可比的前值，退回這一筆通知自己的量 — 離開期間
  * 的量已在重新載入的歷史裡，不能再加一次。
+ * `read` 回傳 null 表示這次通知不算（基準也不動）。
  */
-export function createTradeVolumeDelta(): TradeVolumeDelta {
+function createRunningDelta(
+    read: (code: string, quote: LiveQuoteLike | undefined) => { running?: TradeVolume; own: number } | null,
+): TradeVolumeDelta {
     let seen: ({ code: string } & TradeVolume) | null = null;
     const follow = (code: string) => {
         if (seen && seen.code !== code) seen = null;
@@ -56,19 +61,41 @@ export function createTradeVolumeDelta(): TradeVolumeDelta {
         },
         take(code, quote) {
             follow(code);
-            const tick = quote?.tick;
-            if (!tick || tick.code !== code) return 0;
-            // 試撮不吃量：同一視窗裡先成交、後試撮時，累計值已含那些成交，
-            // 留給下一筆真實成交的通知一起算，否則呼叫端丟掉試撮時量也跟著丟
-            if (tick.simtrade) return 0;
-            const tradeVolume = quote.tradeVolume;
-            const volume = tradeVolume && seen?.epoch === tradeVolume.epoch
-                ? Math.max(0, tradeVolume.total - seen.total)
-                : (tick.volume ?? 0);
-            if (tradeVolume) seen = { code, ...tradeVolume };
-            return volume;
+            const hit = read(code, quote);
+            if (!hit) return 0;
+            const { running, own } = hit;
+            const delta = running && seen?.epoch === running.epoch
+                ? Math.max(0, running.total - seen.total)
+                : own;
+            if (running) seen = { code, ...running };
+            return delta;
         },
     };
+}
+
+/** 累計成交量差分（期貨／個股的 tick） */
+export function createTradeVolumeDelta(): TradeVolumeDelta {
+    return createRunningDelta((code, quote) => {
+        const tick = quote?.tick;
+        if (!tick || tick.code !== code) return null;
+        // 試撮不吃量：同一視窗裡先成交、後試撮時，累計值已含那些成交，
+        // 留給下一筆真實成交的通知一起算，否則呼叫端丟掉試撮時量也跟著丟
+        if (tick.simtrade) return null;
+        return { running: quote.tradeVolume, own: tick.volume ?? 0 };
+    });
+}
+
+/**
+ * 指數累計成交金額差分：這次通知涵蓋的成交金額（store 以 AmountSum 增量累計）。
+ * 換商品、store 重建時同 createTradeVolumeDelta，退回這一筆自己的 amount。
+ */
+export function createIndexAmountDelta(): TradeVolumeDelta {
+    return createRunningDelta((code, quote) => {
+        const index = quote?.index;
+        if (!index || index.code !== code) return null;
+        const own = Number(index.amount);
+        return { running: quote.indexAmount, own: Number.isFinite(own) && own > 0 ? own : 0 };
+    });
 }
 
 /** 一筆可以畫進 K 棒的即時成交 */
