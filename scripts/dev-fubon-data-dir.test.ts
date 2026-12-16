@@ -28,9 +28,20 @@ describe('modeSettingsPath', () => {
     });
     it('uses the checkout file until the main checkout has migrated', () => {
         const { root, home, shared } = fixture('dir');
+        mkdirSync(path.join(root, 'server'));
+        writeFileSync(path.join(root, 'server/.mode-settings.json'), '{}');
         expect(modeSettingsPath(root, {}, 'darwin', home)).toBe(path.join(root, 'server/.mode-settings.json'));
         writeFileSync(path.join(shared, '.checkout-data-migrated'), '');
         expect(modeSettingsPath(root, {}, 'darwin', home)).toBe(path.join(shared, 'mode-settings.json'));
+    });
+    it('uses the shared file for a main checkout that never had its own', () => {
+        const { root, home, shared } = fixture('dir');
+        writeFileSync(path.join(shared, 'mode-settings.json'), '{}');
+        expect(modeSettingsPath(root, {}, 'darwin', home)).toBe(path.join(shared, 'mode-settings.json'));
+    });
+    it('uses LOCALAPPDATA on Windows, like the backend', () => {
+        const { root, home } = fixture('dir');
+        expect(modeSettingsPath(root, { LOCALAPPDATA: '/local' }, 'win32', home)).toBe(path.join('/local', 'Fubon Trading', 'mode-settings.json'));
     });
     it('prefers FUBON_DATA_DIR', () => {
         const { root, home } = fixture('file');

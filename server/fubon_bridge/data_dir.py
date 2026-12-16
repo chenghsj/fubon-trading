@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
+import socket
 import sqlite3
 import tempfile
 
@@ -75,7 +76,15 @@ def _copy(source, target):
     os.chmod(target, 0o600)
 
 
-def migrate_checkout_data(root):
+def _listening(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def migrate_checkout_data(root, *, port=None):
     """Copy the main checkout's old files into the shared folder, once.
 
     Sources are never modified or removed. Existing destination files are never
@@ -96,6 +105,12 @@ def migrate_checkout_data(root):
         pairs = [(getattr(old, name), getattr(paths, name)) for name in ("research", "watchlists", "mode_settings")]
         pairs = [(source, target) for source, target in pairs if source.exists()]
         publishing = folder / ".checkout-data-migrating"
+        if not pairs and not publishing.exists():
+            # Nothing to move, e.g. a fresh clone. The marker is shared by the whole
+            # machine, so writing it here would hide another checkout's real data.
+            return
+        if port is not None and _listening(port):
+            raise DataDirError(f"埠 {port} 仍有服務在執行，它可能還在寫入舊資料；請先執行 pnpm stop 再啟動")
         if not publishing.exists():
             for _, target in pairs:
                 if target.exists():

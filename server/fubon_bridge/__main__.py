@@ -19,16 +19,21 @@ def main():
     parser.add_argument("--ui-url", help="由 pnpm start 指定本機前端網址")
     parser.add_argument("--no-browser", action="store_true", help="不開啟瀏覽器（僅供自動測試）")
     args = parser.parse_args()
+    config_error = "啟動失敗：請檢查模式設定與 Keychain；明文登入欄位已停用，請執行 pnpm credentials set\n"
     try:
-        migrate_checkout_data(ROOT)
+        env_config = Config.from_env()
+    except (ValueError, KeychainError):
+        parser.exit(1, config_error)
+    try:
+        migrate_checkout_data(ROOT, port=env_config.port)
         paths = data_paths(ROOT)
     except (DataDirError, OSError, sqlite3.Error) as error:
         parser.exit(1, f"啟動失敗：本機資料目錄無法使用：{error}\n")
     try:
         settings = ModeSettings(paths.mode_settings)
-        config = settings.apply(Config.from_env())
+        config = settings.apply(env_config)
     except (ValueError, KeychainError):
-        parser.exit(1, "啟動失敗：請檢查模式設定與 Keychain；明文登入欄位已停用，請執行 pnpm credentials set\n")
+        parser.exit(1, config_error)
     try:
         target = localhost_ui_origin(args.ui_url or f"http://localhost:{config.port}")
     except ValueError as error:

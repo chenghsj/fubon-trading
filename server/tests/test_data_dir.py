@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 import sqlite3
 
 import pytest
@@ -101,12 +102,38 @@ def test_migration_runs_once(main_checkout):
     assert new.watchlists.read_text() == 'newer'
 
 
-def test_fresh_checkout_does_not_import_files_that_appear_later(main_checkout):
+def test_empty_clone_started_first_does_not_block_the_real_migration(main_checkout, tmp_path):
     root, shared = main_checkout
-    migrate_checkout_data(root)
+    clone = tmp_path / 'clone'
+    (clone / '.git').mkdir(parents=True)
+    migrate_checkout_data(clone)
+    assert not (shared / '.checkout-data-migrated').exists()
     seed(root)
     migrate_checkout_data(root)
-    assert not DataPaths.directory(shared).research.exists()
+    assert DataPaths.directory(shared).research.exists()
+
+
+def test_migration_waits_while_another_service_holds_the_api_port(main_checkout):
+    root, shared = main_checkout
+    seed(root)
+    with socket.create_server(('127.0.0.1', 0)) as listener:
+        port = listener.getsockname()[1]
+        with pytest.raises(DataDirError, match='pnpm stop'):
+            migrate_checkout_data(root, port=port)
+        assert not any(path.exists() for path in DataPaths.directory(shared).__dict__.values())
+        assert not (shared / '.checkout-data-migrated').exists()
+    migrate_checkout_data(root, port=port)
+    assert (shared / '.checkout-data-migrated').exists()
+
+
+def test_data_dir_cannot_be_introduced_by_dotenv(tmp_path, monkeypatch):
+    import fubon_bridge.config as config_module
+    (tmp_path / '.env').write_text(f'FUBON_DATA_DIR={tmp_path / "elsewhere"}\n')
+    monkeypatch.setattr(config_module, 'ROOT', tmp_path)
+    monkeypatch.setattr(os, 'environ', {'FUBON_MODE': 'demo'})
+    before = data_paths(tmp_path)
+    config_module.Config.from_env()
+    assert data_paths(tmp_path) == before
 
 
 def test_existing_destination_is_never_overwritten(main_checkout):

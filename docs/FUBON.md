@@ -34,7 +34,7 @@ React → 同來源 /api proxy → 127.0.0.1:21323
 2. 主 checkout（`.git` 是目錄）：與 Passkey 相同的作業系統應用程式資料夾，macOS 為 `~/Library/Application Support/Fubon Trading/`，檔名同上。
 3. linked worktree 與其他情況：維持各自的 `server/.research.sqlite3`、`server/.watchlists.json`、`server/.mode-settings.json`，功能分支預設不碰正式資料。
 
-主 checkout 第一次以此版本啟動時，會把既有的 `server/.*` 三個檔案複製到共用目錄（SQLite 使用 backup API，包含 WAL 內容），完成後寫入 `.checkout-data-migrated`，不再重複。原檔保留不刪。目的地已有同名檔案時拒絕啟動，不覆蓋任一份。升級前請先停止舊服務（`pnpm stop`），否則複製之後寫入舊檔的內容不會帶過來。
+主 checkout 第一次以此版本啟動時，會把既有的 `server/.*` 三個檔案複製到共用目錄（SQLite 使用 backup API，包含 WAL 內容），完成後寫入 `.checkout-data-migrated`，不再重複；沒有舊檔的 clone 不寫這個標記。API 埠仍有服務在執行時拒絕搬移。原檔保留不刪。目的地已有同名檔案時拒絕啟動，不覆蓋任一份。升級前請先停止舊服務（`pnpm stop`），否則複製之後寫入舊檔的內容不會帶過來。
 
 ## 語意與邊界
 

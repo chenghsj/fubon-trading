@@ -40,7 +40,12 @@ class Config:
 
     @classmethod
     def from_env(cls):
+        # The data folder is resolved before and after this call; only the real
+        # process environment may choose it, or the ledger and settings could split.
+        inherited_data_dir = "FUBON_DATA_DIR" in os.environ
         load_dotenv(ROOT / ".env")
+        if not inherited_data_dir:
+            os.environ.pop("FUBON_DATA_DIR", None)
         mode = os.getenv("FUBON_MODE", "demo")
         if mode != "demo":
             legacy = ("FUBON_PERSONAL_ID", "FUBON_API_KEY", "FUBON_CERT_PATH", "FUBON_CERT_PASSWORD")

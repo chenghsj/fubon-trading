@@ -105,10 +105,12 @@ export function modeSettingsPath(root, env = process.env, platform = process.pla
     try { main = lstatSync(path.join(root, '.git')).isDirectory(); } catch { /* not a checkout */ }
     if (!main) return path.join(root, 'server/.mode-settings.json');
     const folder = platform === 'darwin' ? path.join(home, 'Library/Application Support/Fubon Trading')
+        : platform === 'win32' ? path.join(env.LOCALAPPDATA || path.join(home, 'AppData/Local'), 'Fubon Trading')
         : path.join(home, '.local/share/fubon-trading');
     const shared = path.join(folder, 'mode-settings.json');
     // Until the backend has migrated once, the checkout's file is still the current one.
-    return existsSync(path.join(folder, '.checkout-data-migrated')) ? shared : path.join(root, 'server/.mode-settings.json');
+    const old = path.join(root, 'server/.mode-settings.json');
+    return existsSync(path.join(folder, '.checkout-data-migrated')) || !existsSync(old) ? shared : old;
 }
 
 export function configuredMode(root) {
