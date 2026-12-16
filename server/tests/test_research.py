@@ -1,6 +1,7 @@
 from datetime import date
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+import sqlite3
+from threading import Barrier, Timer
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -147,3 +148,18 @@ def test_revision_and_cost_provenance_roundtrip_without_rewriting_legacy_runs(tm
     assert records[new['id']]['config']['feePerSide']==12
     assert records[new['id']]['config']['feeSource']=='statement'
     assert records[new['id']]['revision']['rejected']==dict(budget=2)
+
+
+def test_first_connection_waits_for_another_connections_lock(tmp_path):
+    # SQLite can report SQLITE_BUSY for the WAL switch without calling the busy handler.
+    path = tmp_path / "contended.db"
+    other = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    release = Timer(0.3, other.rollback)
+    release.start()
+    try:
+        with ResearchStore(path).connect() as db:
+            assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+    finally:
+        release.join()
+        other.close()
