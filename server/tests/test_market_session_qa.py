@@ -350,3 +350,58 @@ def test_native_candles_propagate_permission_and_rate_errors(market, status):
         market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-11-12', '2026-11-12',
                             all_sessions=True, timeframe=5)
     fetch.assert_called_once()
+
+
+def night_trades(market, prices, start=0):
+    """Feed futures trades frames (shape from Fubon's trades channel docs) and return emitted ticks."""
+    del market.events[:]
+    for second, price in enumerate(prices, start):
+        market.broker._on_market('futopt', dict(event='data', channel='trades', data=dict(
+            symbol='TMFL6', type='FUTURE', exchange='TAIFEX',
+            trades=[dict(price=price, size=1, bid=price - 1, ask=price)],
+            total=dict(tradeVolume=12174 + second, totalBidMatch=8760, totalAskMatch=7907),
+            time=int(instant(f'2026-11-17T15:00:{second:02}').timestamp() * 1e6), serial=159250 + second)))
+    return [data for event, data in market.events if event == 'tick_fop']
+
+
+@pytest.fixture
+def night(market):
+    market.rows['TMFL6']['afterhours']['referencePrice'] = 25100
+    market.broker.paper.tick = Mock()
+    market.broker.subscribe(dict(code='TMFL6', security_type='FUT'), 'Tick')
+    market.clock[0] = instant('2026-11-17T15:00:00')
+    market.broker.refresh_market_sessions()
+    return market
+
+
+def night_quote(market, **fields):
+    market.broker.sdk.marketdata.rest_client.futopt.intraday.quote = Mock(return_value=dict(fields,
+        lastTrade=dict(time=int(market.clock[0].timestamp() * 1e6))))
+    market.broker.quote(dict(code='TMFL6', security_type='FUT'))
+
+
+def test_every_night_trade_is_compared_with_the_night_reference_price(night):
+    # The switch dropped the day quote and no snapshot has been fetched yet.
+    assert 'TMFL6' not in night.broker.quotes
+    ticks = night_trades(night, [25150, 25160, 25040, 25100])
+    assert [float(t['price_chg']) for t in ticks] == [50, 60, -60, 0]
+    assert [float(t['open']) for t in ticks] == [25150] * 4
+    assert [float(t['high']) for t in ticks] == [25150, 25160, 25160, 25160]
+    assert [float(t['low']) for t in ticks] == [25150, 25150, 25040, 25040]
+
+
+def test_trades_extend_the_snapshot_range_instead_of_falling_back_to_it(night):
+    night_quote(night, previousClose=25100, openPrice=25120, highPrice=25130, lowPrice=25110, lastPrice=25125)
+    ticks = night_trades(night, [25200, 25150, 25050, 25120])
+    assert [float(t['price_chg']) for t in ticks] == [100, 50, -50, 20]
+    assert [float(t['open']) for t in ticks] == [25120] * 4
+    assert [float(t['high']) for t in ticks] == [25200] * 4
+    assert [float(t['low']) for t in ticks] == [25110, 25110, 25050, 25050]
+
+
+def test_snapshot_without_trades_or_previous_close_uses_the_contract_reference(night):
+    night_quote(night)
+    ticks = night_trades(night, [25150, 25160])
+    assert [float(t['price_chg']) for t in ticks] == [50, 60]
+    assert [float(t['open']) for t in ticks] == [25150] * 2
+    assert [float(t['low']) for t in ticks] == [25150] * 2
