@@ -1,8 +1,6 @@
 name: Fubon bridge
 on:
   pull_request:
-  push:
-    branches: [main]
 jobs:
   bridge:
     runs-on: ubuntu-latest

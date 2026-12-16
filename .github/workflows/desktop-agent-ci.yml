@@ -5,7 +5,7 @@
 # 外部 fork 的 PR 拿不到 AGENT_SSH_KEY，這裡不跑私有合成測試（job 顯示
 # skipped，不是紅叉），改由 fork-notice 寫 job summary 說明：需維護者 review
 # 後加 `run-desktop-ci` label 才會跑完整 desktop CI。公開 build／test
-# （ci.yml、web-build.yml）對 fork PR 照常執行。
+# （ci.yml）對 fork PR 照常執行。
 name: desktop-agent-ci
 
 on:
@@ -49,7 +49,7 @@ jobs:
           基於安全考量不會自動對 fork 程式碼執行，因此 `combined-agent` 顯示為 **skipped**，
           這不代表失敗。
 
-          - 公開檢查（`CI / checks`、`web-build`）已照常執行，merge 只需要它們綠燈。
+          - 公開檢查（`CI / checks`）已照常執行，merge 只需要它們綠燈。
           - 維護者 review 過程式碼、Approve 目前 head 後，會加上 **`run-desktop-ci`** label 觸發完整 desktop CI
             （`desktop-agent-ci-fork`），結果會出現在這個 PR 的 checks。
           - 之後每次 push 新 commit，label 會自動移除，需要維護者重新 review 再加一次。
@@ -57,7 +57,7 @@ jobs:
           ---
 
           **English:** This PR comes from a fork, so the private desktop CI (`combined-agent`)
-          is skipped, not failed. Public checks (`CI / checks`, `web-build`) still run.
+          is skipped, not failed. Public checks (`CI / checks`) still run.
           A maintainer will review the code and add the `run-desktop-ci` label to run the full
           desktop CI; the label is removed automatically on every new push.
           MD

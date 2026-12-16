@@ -30,6 +30,11 @@ jobs:
       - name: Typecheck + build
         run: pnpm run build
 
+      # 不 checkout 私有模組：上面的 build 就是開源路徑（stub modules）
+      - name: Assert stub was used
+        run: |
+          test ! -d modules && echo "OK: built without private modules"
+
       - name: Unit tests
         run: pnpm test
 
