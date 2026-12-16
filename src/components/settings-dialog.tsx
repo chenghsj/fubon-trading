@@ -434,7 +434,7 @@ export function AccountsSection() {
     );
 }
 
-function RiskSection() {
+export function RiskSection() {
     const risk = useRiskSettings();
     const hoverPricePick = useChartHoverPricePick();
     const dailyPnl = getDailyPnl();
@@ -498,6 +498,9 @@ function RiskSection() {
                     title='手動下單前顯示可視化委託確認（方向/商品/價格/數量）；停損停利等自動觸發單不受影響'
                 >
                     手動下單確認
+                    {risk.manualConfirmationRequired && (
+                        <span className={hud.switchNote}>正式交易／環境未確認時強制開啟</span>
+                    )}
                 </span>
                 <Switch  checked={risk.confirmManualOrders} disabled={risk.manualConfirmationRequired} aria-label={'手動下單確認'}
                     title={
