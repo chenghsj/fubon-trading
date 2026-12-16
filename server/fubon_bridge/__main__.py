@@ -1,11 +1,13 @@
 import argparse
 import secrets
+import sqlite3
 import webbrowser
 from dataclasses import replace
 
 import uvicorn
 from .app import create_app
 from .config import Config, ROOT
+from .data_dir import DataDirError, data_paths, migrate_checkout_data
 from .mode_settings import ModeSettings
 from .watchlist_store import WatchlistStore
 from .keychain import KeychainError
@@ -18,7 +20,12 @@ def main():
     parser.add_argument("--no-browser", action="store_true", help="不開啟瀏覽器（僅供自動測試）")
     args = parser.parse_args()
     try:
-        settings = ModeSettings(ROOT / 'server' / '.mode-settings.json')
+        migrate_checkout_data(ROOT)
+        paths = data_paths(ROOT)
+    except (DataDirError, OSError, sqlite3.Error) as error:
+        parser.exit(1, f"啟動失敗：本機資料目錄無法使用：{error}\n")
+    try:
+        settings = ModeSettings(paths.mode_settings)
         config = settings.apply(Config.from_env())
     except (ValueError, KeychainError):
         parser.exit(1, "啟動失敗：請檢查模式設定與 Keychain；明文登入欄位已停用，請執行 pnpm credentials set\n")
@@ -47,7 +54,7 @@ def main():
         app = create_app(config, launch_token=launch_token,
                          on_ready=open_terminal if first and not args.no_browser else None,
                          public_origin=target.rstrip('/'), mode_store=settings, on_restart=restart,
-                         watchlist_store=WatchlistStore(ROOT / 'server' / '.watchlists.json'))
+                         watchlist_store=WatchlistStore(paths.watchlists))
         server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=config.port, access_log=False))
         server.run()
         # A process signal always wins over a requested mode restart.

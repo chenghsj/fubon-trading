@@ -18,14 +18,18 @@ from webauthn.helpers.structs import (AuthenticatorSelectionCriteria, ResidentKe
 RP_ID = "localhost"
 
 
-def default_database():
+def default_data_dir():
     if sys.platform == "darwin":
         root = Path.home() / "Library/Application Support/Fubon Trading"
     elif sys.platform == "win32":
         root = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "Fubon Trading"
     else:
         root = Path.home() / ".local/share/fubon-trading"
-    return root / "passkeys.sqlite3"
+    return root
+
+
+def default_database():
+    return default_data_dir() / "passkeys.sqlite3"
 
 
 class PasskeyError(ValueError):

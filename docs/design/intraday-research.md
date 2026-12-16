@@ -16,7 +16,7 @@
 
 ## SQLite
 
-位置：目前 worktree 的 `server/.research.sqlite3`（已忽略 Git）。WAL 模式；每次操作有交易與明確關閉連線。
+位置：依[本機資料目錄](../FUBON.md#本機資料目錄)規則決定；worktree 預設為自己的 `server/.research.sqlite3`（已忽略 Git）。WAL 模式；每次操作有交易與明確關閉連線。
 
 | 表 | 用途 |
 |---|---|

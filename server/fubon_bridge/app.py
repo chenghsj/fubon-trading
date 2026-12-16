@@ -15,6 +15,7 @@ from starlette.background import BackgroundTask
 
 from .broker import Broker
 from .config import Config, ROOT
+from .data_dir import data_paths
 from .mapping import now
 from .models import ContractKey, Mutation, PlaceOrder, ProfitLossRequest, ScannerRequest, TicksRequest, VolumesRequest, WatchlistContracts
 from .market_data import MarketData
@@ -77,7 +78,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     login_attempted = False
     request_lock = asyncio.Lock()
     switching = False
-    settings = mode_store or ModeSettings(ROOT / 'server' / '.mode-settings.json')
+    settings = mode_store or ModeSettings(data_paths(ROOT).mode_settings)
     credentials = credential_store if credential_store is not None else CredentialSettings()
     ai_keys = ai_key_store if ai_key_store is not None else AiKeySettings()
     ai_key_stores = {
@@ -103,7 +104,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         if loop and not loop.is_closed():
             loop.call_soon_threadsafe(deliver)
 
-    research = research_store or ResearchStore(ROOT / "server" / ".research.sqlite3")
+    research = research_store or ResearchStore(data_paths(ROOT).research)
     broker = Broker(cfg,publish,sdk_factory,paper_store=PaperStore(research) if cfg.mode=='paper' else None)
     native_panels = NativePanels(broker,NativeAttempts(research))
     gateway = PaperGateway(broker) if cfg.mode=='paper' else SandboxGateway(broker)
