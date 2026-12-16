@@ -486,6 +486,11 @@ class DrawingPaneView implements IPrimitivePaneView {
 // 我們不知道它最後在哪 — 委託線的拖曳判斷就可能把「拖畫圖標籤」當成
 // 「拖委託標籤」而送出改價。自己畫就固定在線的價位上，範圍確切已知
 // （axisLabelRects），委託線拖曳時排除這些範圍。
+//
+// 層級：在刻度之上、函式庫標籤之下（zOrder 'normal'）。最新價、委託線、
+// 十字線的價格都蓋在色塊上，不會被畫圖標籤擋住；刻度數字照慣例被色塊蓋。
+// 委託標籤與色塊重疊處看得到委託標籤，但從價格軸拖不動（仍排除該範圍，
+// 寧可拖不動也不誤改價），可改在圖內拖委託線。
 export const AXIS_LABEL_H = 18; // 標籤高度（px）
 const AXIS_LABEL_FONT_PX = 11;
 
@@ -534,7 +539,9 @@ class DrawingAxisRenderer implements IPrimitivePaneRenderer {
 class DrawingAxisPaneView implements IPrimitivePaneView {
     constructor(private readonly _layer: DrawingLayer) {}
     zOrder(): PrimitivePaneViewZOrder {
-        return 'top'; // 蓋在函式庫的標籤之上 — 畫圖標籤按得到的地方就是看得到的地方
+        // 'normal' 畫在刻度之後、函式庫標籤（最新價、委託線）之前；十字線
+        // 標籤在另一層 canvas，也蓋在上面。見 AXIS_LABEL_H 上方說明
+        return 'normal';
     }
     renderer(): IPrimitivePaneRenderer {
         return new DrawingAxisRenderer(this._layer.axisLabelRows());
