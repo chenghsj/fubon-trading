@@ -27,7 +27,7 @@ import {
 } from 'lightweight-charts';
 import { Settings2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { createTradeVolumeDelta, type TradeVolumeDelta } from '../lib/live-bars';
+import { createIndexAmountDelta, createTradeVolumeDelta, type TradeVolumeDelta } from '../lib/live-bars';
 import { useQuote } from '../hooks/use-stream';
 import { colorWithOpacity } from '../lib/indicator-defs';
 import { limitStateOf } from '../lib/limit-state';
@@ -1159,10 +1159,14 @@ export function IntradayChart({
     // 行情通知每 50ms 合併一次：量取累計成交量差分，只看 tick.volume 會漏掉被合併的成交
     const tradeVolumeRef = useRef<TradeVolumeDelta>(null!);
     tradeVolumeRef.current ??= createTradeVolumeDelta();
+    // 指數的分鐘「額」同理：取累計成交金額差分，只看 index.amount 會漏掉被合併的指數更新
+    const indexAmountRef = useRef<TradeVolumeDelta>(null!);
+    indexAmountRef.current ??= createIndexAmountDelta();
     useEffect(() => {
         // 先取量再過濾：載入中、換時段或試撮丟掉的通知，量也一起丟（歷史會補），
         // 不會累進下一筆通知的差分
         const tickVolume = tradeVolumeRef.current.take(contract.code, quote);
+        const indexAmount = indexAmountRef.current.take(contract.code, quote);
         if (!liveQuote || liveQuote.code !== contract.code) return;
         if (
             loadedKeyRef.current !==
@@ -1243,7 +1247,7 @@ export function IntradayChart({
         const ref = refPriceRef.current;
 
         const vol = tickVolume;
-        const size = isIndex ? Number(quote?.index?.amount ?? 0) : vol;
+        const size = isIndex ? indexAmount : vol;
         if (label > lastLabelRef.current) {
             prevMinCloseRef.current = liveRef.current?.price ?? ref;
             lastLabelRef.current = label;

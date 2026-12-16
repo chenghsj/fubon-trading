@@ -612,3 +612,34 @@ describe('IntradayChart live volume', () => {
         expect(volume().update).toHaveBeenLastCalledWith(expect.objectContaining({ time: T('2026-09-25T20:02:00'), value: 4 }));
     });
 });
+
+describe('IntradayChart live index amount', () => {
+    const ix = { ...stk, code: 'IX0001', security_type: 'IND', exchange: 'TSE', name: '發行量加權股價指數', reference: 22000, limit_up: 0, limit_down: 0 };
+    // 指數的「額」：同一次通知合併多筆 quote_idx，分鐘金額要取累計差分
+    const update = (time: string, close: number, amount: number, total: number) => {
+        quote = {
+            index: { code: 'IX0001', exchange: 'TSE', date: '2026/09/25', time, reference: '22000', open: '22000', high: '22100', low: '21900', close: String(close), amount: String(amount) },
+            indexAmount: { epoch: 1, total },
+            seq: Math.random(),
+            lastDir: 0,
+            flashSeq: 0,
+        };
+        act(() => listeners.forEach((l) => l()));
+    };
+    const amount = () => created.filter((c) => c.kind === 'Histogram').at(-1)!;
+
+    it('counts every index update coalesced into one quote notification', async () => {
+        setNow('2026-09-25T10:00:30');
+        fetchMock.mockResolvedValue(kbars([['2026-09-25T09:00:00', '2026-09-25T10:00:00', () => 22050]]));
+        mount({ contract: ix });
+        await flush();
+        update('10:00:35.000000', 22051, 1_000, 1_000);
+        expect(amount().update).toHaveBeenLastCalledWith(expect.objectContaining({ time: T('2026-09-25T10:01:00'), value: 1_000 }));
+        // 800 與 1500 與 900 擠在同一次通知：index.amount 只剩 900，累計到 4200
+        update('10:00:50.000000', 22052, 900, 4_200);
+        expect(amount().update).toHaveBeenLastCalledWith(expect.objectContaining({ time: T('2026-09-25T10:01:00'), value: 4_200 }));
+        // 換分鐘：新的一根從這次通知涵蓋的額起算
+        update('10:01:05.000000', 22053, 300, 4_700);
+        expect(amount().update).toHaveBeenLastCalledWith(expect.objectContaining({ time: T('2026-09-25T10:02:00'), value: 500 }));
+    });
+});

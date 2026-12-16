@@ -87,3 +87,50 @@ it('a coalesced notification carries every trade into the live bar', async () =>
     drain();
     expect(bars).toEqual([expect.objectContaining({ close: 20014, high: 20014, volume: 21 })]);
 });
+
+// Shioaji Server 1.7 的 quote_idx 照送上游 QuoteIdxV1 欄位（Amount 為這一筆更新的成交金額，
+// AmountSum 為累計；Decimal 欄位是字串）。欄位名稱與 stream-index-close.test.ts 同一份實際事件
+const quoteIdx = (time: string, close: string, amount: string, amountSum: string) => ({
+    Code: 'IX0001', Exchange: 'TSE', Date: '2026/10/19', Time: time, Reference: '47111.26',
+    Open: '46844.64', High: '46844.64', Low: '46170.0', Close: close,
+    Amount: amount, AmountSum: amountSum, Volume: 0, VolSum: 0, Count: 0, CountSum: 0,
+    Raise: 160, Flat: 72, Fall: 862, RaiseStop: 7, FallStop: 2, EstimateAmountSum: '929210000000',
+});
+
+it('a coalesced notification carries every index update into the minute amount', async () => {
+    const stream = await import('./stream');
+    const { createIndexAmountDelta } = await import('./live-bars');
+    stream.ensureStream();
+    m.options!.onOwn();
+    const source = FakeEventSource.last!;
+    const notified: ReturnType<typeof stream.getQuote>[] = [];
+    stream.subscribeQuoteStore('IX0001', () => notified.push(stream.getQuote('IX0001')));
+    const delta = createIndexAmountDelta();
+
+    // 第一筆通知沒有前值可比：取這一筆自己的 amount（更早的在歷史裡）
+    source.emit('quote_idx', quoteIdx('13:20:00.000000', '46822.08', '1230000000', '644150000000'));
+    await vi.advanceTimersByTimeAsync(60);
+    expect(notified).toHaveLength(1);
+    expect(delta.take('IX0001', notified[0])).toBe(1_230_000_000);
+
+    // 三筆指數更新擠在同一個 50ms 視窗：只通知最後一筆
+    source.emit('quote_idx', quoteIdx('13:20:05.000000', '46823.10', '800000000', '644950000000'));
+    source.emit('quote_idx', quoteIdx('13:20:10.000000', '46824.55', '1500000000', '646450000000'));
+    source.emit('quote_idx', quoteIdx('13:20:15.000000', '46821.90', '900000000', '647350000000'));
+    await vi.advanceTimersByTimeAsync(60);
+    expect(notified).toHaveLength(2);
+    const merged = notified[1]!;
+    // 修正前圖表取 index.amount：只剩最後一筆的 9 億，漏掉 23 億
+    expect(Number(merged.index!.amount)).toBe(900_000_000);
+    // 累計差分涵蓋三筆，且與上游 AmountSum 的增量一致
+    expect(delta.take('IX0001', merged)).toBe(3_200_000_000);
+    expect(Number(merged.index!.amount_sum) - 644_150_000_000).toBe(3_200_000_000);
+    // 同一份累計值重送（圖表依賴變動重跑）不重複計入
+    expect(delta.take('IX0001', merged)).toBe(0);
+
+    // 沒有 Amount 的更新（只有漲跌家數）不動累計值，也不算額
+    source.emit('quote_idx', { ...quoteIdx('13:20:20.000000', '46821.90', '0', '647350000000'), Amount: undefined });
+    await vi.advanceTimersByTimeAsync(60);
+    expect(delta.take('IX0001', notified[2])).toBe(0);
+    expect(notified[2]!.indexAmount).toEqual(merged.indexAmount);
+});

@@ -47,9 +47,21 @@ export interface QuoteState {
     flashSeq: number; // bumps only on real trades (not simtrade/bidask)
     // 累計的真實成交量：通知會合併多筆 tick，消費端用差分算量。epoch 在 store 重建時換新
     tradeVolume?: { epoch: number; total: number };
+    // 指數的累計成交金額（逐筆 quote_idx 的 amount 加總）：同一次通知可能合併好幾筆指數更新，
+    // 只看最後一筆的 index.amount 會漏掉前面幾筆。epoch 規則同 tradeVolume
+    indexAmount?: { epoch: number; total: number };
 }
 
+// tradeVolume 與 indexAmount 共用的 epoch 計數器：只求每次 store 重建都拿到沒用過的值
 let tradeVolumeEpoch = 0;
+
+/** 換掉 tick／bidask／index 其中一種時，兩種累計值都要原樣帶過去 */
+function runningTotals(prev: QuoteState | undefined): Pick<QuoteState, 'tradeVolume' | 'indexAmount'> {
+    return {
+        ...(prev?.tradeVolume ? { tradeVolume: prev.tradeVolume } : {}),
+        ...(prev?.indexAmount ? { indexAmount: prev.indexAmount } : {}),
+    };
+}
 
 type Listener = () => void;
 
@@ -201,6 +213,7 @@ function nextTickState(prev: QuoteState | undefined, tick: SseTick): QuoteState 
         ? { epoch: prev?.tradeVolume?.epoch ?? ++tradeVolumeEpoch, total: (prev?.tradeVolume?.total ?? 0) + tick.volume }
         : prev?.tradeVolume;
     return {
+        ...runningTotals(prev),
         ...(tradeVolume ? { tradeVolume } : {}),
         tick,
         bidask: prev?.bidask,
@@ -229,7 +242,7 @@ function ingestTick(tick: SseTick) {
 
 function nextBidAskState(prev: QuoteState | undefined, bidask: SseBidAsk): QuoteState {
     return {
-        ...(prev?.tradeVolume ? { tradeVolume: prev.tradeVolume } : {}),
+        ...runningTotals(prev),
         tick: prev?.tick,
         bidask,
         index: prev?.index,
@@ -333,8 +346,13 @@ function handleIndexQuote(raw: string) {
             : close > previousClose
               ? 1
               : -1;
+    const amount = Number(index.amount);
+    const indexAmount = Number.isFinite(amount) && amount > 0
+        ? { epoch: prev?.indexAmount?.epoch ?? ++tradeVolumeEpoch, total: (prev?.indexAmount?.total ?? 0) + amount }
+        : prev?.indexAmount;
     quotes.set(index.code, {
-        ...(prev?.tradeVolume ? { tradeVolume: prev.tradeVolume } : {}),
+        ...runningTotals(prev),
+        ...(indexAmount ? { indexAmount } : {}),
         tick: prev?.tick,
         bidask: prev?.bidask,
         index,
