@@ -17,7 +17,7 @@ const launch = randomBytes(32).toString('base64url');
 const children = [], results = [], pageErrors = [], blocked = [], mutations = [], watchlistMutations = [], responses = [], apiRequests = [], sourceErrors = [];
 const unavailableTypes = ['chips', 'warrants', 'combo', 'combolist', 'conditional', 'oddspread',
     'heatmap', 'chainmap', 'holdingmap', 'pulse', 'signals', 'assistant', 'optchain'];
-const newPanelTypes = ['fuboncredit', 'fubonaccount', 'fuboncondition', 'fubonownership', 'fuboncorporate',
+const newPanelTypes = ['fuboncredit', 'fuboncondition', 'fubonownership', 'fuboncorporate',
     'fubontechnical', 'fubonhistory', 'fubonindices', 'fubonadvanced'];
 const unavailableRoutes = /\/data\/(?:credit_enquire|short_stock_sources|regulatory_punish|index_components|contracts\/(?:warrants|combo|options))|\/order\/combotrades|\/stream\/(?:subscribe|unsubscribe)\/(?:calculated_index|index_components|scanner)|\/(?:conditional|agent)(?:\/|$)/;
 let browser, page, childLogs = '', delayServerInfo = false;
@@ -365,7 +365,7 @@ async function newFunctionPanelChecks() {
     const observed = apiRequests.slice(start);
     const panelRequests = observed.filter(row => row.path.startsWith('/api/v1/data/') || row.path.startsWith('/api/v1/stream/subscribe') || row.path.startsWith('/api/v1/automation/'));
     expect(panelRequests).toEqual([]); expect(mutations).toEqual([]); expect(watchlistMutations).toEqual([]);
-    results.push({ check: 'nine-native-function-panels-no-data-subscribe-submit-requests', types: newPanelTypes, requests: observed });
+    results.push({ check: 'native-function-panels-no-data-subscribe-submit-requests', types: newPanelTypes, requests: observed });
     await page.setViewportSize({ width: 1600, height: 1100 });
 }
 async function connectedAuditChecks() {

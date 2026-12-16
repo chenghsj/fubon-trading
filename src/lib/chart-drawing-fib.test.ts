@@ -11,16 +11,17 @@ import {
 } from './chart-drawing-fib';
 
 describe('斐波那契預設（TradingView 式）', () => {
-    it('七個比例，顏色依序灰、紅、橘、綠、青、藍、灰；標籤預設左側、線上方，顯示層級與價格', () => {
+    it('預設勾選七個比例，顏色依序灰、紅、橘、綠、青、藍、灰；標籤預設左側、線上方，顯示層級與價格', () => {
         const d = defaultFibOptions();
-        expect(d.levels.map((l) => l.value)).toEqual([0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]);
-        expect(d.levels.map((l) => l.token)).toEqual(['grey', 'red', 'orange', 'green', 'teal', 'blue', 'grey']);
+        const shown = d.levels.filter((l) => l.visible);
+        expect(shown.map((l) => l.value)).toEqual([0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]);
+        expect(shown.map((l) => l.token)).toEqual(['grey', 'red', 'orange', 'green', 'teal', 'blue', 'grey']);
         expect(d).toMatchObject({ labelH: 'left', labelV: 'top', showLevel: true, showPrice: true, levelFormat: 'value' });
         expect(d.bandOpacity).toBeGreaterThan(0);
     });
 
     it('顏色是主題 token：深淺主題各一組，使用者挑的色碼優先，單一顏色用線色', () => {
-        const lvl = defaultFibOptions().levels[1]!;
+        const lvl = defaultFibOptions().levels.find((l) => l.value === 0.236)!;
         expect(fibLevelColor(lvl, { singleColor: false }, '#123456', 'dark')).toBe(FIB_TOKEN_COLORS.dark.red);
         expect(fibLevelColor(lvl, { singleColor: false }, '#123456', 'light')).toBe(FIB_TOKEN_COLORS.light.red);
         expect(FIB_TOKEN_COLORS.dark.red).not.toBe(FIB_TOKEN_COLORS.light.red);
@@ -30,8 +31,9 @@ describe('斐波那契預設（TradingView 式）', () => {
 
     it('新增的比例：預設值沿用原本顏色，其他輪色盤', () => {
         expect(tokenForValue(0.618, 9)).toBe('teal');
-        expect(tokenForValue(1.618, 0)).toBe('grey');
-        expect(tokenForValue(1.618, 1)).toBe('red');
+        expect(tokenForValue(1.618, 0)).toBe('blue');
+        expect(tokenForValue(3.14, 0)).toBe('grey');
+        expect(tokenForValue(3.14, 1)).toBe('red');
     });
 });
 
@@ -54,7 +56,7 @@ describe('驗證', () => {
         expect(o.reverse).toBe(false);
         expect(o.levels).toEqual([{ value: 0.5, visible: false, token: 'green' }]);
         expect(sanitizeFibOptions(undefined, [1, 0, 2]).levels.map((l) => l.value)).toEqual([0, 1, 2]);
-        expect(sanitizeFibOptions(null).levels).toHaveLength(7);
+        expect(sanitizeFibOptions(null).levels).toEqual(defaultFibOptions().levels);
     });
 });
 

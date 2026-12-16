@@ -1,6 +1,6 @@
 from collections import deque
 from copy import deepcopy
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as datetime_time, timedelta
 import json
 import math
 import re
@@ -13,6 +13,7 @@ from .mapping import (TAIPEI, contract_from_ticker, enum_name, field, market_eve
                       normalize_trade, now, number, snapshot, stamp, symbol_alias, unwrap)
 from .paper import ACTIVE, PaperBook
 from .option_catalog import OptionCatalog
+from .portfolio_data import trading_date
 from .market_session import MarketSessions
 
 
@@ -35,6 +36,8 @@ class Broker:
         self.quotes = {}
         self.raw_orders = {}
         self.trades = {}
+        # order id -> (filled quantity, executions summing to it)
+        self.order_deals = {}
         self.cache_health = {}
         self.baseline_ids = {}
         self.subscriptions = {}
@@ -838,9 +841,85 @@ class Broker:
     def _remember(self, row, contract, account):
         trade = normalize_trade(row, contract, account)
         ident = trade["order"]["id"]
+        cached = self.order_deals.get(ident)
+        if cached and cached[0] == trade["status"]["deal_quantity"]:
+            trade["status"]["deals"] = deepcopy(cached[1])
         self.raw_orders[ident] = row
         self.trades[ident] = trade
         return deepcopy(trade)
+
+    def _attach_deals(self, account, client, raw_account, idents):
+        """Read executions for orders whose filled quantity changed.
+
+        Order results only carry a filled count. Executions are published only
+        when they add up to that count; a lagging or failed read is retried by
+        the next reconciliation and never fails the order list.
+        """
+        from .trade_review import _active_taifex_trading_date, _actual_futopt_fill_date, _extract_hms
+        futures = account["account_type"] == "F"
+        groups = {}
+        for ident in idents:
+            trade = self.trades[ident]
+            filled = trade["status"]["deal_quantity"]
+            if filled <= 0 or self.order_deals.get(ident, (None,))[0] == filled:
+                continue
+            row = self.raw_orders[ident]
+            market = field(row, "market_type") if futures else None
+            groups.setdefault(enum_name(market) if futures else "", (market, []))[1].append(ident)
+        for name, (market, pending) in groups.items():
+            night = futures and "Night" in name
+            try:
+                dates = {ident: trading_date(str(field(self.raw_orders[ident], "date"))[:10]) for ident in pending}
+                start, last = min(dates.values()), max(dates.values())
+                ends = [last]
+                if night:
+                    # Night executions can be booked on the next trading day.
+                    ends.insert(0, max(last, _active_taifex_trading_date(now())))
+                rows = None
+                for end in dict.fromkeys(ends):
+                    args = (raw_account, *((market,) if futures else ()), start.strftime("%Y%m%d"), end.strftime("%Y%m%d"))
+                    try:
+                        rows = unwrap(client.filled_history(*args)) or []
+                        break
+                    except Exception:
+                        continue
+                if not isinstance(rows, list):
+                    continue
+            except Exception:
+                continue
+            for ident in pending:
+                trade = self.trades[ident]
+                try:
+                    deals = {}
+                    for row in rows:
+                        if (str(field(row, "order_no", "")) != trade["order"]["ordno"]
+                                or enum_name(field(row, "buy_sell")) != trade["order"]["action"]
+                                or self._row_contract(row, account)["code"] != trade["contract"]["code"]):
+                            continue
+                        booked = trading_date(str(field(row, "date"))[:10])
+                        clock = _extract_hms(field(row, "filled_time", ""))
+                        actual = _actual_futopt_fill_date(booked, "afterhours" if night else "regular", clock)
+                        at = datetime.combine(actual, datetime_time.fromisoformat(clock), TAIPEI)
+                        if futures:
+                            quantity = number(field(row, "filled_lot", field(row, "filled_lots", 0)))
+                        else:
+                            quantity = number(field(row, "filled_qty", 0)) / (1000 if trade["order"]["order_lot"] == "Common" else 1)
+                        price, seq = number(field(row, "filled_price")), str(field(row, "filled_no", ""))
+                        if not seq or price <= 0 or quantity <= 0:
+                            raise ValueError("incomplete execution")
+                        if float(quantity).is_integer():
+                            quantity = int(quantity)
+                        deals[booked, seq] = dict(seq=seq, price=price, quantity=quantity, ts=at.timestamp())
+                except Exception:
+                    continue
+                filled = trade["status"]["deal_quantity"]
+                # Order numbers can repeat across booking days; prefer the order's own day.
+                for found in ([d for (day, _), d in deals.items() if day == dates[ident]], list(deals.values())):
+                    if found and math.isclose(sum(d["quantity"] for d in found), filled):
+                        found.sort(key=lambda d: (d["ts"], d["seq"]))
+                        self.order_deals[ident] = (filled, found)
+                        trade["status"]["deals"] = deepcopy(found)
+                        break
 
     def order_list(self, account, refresh=True):
         if not self.config.broker_orders:
@@ -857,6 +936,7 @@ class Broker:
                     seen.add(trade["order"]["id"])
                 self.baseline_ids[(account["account_type"], account["broker_id"], account["account_id"])] = seen
                 self.cache_health[account["account_id"]] = True
+                self._attach_deals(account, client, raw_account, seen)
             return [deepcopy(t) for t in self.trades.values() if t["order"]["account"] == account]
 
     def place(self, contract_key, order, account, *, client_tag=None, paper_cost=None, strategy_day=None):

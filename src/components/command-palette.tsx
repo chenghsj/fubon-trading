@@ -17,7 +17,7 @@ import { optionId, ProductSuggestionRow, productIdentity, SearchOption } from '.
 import { useProductSearch } from '../hooks/use-product-search';
 import { searchNavigationDirection } from '../lib/search-navigation';
 
-const PANEL_TYPES = Object.keys(BLOCK_META) as BlockType[];
+const PANEL_TYPES = (Object.keys(BLOCK_META) as BlockType[]).filter((type) => !BLOCK_META[type].retired);
 const PANEL_MATCH_LIMIT = 4;
 
 export function CommandPalette({

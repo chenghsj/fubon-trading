@@ -783,7 +783,7 @@ describe('第一期：新物件類型、舊資料相容、圖層順序', () => {
             [0.5, 'green', true],
             [1, 'grey', true],
         ]);
-        expect(fibOptionsOf(sanitizeDrawing({ ...f, fib: undefined, levels: 'bad' })!).levels).toHaveLength(7);
+        expect(fibOptionsOf(sanitizeDrawing({ ...f, fib: undefined, levels: 'bad' })!).levels).toEqual(defaultFibLevels());
         expect(sanitizeDrawing({ id: 'h', tool: 'horizontal', anchors: [{ time: 1, price: 1 }], text: 'no' })!.text).toBeUndefined();
     });
 
@@ -857,7 +857,7 @@ describe('第一期：新物件類型、舊資料相容、圖層順序', () => {
     it('複製保留文字與斐波那契比例', () => {
         const t = addDrawing('TXF', 'text', [anchors[0]!], DEFAULT_DRAWING_STYLE, { text: '支撐' })!;
         const f = addDrawing('TXF', 'fib', anchors, DEFAULT_DRAWING_STYLE, {
-            fib: { ...defaultFibOptions(), labelH: 'right', levels: defaultFibLevels().slice(0, 3) },
+            fib: { ...defaultFibOptions(), labelH: 'right', levels: defaultFibLevels().filter((l) => l.visible).slice(0, 3) },
         })!;
         expect(duplicateDrawing('TXF', t.id, (a) => a)!.text).toBe('支撐');
         const copy = duplicateDrawing('TXF', f.id, (a) => a)!;
@@ -1636,5 +1636,13 @@ describe('規則 R：墓碑刪除任何版本、合併不默默丟其他物件',
         reloadDrawingsFromStorage();
         expect(getDrawings('TXF')).toHaveLength(MAX_DRAWINGS_PER_SYMBOL + 1);
         expect(addDrawing('TXF', 'trend', anchors, DEFAULT_DRAWING_STYLE)).toBeNull();
+    });
+});
+
+describe('斐波那契預設比例', () => {
+    it('0–1 預設勾選，小於 0 與大於 1 的延伸比例預設不勾選', () => {
+        const levels = defaultFibLevels();
+        expect(levels.filter((l) => l.visible).map((l) => l.value)).toEqual([0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]);
+        expect(levels.filter((l) => !l.visible).map((l) => l.value)).toEqual([-0.618, -0.272, 1.272, 1.618, 2.618, 4.236]);
     });
 });

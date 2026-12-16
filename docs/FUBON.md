@@ -30,7 +30,7 @@ React → 同來源 /api proxy → 127.0.0.1:21323
 
 - 倉別：New → New、Cover → Close、Auto → Auto、DayTrade → FdayTrade。
 - 價別：LMT → Limit、MKT → Market、MKP → RangeMarket。市價類拒絕 ROD。
-- 期權盤別預設 `FUBON_SESSION=auto`，也可在「交易模式設定」固定 `regular` 日盤／`afterhours` 夜盤；委託分別使用 Future／FutureNight。已保存的手動選擇保留，需選「自動」才恢復跟隨時段。
+- 期權盤別依各商品的交易時段自動判斷；委託分別使用 Future／FutureNight。舊版的 `FUBON_SESSION` 與已保存的手動盤別不再生效。
 - 股票整股一張轉 1000 股；零股維持股數。委託回讀再轉回介面單位。
 - `TXFR1` 轉富邦 `TXF1!`；`MTXR1`／`MXFR1` 轉 `MXF1!`。用 ticker 實際 symbol 解析合約，不信任瀏覽器的 target_code。
 - 下單只接受具體月份；前端先將 R1/R2 轉 target_code，後端再次拒絕 alias。

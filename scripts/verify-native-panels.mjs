@@ -17,7 +17,7 @@ const launch = randomBytes(32).toString('base64url');
 const children = [], results = [], pageErrors = [], blocked = [], mutations = [], watchlistMutations = [], responses = [], apiRequests = [], sourceErrors = [];
 const unavailableTypes = ['warrants', 'combo', 'combolist', 'conditional', 'oddspread',
     'heatmap', 'chainmap', 'holdingmap', 'pulse', 'signals', 'assistant', 'optchain'];
-const newPanelTypes = ['fuboncredit', 'fubonaccount', 'fuboncondition', 'fubonownership', 'fuboncorporate',
+const newPanelTypes = ['fuboncredit', 'fuboncondition', 'fubonownership', 'fuboncorporate',
     'fubontechnical', 'fubonhistory', 'fubonindices', 'fubonadvanced'];
 const unavailableRoutes = /\/data\/(?:credit_enquire|short_stock_sources|regulatory_punish|index_components|contracts\/(?:warrants|combo|options))|\/order\/combotrades|\/stream\/(?:subscribe|unsubscribe)\/(?:calculated_index|index_components|scanner)|\/(?:conditional|agent)(?:\/|$)/;
 let browser, page, childLogs = '', delayServerInfo = false;
@@ -221,7 +221,9 @@ async function nativeIndexChecks(){
  results.push({check:'native-index-ack-sse-shared-lease-stop-and-reconnect-renew',final:await qa()});
 }
 async function nativePrivacyChecks(){
- const scope=nativeScope('fubonaccount');await scope.getByRole('button',{name:'證券已實現',exact:true}).click();await nativeFields(scope,'fubonaccount',1);await nativeQuery(scope,'realized');
+ nativeIds.fubonaccount=await addPanel('持倉/委託/帳務','dock');
+ for(const name of ['富邦券商','證券','損益'])await panel(nativeIds.fubonaccount).getByRole('button',{name,exact:true}).click();
+ const scope=nativeScope('fubonaccount');await nativeFields(scope,'fubonaccount',1);await nativeQuery(scope,'realized');
  const view=scope.getByRole('region',{name:'富邦查詢結果',exact:true});await expect(view.getByRole('cell',{name:'500',exact:true})).toBeVisible();
  async function toggle(on){await page.getByRole('button',{name:'設定',exact:true}).click();const settings=page.getByRole('dialog',{name:'設定',exact:true});await settings.getByRole('tab',{name:'音效與隱私',exact:true}).click();for(const name of ['帳號遮蔽','金額遮蔽']){const control=settings.getByRole('switch',{name,exact:true});if(await control.getAttribute('aria-checked')!==String(on))await control.click();await expect(control).toHaveAttribute('aria-checked',String(on));}await page.keyboard.press('Escape');await expect(settings).toBeHidden();}
  await toggle(true);expect(await scope.getByLabel('券商查詢帳戶').locator('option:checked').innerText()).not.toContain('NATIVE-S');await expect(view.getByRole('cell',{name:'500',exact:true})).toHaveCount(0);await expect(view).toContainText('•••••');await scope.screenshot({path:path.join(artifacts,'native-account-privacy-money.png'),animations:'disabled'});

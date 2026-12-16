@@ -853,7 +853,7 @@ try {
     await expect(order.getByRole('button', { name: '取消', exact: true })).toBeFocused();
     await page.keyboard.press('Escape'); await expect(order).toBeHidden();
     // The verification opens and cancels a confirmation; it never confirms an order.
-    await expect(page.getByRole('button', { name: /委託 Orders \[0\/0\]/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /委託／成交 \[0\/0\]/ })).toBeVisible();
 
     await multilineButtons(page, artifacts);
     await settingsScrollbarSpacing(page, artifacts);
