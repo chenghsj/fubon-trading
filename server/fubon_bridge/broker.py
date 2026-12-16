@@ -2,6 +2,7 @@ from collections import deque
 from copy import deepcopy
 from datetime import date, datetime, time as datetime_time, timedelta
 import json
+import logging
 import math
 import re
 import threading
@@ -16,6 +17,18 @@ from .option_catalog import OptionCatalog
 from .portfolio_data import trading_date
 from .market_session import MarketSessions
 from .market_link import Attempt, Link, MarketConnectionError, RETRY_DELAYS, connect_within
+
+
+# Refused order changes and cancels (written to a file by the service entry point).
+MUTATION_LOG = logging.getLogger("fubon_bridge.mutations")
+
+
+def _masked_trade_id(ident):
+    """broker:account:date:seq with only the account's last 3 characters kept."""
+    parts = str(ident).split(":")
+    if len(parts) == 4:
+        parts[1] = "*" + parts[1][-3:]
+    return ":".join(parts)
 
 
 # Allow for small differences between request and arrival times at Fubon.
@@ -1338,6 +1351,22 @@ class Broker:
             return sum(p*q for p, q in fills.values()) / quantity
 
     def mutate(self, ident, action, value=None, *, client_tag=None):
+        """Change or cancel one order; every refusal is written to the mutation log.
+
+        A refusal happens before anything reaches the broker, so the SDK's own
+        log never shows it; this line is what explains a cancel that failed.
+        """
+        try:
+            return self._mutate(ident, action, value, client_tag=client_tag)
+        except Exception as error:
+            # Only this service's own refusal texts are written out; anything else
+            # (a KeyError naming an account, broker text) is logged by type alone.
+            reason = str(error) if type(error) is ValueError else type(error).__name__
+            MUTATION_LOG.warning("%s refused trade=%s mode=%s: %s", action, _masked_trade_id(ident),
+                                 self.config.mode, reason)
+            raise
+
+    def _mutate(self, ident, action, value=None, *, client_tag=None):
         with self.lock:
             if self.transitioning:
                 raise ValueError("交易模式正在切換，請重新解鎖後確認帳戶")

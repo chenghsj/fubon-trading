@@ -1,8 +1,11 @@
 import argparse
+import logging
 import secrets
 import sqlite3
 import webbrowser
 from dataclasses import replace
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 import uvicorn
 from .app import create_app
@@ -12,6 +15,19 @@ from .mode_settings import ModeSettings
 from .watchlist_store import WatchlistStore
 from .keychain import KeychainError
 from .origins import localhost_ui_origin
+
+
+def log_mutation_refusals(folder):
+    """Refused cancels and price changes go to log/bridge-mutations.log next to the SDK logs."""
+    try:
+        folder.mkdir(exist_ok=True)
+        handler = RotatingFileHandler(folder / "bridge-mutations.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    except OSError:
+        return
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger = logging.getLogger("fubon_bridge.mutations")
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
 
 
 def main():
@@ -39,6 +55,7 @@ def main():
     except ValueError as error:
         parser.error(str(error))
     launch_token = secrets.token_urlsafe(32)
+    log_mutation_refusals(Path.cwd() / "log")
 
     def open_terminal():
         try:

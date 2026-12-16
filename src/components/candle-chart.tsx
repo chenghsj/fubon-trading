@@ -2856,10 +2856,8 @@ export function CandleChart({
                                                     notify({
                                                         kind: 'err',
                                                         title: isCancelUnconfirmed(e) ? '刪單未確認' : '刪單失敗',
-                                                        body:
-                                                            e instanceof Error
-                                                                ? e.message
-                                                                : String(e),
+                                                        // cancelOrder 失敗後會自動更新委託一次：舊線（已成交／已刪）會消失
+                                                        body: `${t.contract.code} @${fmtPrice(price)}：${e instanceof Error ? e.message : String(e)}。已自動更新委託；委託線消失代表這筆已成交或已刪除`,
                                                     }),
                                                 )
                                         }
