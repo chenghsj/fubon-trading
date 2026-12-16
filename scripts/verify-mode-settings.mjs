@@ -396,7 +396,7 @@ entry.main()
     await page.keyboard.press('Escape'); await theme('深色'); await open(); await select('正式交易'); await shot('mode-live-dark-390');
     const visibleNative = await page.locator('select:visible').count(); expect(visibleNative).toBe(0); await page.keyboard.press('Escape');
     const final = await qa(); expect(final.counts.sdkCalls).toBe(0); expect(final.counts.keychainCalls).toBe(0); expect(final.counts.sdkTransactions).toBe(0);
-    expect(pageErrors).toEqual([]); expect(JSON.parse(await readFile(path.join(temporary, 'server/.mode-settings.json'), 'utf8'))).toEqual({ mode: 'paper', live_enabled: false, session: 'auto' });
+    expect(pageErrors).toEqual([]); expect(JSON.parse(await readFile(path.join(temporary, 'server/.mode-settings.json'), 'utf8'))).toEqual({ mode: 'paper', live_enabled: false });
     scenarios.push('390/1440 dark/light, no native Select, no dialog overflow or browser exceptions; persisted final mode paper');
     await writeFile(path.join(artifacts, 'summary.json'), JSON.stringify({ passed: true, scenarios, counts: final.counts, pageErrors, orderRequests, screenshots, passkeyGeometry, temporary }, null, 2));
     console.log(JSON.stringify({ passed: true, scenarios, counts: final.counts, pageErrors, artifacts }, null, 2));

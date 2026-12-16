@@ -937,14 +937,19 @@ class NativePanels:
         end_ymd = q.end.strftime('%Y%m%d')
         current_dt = now()
         active_td = _active_taifex_trading_date(current_dt)
+        def read(end):
+            result = sdk.futopt.filled_history(account, market_type, start_ymd, end)
+            message = str(field(result, 'message', '') or '')
+            if not field(result, 'is_success', False) and any(m in message for m in _OPTIONAL_EMPTY_MARKERS):
+                return []
+            return unwrap(result)
         if session == 'afterhours' and q.end == current_dt.date() and active_td > q.end:
             try:
-                return (unwrap(sdk.futopt.filled_history(account, market_type, start_ymd, active_td.strftime('%Y%m%d'))),
+                return (read(active_td.strftime('%Y%m%d')),
                         f'券商成交明細（唯讀）；已納入進行中夜盤帳務日 {active_td.isoformat()}（夜盤 15:00～次日 05:00 歸屬次一交易日）。')
             except ValueError:
                 pass
-        return (unwrap(sdk.futopt.filled_history(account, market_type, start_ymd, end_ymd)),
-                '券商成交明細（唯讀）；期權分日盤／夜盤查詢。')
+        return read(end_ymd), '券商成交明細（唯讀）；期權分日盤／夜盤查詢。'
 
     def _record_date(self, value):
         text = str(value).replace('/','-')

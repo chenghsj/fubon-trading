@@ -534,6 +534,8 @@ def _match_fifo_round_trips(
                     "tax": tax_part,
                     "pnl_basis": pnl_basis,
                     "exit_lookback": bool(fill.get("lookback")),
+                    # An Auto fill before the range may have closed an older position.
+                    "entry_uncertain": bool(head["fill"].get("lookback")) and head["fill"].get("octype") != "New",
                 }
             )
             remaining -= matched
@@ -608,6 +610,7 @@ def match_futopt_range_pnl(
     round_trips = [rt for rt in round_trips if not rt["exit_lookback"]]
     if unmatched_lookback is not None:
         unmatched_lookback.extend(fill for fill, _ in unmatched_closes if fill.get("lookback"))
+        unmatched_lookback.extend(rt for rt in round_trips if rt["entry_uncertain"])
     unmatched_close_lots = round(sum(lots for fill, lots in unmatched_closes if not fill.get("lookback")), 4)
 
     gross_values = [rt["estimated_gross_pnl"] for rt in round_trips if rt.get("estimated_gross_pnl") is not None]

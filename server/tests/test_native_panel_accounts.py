@@ -511,6 +511,19 @@ def test_futopt_fills_keep_one_session_and_warn_when_the_other_fails(native, bro
     assert ('日盤' if broken == 'day' else '夜盤') + '查詢失敗' in view['note']
 
 
+@pytest.mark.parametrize('empty', ['day', 'night', 'both'])
+def test_futopt_fills_treat_a_no_data_answer_as_an_empty_session(native, empty):
+    def filled(_account, market, _start, _end):
+        is_night = market.endswith('Night')
+        if empty == 'both' or is_night == (empty == 'night'):
+            return NS(is_success=False, data=None, message='查無資料')
+        return ok([NS(filled_no='x', symbol='TMF', filled_lots=1, filled_price=23000)])
+    native.futopt.filled_history.side_effect = filled
+    view = native.adapter.query(query('filled_history', FUTURE, start=TODAY, end=TODAY))
+    assert len(view['rows']) == (0 if empty == 'both' else 1)
+    assert '查詢失敗' not in view['note']
+
+
 def test_futopt_fills_fail_when_both_sessions_fail(native):
     native.futopt.filled_history.side_effect = ValueError('upstream')
     with pytest.raises(Exception):
@@ -970,3 +983,13 @@ def test_futopt_matched_pnl_warns_when_lookback_query_fails(monkeypatch, native)
     view = _matched_pnl(native, monkeypatch, day=_DAY_PAIR, closes=_BOTH_CLOSES[:1], fail_before='20261210')
     assert view['summary']['matched_gross_pnl'] == 100
     assert '期初部位' in view['metadata']['warning']
+
+
+@pytest.mark.parametrize('kind,warns', [('Auto', True), ('New', False)])
+def test_futopt_matched_pnl_warns_when_pairing_against_an_unclassified_lookback_fill(monkeypatch, native, kind, warns):
+    # 區間前的 Auto 賣出可能其實是平掉更早的多單；拿它當新倉配對時必須提醒
+    day = (_tmf_fill('2026/12/08', 'Sell', 90., kind, '10:00:00', 'y'),
+           _tmf_fill('2026/12/14', 'Buy', 100., 'Auto', '09:00:00', 'a'))
+    view = _matched_pnl(native, monkeypatch, day=day, closes=[_tmf_close('2026/12/14', 100., 'a')])
+    assert view['summary']['round_trip_count'] == 1
+    assert ('期初部位' in (view['metadata'].get('warning') or '')) is warns
