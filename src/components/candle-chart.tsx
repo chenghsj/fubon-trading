@@ -607,6 +607,9 @@ export function CandleChart({
     const loadMoreRef = useRef<(() => boolean) | null>(null);
     const [historyPaging, setHistoryPaging] = useState<HistoryPaging>({ busy: false, error: false, exhausted: false });
     const indSeriesRef = useRef<ISeriesApi<'Line' | 'Histogram'>[]>([]);
+    // 成交量柱：同一根 K 棒內的 tick 不會 bump dataVersion，由 live effect 就地更新
+    const liveVolumeRef = useRef<((bar: Candle) => void)[]>([]);
+    const liveVolumeKeyRef = useRef('');
     const triggers = useTriggers().filter((t) => t.code === contract.code);
     const workingOrders = useMemo(
         () =>
@@ -1312,6 +1315,14 @@ export function CandleChart({
         const bar = appendTrade(barsRef.current, bucket, price, volume);
         if (!bar) return;
         if (bar !== last) setDataVersion((v) => v + 1);
+        // 同一筆行情換了物件參照時不再 setState，避免 render 迴圈。seq 是各商品
+        // 各自遞增（重連後重數），要連同商品與成交時間一起比
+        else if (liveVolumeRef.current.length && liveVolumeKeyRef.current !== `${liveQuote.code}|${tickTime}|${quote?.seq}`) {
+            liveVolumeKeyRef.current = `${liveQuote.code}|${tickTime}|${quote?.seq}`;
+            for (const update of liveVolumeRef.current) update(bar);
+            const hover = crosshairParamRef.current;
+            updateLegendRef.current(hover?.point ? hover : undefined);
+        }
         try {
             series.update({
                 time: bar.time as UTCTimestamp,
@@ -1375,6 +1386,7 @@ export function CandleChart({
             }
         }
         indSeriesRef.current = [];
+        liveVolumeRef.current = [];
         // drop the now-empty sub-panes (pane 0 = main chart)
         try {
             for (let i = chart.panes().length - 1; i >= 1; i--) {
@@ -1568,6 +1580,16 @@ export function CandleChart({
                     });
                     continue;
                 }
+                const barColor = (value: number, bar: Candle | undefined) =>
+                    o.colorByCandle && !(inst.styles?.[o.key]?.color ?? inst.colors[o.key])
+                        ? bar!.close >= bar!.open
+                            ? colorWithOpacity(colors.up, st.opacity * 0.42)
+                            : colorWithOpacity(colors.down, st.opacity * 0.4)
+                        : o.signed
+                          ? value >= 0
+                              ? colors.upVol
+                              : colors.downVol
+                          : color;
                 let s: ISeriesApi<'Line' | 'Histogram' | 'Area'>;
                 if (st.plot === 'histogram') {
                     s = chart.addSeries(
@@ -1581,15 +1603,7 @@ export function CandleChart({
                             .map((p) => ({
                                 time: p.time as UTCTimestamp,
                                 value: p.value!,
-                                color: o.colorByCandle && !(inst.styles?.[o.key]?.color ?? inst.colors[o.key])
-                                    ? candleByTime.get(p.time)!.close >= candleByTime.get(p.time)!.open
-                                        ? colorWithOpacity(colors.up, st.opacity * 0.42)
-                                        : colorWithOpacity(colors.down, st.opacity * 0.4)
-                                    : o.signed
-                                    ? p.value! >= 0
-                                        ? colors.upVol
-                                        : colors.downVol
-                                    : color,
+                                color: barColor(p.value!, candleByTime.get(p.time)),
                             })),
                     );
                 } else if (st.plot === 'area') {
@@ -1645,7 +1659,24 @@ export function CandleChart({
                     s as ISeriesApi<'Line' | 'Histogram'>,
                 );
                 firstSeries ??= s as ISeriesApi<'Line' | 'Histogram'>;
-                metas.push({
+                if (inst.type === 'volume') {
+                    liveVolumeRef.current.push((bar) => {
+                        const point = pts.at(-1);
+                        if (point?.time !== bar.time) return;
+                        point.value = bar.volume;
+                        meta.last = bar.volume;
+                        try {
+                            s.update({
+                                time: bar.time as UTCTimestamp,
+                                value: bar.volume,
+                                ...(st.plot === 'histogram' ? { color: barColor(bar.volume, bar) } : {}),
+                            });
+                        } catch {
+                            // 同 K 棒 update：被拒絕時等下一次重建
+                        }
+                    });
+                }
+                const meta = {
                     label: o.label,
                     color: inst.type === 'volume' && !(inst.styles?.[o.key]?.color ?? inst.colors[o.key]) ? colors.text : st.color,
                     series: s as ISeriesApi<'Line' | 'Histogram'>,
@@ -1654,7 +1685,8 @@ export function CandleChart({
                     points: pts,
                     showDirection: inst.type === 'sma',
                     volume: inst.type === 'volume',
-                });
+                };
+                metas.push(meta);
             }
             // 圖上不顯示數值時 legend 只留名稱
             legendMetaRef.current.set(
