@@ -118,6 +118,43 @@ FOCUS_GUIDES: dict[str, tuple[str, str]] = {
     ),
 }
 
+_DEFAULT_OUTPUT_SHAPE: dict[str, str] = {
+    "direction": "一句話結論\\n- 結構：高低點怎麼走\\n- 區間：最關鍵的支撐或壓力\\n- 動能：量價或指標狀態",
+    "short_plan": "- 等待：反彈到哪個價位\\n- 進場：哪個週期收盤收在什麼價位之下\\n- 放棄：出現什麼情況就不空",
+    "long_plan": "- 等待：回測到哪個價位\\n- 進場：哪個週期收盤收在什麼價位之上\\n- 放棄：出現什麼情況就不多",
+    "direction_rule": "direction：第一行是 15 字內的白話結論，接著固定三行「- 結構／- 區間／- 動能」，每行 30 字內。偏多、偏空、震盪都可以，勿預設方向。\n",
+    "align_subject": "等待與放棄價位",
+    "plan_rule": "short_plan、long_plan：固定三行「- 等待／- 進場／- 放棄」，每行 30 字內；不建議操作時改成兩行「- 觀望：原因」「- 再評估：條件」。",
+}
+
+# 輸出欄位與 JSON 結構不變，只換各欄要寫什麼；沒列出的視角使用預設。
+FOCUS_OUTPUT_SHAPES: dict[str, dict[str, str]] = {
+    "entry_exit": {
+        **_DEFAULT_OUTPUT_SHAPE,
+        "short_plan": "- 進場：反彈到哪個區間、哪個週期收盤收在什麼價位之下\\n- 停損：價位與依據\\n- 目標：第一目標價位與依據\\n- 賺賠：風險多少、空間多少、幾 R\\n- 放棄：還沒進場前，出現什麼情況就不空",
+        "long_plan": "- 進場：回測到哪個區間、哪個週期收盤收在什麼價位之上\\n- 停損：價位與依據\\n- 目標：第一目標價位與依據\\n- 賺賠：風險多少、空間多少、幾 R\\n- 放棄：還沒進場前，出現什麼情況就不多",
+        "align_subject": "進場、停損與放棄價位",
+        "plan_rule": (
+            "short_plan、long_plan：固定五行「- 進場／- 停損／- 目標／- 賺賠／- 放棄」，每行 30 字內。放棄只寫尚未進場時取消這筆交易的條件，不重複停損。"
+            "賺賠以預計進場價計算：風險＝進場價與停損的價差，空間＝進場價與第一目標的價差，R＝空間÷風險，取一位小數；"
+            "R 小於 1.5 時該行結尾加上「空間不足」。不可為了湊 R 而縮小停損或放遠目標。"
+            "找不到有依據的停損或目標、或不建議操作時，改成兩行「- 觀望：原因」「- 再評估：條件」，不要編造賺賠比。"
+        ),
+    },
+    "risk": {
+        **_DEFAULT_OUTPUT_SHAPE,
+        "direction": "一句話結論\\n- 不做 1：最強的理由與價位\\n- 不做 2：次要的理由與價位\\n- 不做 3：第三個理由與價位",
+        "short_plan": "- 結論：可做、減碼或觀望\\n- 洗盤：空單最容易被掃到的價位與原因\\n- 再評估：什麼條件出現才改變結論",
+        "long_plan": "- 結論：可做、減碼或觀望\\n- 洗盤：多單最容易被掃到的價位與原因\\n- 再評估：什麼條件出現才改變結論",
+        "direction_rule": "direction：第一行是 15 字內的白話結論，接著列「- 不做 1／- 不做 2／- 不做 3」，依強度排序，每行 30 字內。只列資料支持的理由，不足三個就少列，不要湊數。\n",
+        "align_subject": "洗盤與再評估價位",
+        "plan_rule": (
+            "short_plan、long_plan 是該方向的風險檢核，不是操作教學：固定三行「- 結論／- 洗盤／- 再評估」，每行 30 字內，不寫進場步驟。"
+            "結論只能以「可做」「減碼」「觀望」其中之一開頭。"
+        ),
+    },
+}
+
 
 class ChartAnalysisError(Exception):
     """Domain error mapped directly to a user-facing HTTP status and detail."""
@@ -848,14 +885,15 @@ def build_chart_prompt(
             "（請將回答濃縮融入下方 JSON 的 direction／short_plan／long_plan 中，或僅在 JSON 後補 1 行極簡短句。）"
         )
 
+    shape = FOCUS_OUTPUT_SHAPES.get(req.focus, _DEFAULT_OUTPUT_SHAPE)
     output_spec = (
         "請只輸出以下 JSON 區塊（字串內用 \\n 換行，勿在欄位值開頭重複寫「方向：／做空：／做多：」，重要價位請用 **粗體**）：\n"
         "```json\n"
         "{\n"
         '  "bias": "bullish | bearish | neutral",\n'
-        '  "direction": "一句話結論\\n- 結構：高低點怎麼走\\n- 區間：最關鍵的支撐或壓力\\n- 動能：量價或指標狀態",\n'
-        '  "short_plan": "- 等待：反彈到哪個價位\\n- 進場：哪個週期收盤收在什麼價位之下\\n- 放棄：出現什麼情況就不空",\n'
-        '  "long_plan": "- 等待：回測到哪個價位\\n- 進場：哪個週期收盤收在什麼價位之上\\n- 放棄：出現什麼情況就不多",\n'
+        f'  "direction": "{shape["direction"]}",\n'
+        f'  "short_plan": "{shape["short_plan"]}",\n'
+        f'  "long_plan": "{shape["long_plan"]}",\n'
         '  "short_target": "空方目標與依據，無依據留空",\n'
         '  "long_target": "多方目標與依據，無依據留空",\n'
         '  "levels": [\n'
@@ -874,9 +912,9 @@ def build_chart_prompt(
         "  }\n"
         "}\n"
         "```\n"
-        "direction：第一行是 15 字內的白話結論，接著固定三行「- 結構／- 區間／- 動能」，每行 30 字內。偏多、偏空、震盪都可以，勿預設方向。\n"
-        "short_plan、long_plan 的等待與放棄價位，優先對齊 direction 提到的區間；區間來自 FVG 或 OB 時寫出名稱，例如「回測 **多方 OB 22,950–23,010**」，levels 的 label 也一樣。\n"
-        "short_plan、long_plan：固定三行「- 等待／- 進場／- 放棄」，每行 30 字內；不建議操作時改成兩行「- 觀望：原因」「- 再評估：條件」。"
+        f"{shape['direction_rule']}"
+        f"short_plan、long_plan 的{shape['align_subject']}，優先對齊 direction 提到的區間；區間來自 FVG 或 OB 時寫出名稱，例如「回測 **多方 OB 22,950–23,010**」，levels 的 label 也一樣。\n"
+        f"{shape['plan_rule']}"
         "不要把多個條件用「且」「或」「；」串成長句。short_target、long_target 只寫目標價和成立前提，一行。"
         "文字中的價位加千分位逗號，保留原始精度。\n"
         "levels 只列有資料支持的價位，每類至多兩筆，無依據留空陣列。price（單價或下緣）、upper（上緣）的 null 必須換為不含千分位的正數，區間下緣須小於上緣。"
