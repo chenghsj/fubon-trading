@@ -7,14 +7,13 @@ import { Input } from '@/components/ui/input';
 // custom_field so only our own orders are touched.
 
 import { classifyOrderError, reportOrderError } from '../lib/order-outcome';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from '../lib/server-info-store';
+import { captureServerMode, type ServerModeGuard } from '../lib/server-info-store';
 import { canTrade } from '../lib/account-tradable';
 
 import { RefreshCw, Zap } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
-import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import {
     ACCOUNT_CHANGED_MESSAGE,
     captureSelectedAccount,
@@ -26,15 +25,9 @@ import { useAccounts } from '../lib/account-store';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import type { Account } from '../lib/types/portfolio';
 import { cancellationSummary } from '../lib/trade-mutations';
-import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
-import {
-    cancelOrder,
-    cancelOrders,
-    placeFuturesOrder,
-    placeStockOrder,
-} from '../lib/shioaji';
+import { cancelOrder, cancelOrders } from '../lib/shioaji';
 import { getAliasFor } from '../lib/stream';
-import { isFuturesContract, notify } from '../lib/trade';
+import { isFuturesContract, notify, OrderConfirmCancelled, placeQuickOrder, submitOrderBatch, type OrderLegResult } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import {
     ACTIVE_ORDER_STATUSES,
@@ -232,36 +225,30 @@ export function GridTicket({
         return out;
     };
 
-    // batch: unit/quantity/side fixed at the start of a manual 鋪單 so a
-    // mid-batch toggle can't change later orders after the risk check (#204)
-    const placeAt = async (
+    // 鋪單的委託條件：限價 ROD、網格標記；單位／數量／方向在每批或每個跟隨週期開始時固定（#204）
+    type GridBatch = { qtyPer: number; odd: boolean; side: Action; contract: ContractInfo };
+    const gridOrderOptions = (batch: GridBatch) => ({
+        priceType: 'LMT' as const,
+        orderType: 'ROD' as const,
+        customField: GRID_TAG,
+        ...(batch.odd ? { orderLot: 'IntradayOdd' as const } : {}),
+    });
+
+    // 動態跟隨的補單：系統觸發（不跳確認），照樣經過送單模組的連線、風控與帳戶檢查
+    const placeFollowAt = async (
         price: number,
         account: Account,
-        batch: { qtyPer: number; odd: boolean; side: Action; contract: ContractInfo; beforeDispatch: () => void },
+        batch: GridBatch,
+        beforeSend: () => void,
     ) => {
-        batch.beforeDispatch();
+        beforeSend();
         recentPlace.current.set(keyOf(price), Date.now());
-        const c = batch.contract;
-        const p = batch;
-        const s = batch.side;
-        const req = {
-            action: s,
-            price,
-            quantity: p.qtyPer,
-            order_type: 'ROD' as const,
-            custom_field: GRID_TAG,
-        };
-        const trade = isFuturesContract(c)
-            ? await placeFuturesOrder(c, {
-                ...req,
-                price_type: 'LMT',
-                octype: 'Auto',
-            }, account, { beforeDispatch: batch.beforeDispatch })
-            : await placeStockOrder(c, {
-                ...req,
-                price_type: 'LMT',
-                order_lot: p.odd ? 'IntradayOdd' : 'Common',
-            }, account, { beforeDispatch: batch.beforeDispatch });
+        const trade = await placeQuickOrder(batch.contract, batch.side, price, batch.qtyPer, {
+            ...gridOrderOptions(batch),
+            source: 'system',
+            account,
+            beforeSend,
+        });
         const id = (trade as Trade | undefined)?.order?.id;
         if (id) recordGridOwner(account, id, instanceRef.current);
         return trade;
@@ -272,15 +259,9 @@ export function GridTicket({
         const isContextCurrent = captureContext();
         // 整批一次確認：每一筆送出前都比對確認時的伺服器與模式，變了就停止後續
         const serverMode = captureServerMode();
-        const batch = { qtyPer, odd, side, contract, serverMode, beforeDispatch: () => {
-            if (!isContextCurrent()) throw Object.assign(new Error(ORDER_CONTEXT_CHANGED_MESSAGE), { tradingGateRejected: true });
-            if (!serverMode()) throw Object.assign(new Error(`${SERVER_MODE_CHANGED_MESSAGE}；已停止後續鋪單`), { tradingGateRejected: true });
-        } };
-        const blocked = checkOrderAllowed(batch.qtyPer * levels, batch.odd ? 'IntradayOdd' : undefined);
-        if (blocked) {
-            notify({ kind: 'err', title: '風控阻擋', body: blocked });
-            return;
-        }
+        // batch: unit/quantity/side fixed at the start of a manual 鋪單 so a
+        // mid-batch toggle can't change later orders after the risk check (#204)
+        const batch: GridBatch = { qtyPer, odd, side, contract };
         const prices = desiredPrices(last);
         // 鋪單帳戶在確認前固定（#139），確認後比對，變了就整批不送
         const gridAccount = captureSelectedAccount(
@@ -293,7 +274,7 @@ export function GridTicket({
         // 從確認到送完都鎖住單位切換
         setBusy(true);
         try {
-            await sendBatch(prices, gridAccount, batch);
+            await sendBatch(prices, gridAccount, batch, isContextCurrent, serverMode);
         } finally {
             setBusy(false);
         }
@@ -302,54 +283,52 @@ export function GridTicket({
     const sendBatch = async (
         prices: number[],
         gridAccount: Account,
-        batch: { qtyPer: number; odd: boolean; side: Action; contract: ContractInfo; serverMode?: ServerModeGuard; beforeDispatch: () => void },
+        batch: GridBatch,
+        isContextCurrent: () => boolean,
+        serverMode: ServerModeGuard,
     ) => {
         const { qtyPer, odd, side } = batch;
-        // 手動鋪單整批確認一次（動態跟隨的補單不屬手動，不再問）
-        if (getRiskSettings().confirmManualOrders && prices.length > 0) {
-            const priceRange = `${fmtPrice(Math.min(...prices))} ～ ${fmtPrice(
-                Math.max(...prices),
-            )} 限價`;
-            const approved = await requestOrderConfirm({
-                code: contract.code,
-                name: contract.name,
-                action: side,
-                price: null,
-                priceLabel: priceRange,
-                quantity: qtyPer * prices.length,
-                unit,
-                note: `網格鋪單 ${prices.length} 檔 × ${qtyPer}${odd ? ' 股・盤中零股限價 ROD' : ''}`,
-                accountLabel: accountConfirmLabel(gridAccount),
-            }, batch.serverMode ? { serverMode: batch.serverMode } : undefined).catch((e: unknown) => {
-                // 確認期間伺服器模式變更等：照實說未送出（不是取消）
-                if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted) notify({ kind: 'err', title: '鋪單未送出', body: e instanceof Error ? e.message : String(e) });
-                return false;
+        let results: OrderLegResult[];
+        try {
+            // 手動鋪單整批確認一次（依「下單確認」設定）；風控以整批合計檢查
+            results = await submitOrderBatch(batch.contract, side, prices.map(price => ({ price, quantity: qtyPer })), {
+                ...gridOrderOptions(batch),
+                source: 'ticket',
+                account: gridAccount,
+                serverMode,
+                riskTotal: true,
+                onLegError: 'continue',
+                confirmNote: `網格鋪單 ${prices.length} 檔 × ${qtyPer}`,
+                afterConfirm: async () => {
+                    if (!isSelectedAccountUnchanged(gridAccount)) throw new Error(ACCOUNT_CHANGED_MESSAGE);
+                },
+                beforeSend: () => {
+                    if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
+                    if (!canTrade(gridAccount) || !usableCapturedAccount(gridAccount) || !isSelectedAccountUnchanged(gridAccount)) {
+                        throw new Error(`${ACCOUNT_CHANGED_MESSAGE}；已停止後續鋪單`);
+                    }
+                },
+                beforeLegSend: (leg) => {
+                    if (leg.price !== null) recentPlace.current.set(keyOf(leg.price), Date.now());
+                },
+                onLegResult: (r) => {
+                    if (r.status === 'sent') {
+                        const id = (r.trade as Trade | undefined)?.order?.id;
+                        if (id) recordGridOwner(r.account, id, instanceRef.current);
+                    } else {
+                        // 結果不確定或送單閘門擋下時送單模組會停止後續鋪單：先對帳，不在閘道異常時繼續送
+                        reportOrderError(`鋪單 @${fmtPrice(r.leg.price ?? 0)} `, r.error, notify);
+                    }
+                },
             });
-            if (!approved) return;
-        }
-        if (!isSelectedAccountUnchanged(gridAccount)) {
-            notify({ kind: 'err', title: '鋪單未送出', body: ACCOUNT_CHANGED_MESSAGE });
+        } catch (e) {
+            // 取消確認：不另外通知；其他（風控、確認期間環境或帳戶變更）照實說未送出
+            if (e instanceof OrderConfirmCancelled) return;
+            const riskBlocked = (e as { riskBlocked?: boolean } | null)?.riskBlocked === true;
+            notify({ kind: 'err', title: riskBlocked ? '風控阻擋' : '鋪單未送出', body: e instanceof Error ? e.message : String(e) });
             return;
         }
-        let ok = 0;
-        for (const price of prices) {
-            try {
-                if (!canTrade(gridAccount) || !usableCapturedAccount(gridAccount)) {
-                    throw Object.assign(new Error(`${ACCOUNT_CHANGED_MESSAGE}；已停止後續鋪單`), { tradingGateRejected: true });
-                }
-                await placeAt(price, gridAccount, { ...batch, beforeDispatch: () => {
-                    batch.beforeDispatch();
-                    if (!canTrade(gridAccount) || !usableCapturedAccount(gridAccount) || !isSelectedAccountUnchanged(gridAccount)) {
-                        throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
-                    }
-                } });
-                ok += 1;
-            } catch (e) {
-                // 結果不確定就停止後續鋪單：先對帳，不在閘道異常時繼續送
-                if (reportOrderError(`鋪單 @${fmtPrice(price)} `, e, notify) === 'unknown') break;
-                if ((e as { tradingGateRejected?: boolean })?.tradingGateRejected) break;
-            }
-        }
+        const ok = results.filter(r => r.status === 'sent').length;
         notify({
             kind: ok === prices.length ? 'ok' : 'info',
             title: '🧱 鋪單完成',
@@ -513,14 +492,13 @@ export function GridTicket({
                     // skip levels visible in trades OR placed moments ago
                     // (the poll hasn't caught up — re-placing would double)
                     if (!have.has(k) && !recentPlace.current.has(k)) {
-                        // 風控鎖／單筆上限／當日虧損上限同樣擋自動補單
-                        const blocked = checkOrderAllowed(cycle.qtyPer, cycle.odd ? 'IntradayOdd' : undefined);
-                        if (blocked) {
-                            stop(blocked);
+                        ops += 1;
+                        // 風控鎖／單筆上限／當日虧損上限同樣擋自動補單（送單模組檢查）
+                        const failure = await placeFollowAt(Number(k), followAccount, { ...cycle, contract: c }, beforeDispatch).then(() => null, (e: unknown) => e);
+                        if ((failure as { riskBlocked?: boolean } | null)?.riskBlocked) {
+                            stop(failure instanceof Error ? failure.message : String(failure));
                             break;
                         }
-                        ops += 1;
-                        const failure = await placeAt(Number(k), followAccount, { ...cycle, contract: c, beforeDispatch }).then(() => null, (e: unknown) => e);
                         // 結果不確定：委託可能已成立。停止跟隨，不然 recentPlace 過期後會把它當成缺單再補一次
                         if (failure !== null && classifyOrderError(failure) === 'unknown') {
                             reportOrderError(`鋪單跟隨 @${fmtPrice(Number(k))} `, failure, notify);

@@ -71,7 +71,7 @@ export interface PanelOrderOptions {
 function entryOrderOptions(r: PanelBracketRequest, futures: boolean, guard: () => void) {
     const o = r.order ?? {};
     return {
-        source: 'manual' as const, // 下單確認設定照常適用
+        source: 'ticket' as const, // 下單確認設定照常適用（不適用點價免確認）
         account: r.account,
         beforeSend: () => { o.beforeSend?.(); guard(); },
         ...(o.isAccountCurrent ? { isAccountCurrent: o.isAccountCurrent } : {}),

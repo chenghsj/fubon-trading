@@ -309,7 +309,7 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
     if (o.market === 'futures') {
         // 範圍市價 + 平倉: the broker refuses closing more than is open
         await placeQuickOrder(contract, o.action, null, o.quantity, {
-            source: 'auto', bypassRisk: true, account, ocType: 'Cover', serverMode,
+            source: 'system', bypassRisk: true, account, ocType: 'Cover', serverMode,
             ...(contract.security_type === 'FUT' || contract.security_type === 'OPT' ? { futuresPriceType: 'MKP' as const } : {}),
         });
         return;
@@ -318,14 +318,14 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
     // IntradayOdd limit at the price limit (零股沒有市價)
     const lots = Math.floor(o.quantity / 1000);
     const odd = o.quantity % 1000;
-    if (lots > 0) await placeQuickOrder(contract, o.action, null, lots, { source: 'auto', bypassRisk: true, account, serverMode });
+    if (lots > 0) await placeQuickOrder(contract, o.action, null, lots, { source: 'system', bypassRisk: true, account, serverMode });
     if (odd > 0) {
         // the whole lots already went out: say so (they are read back)
         const partial = lots > 0 ? { partialSent: lots * 1000 } : {};
         const limit = o.action === 'Sell' ? contract.limit_down : contract.limit_up;
         if (!limit || !(limit > 0)) throw Object.assign(new Error(`零股 ${odd} 股需要漲跌停價，未送出`), { mutationNotStarted: lots === 0, ...partial });
         try {
-            await placeQuickOrder(contract, o.action, limit, odd, { source: 'auto', bypassRisk: true, account, orderLot: 'IntradayOdd', serverMode });
+            await placeQuickOrder(contract, o.action, limit, odd, { source: 'system', bypassRisk: true, account, orderLot: 'IntradayOdd', serverMode });
         } catch (e) {
             throw Object.assign(e instanceof Error ? e : new Error(String(e)), partial);
         }

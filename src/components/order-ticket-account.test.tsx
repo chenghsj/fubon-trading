@@ -19,7 +19,11 @@ vi.mock('../lib/account-store', () => {
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: m.confirmOn }) }));
 vi.mock('../lib/shioaji', () => ({ fetchInfo: () => new Promise(() => undefined), placeFuturesOrder: m.future, placeStockOrder: m.stock }));
-vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+// 送單走真的送單模組（trade.ts）；只換掉通知與行情連線狀態
+vi.mock('../lib/trade', async (orig) => ({ ...(await orig<typeof import('../lib/trade')>()), notify: vi.fn() }));
+vi.mock('../lib/trading-mirror-lease', () => ({ getTradingMirrorFresh: () => true }));
+vi.mock('../lib/activity', () => ({ trackActivity: vi.fn() }));
+vi.mock('../lib/stream', async (orig) => ({ ...(await orig<typeof import('../lib/stream')>()), getStreamStatus: () => 'live' }));
 vi.mock('../lib/bracket', () => ({ ensureBracketHost: vi.fn(), registerBracket: vi.fn(), registrationFailureText: String, validateBracketRequest: () => null }));
 vi.mock('./bracket-status', () => ({ BracketStatusList: () => null }));
 vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => 'sim' }));

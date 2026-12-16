@@ -68,13 +68,15 @@ export function quickOrderNote(o: {
     futures?: boolean;
     priceType?: FuturesPriceType;
     orderType?: OrderType;
+    /** 明確選了市價的效期（下單面板）；缺省市價一律 IOC */
+    marketOrderType?: OrderType;
     octype?: FuturesOCType;
     credit?: string;
     oddLotLabel?: string;
 }): string | undefined {
     if (o.oddLotLabel) return `${o.oddLotLabel}・限價 ROD`;
     const pt: FuturesPriceType = o.market ? (o.futures && o.priceType === 'MKP' ? 'MKP' : 'MKT') : 'LMT';
-    const ot: OrderType = o.market ? 'IOC' : (o.orderType ?? 'ROD');
+    const ot: OrderType = o.market ? (o.marketOrderType ?? 'IOC') : (o.orderType ?? 'ROD');
     const extras = [
         ...(o.credit ? [o.credit] : []),
         ...(o.futures && o.octype && o.octype !== 'Auto' ? [octypeLabel(o.octype)] : []),

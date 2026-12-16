@@ -11,7 +11,9 @@ import { getAccountState } from './account-store';
 import { trackActivity } from './activity';
 import { accountConfirmLabel, requestOrderConfirm } from './order-confirm';
 import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrderProblem, type CreditLabel } from './odd-lot';
-import { futuresOrderProblem, quickOrderNote } from './order-conditions';
+import { defaultOrderTypeFor, futuresOrderProblem, quickOrderNote } from './order-conditions';
+import { classifyOrderError, type OrderErrorKind } from './order-outcome';
+import { fmtPrice } from './utils/format';
 import { checkOrderAllowed, getRiskSettings } from './risk';
 import { clickNoConfirmActive, withClickLock } from './click-no-confirm';
 import {
@@ -30,6 +32,7 @@ import {
     type StockOrderCond,
     type StockOrderLot,
     type FuturesOCType,
+    type FuturesPriceType,
     type OrderType,
     type Trade,
 } from './types/order';
@@ -125,266 +128,446 @@ function orderUnit(contract: ContractBase, orderLot?: StockOrderLot): string {
     return orderQtyUnit(isFuturesContract(contract), orderLot);
 }
 
-// 可視化委託確認（RiskSettings.confirmManualOrders opt-in）— 只攔手動
-// 路徑；自動路徑（trigger-engine/bracket）觸發時使用者可能不在場，
-// 彈窗＝錯過行情，一律 source:'auto' 跳過
-async function confirmManualOrder(
-    contract: ContractBase,
-    action: Action,
-    price: number | null,
-    quantity: number,
-    orderLot?: StockOrderLot,
-    note?: string,
-    account?: Account,
-    livePriceCode?: string,
-    credit?: string,
-    serverMode?: ServerModeGuard,
-): Promise<boolean> {
+/**
+ * 委託從哪裡來。送單模組依此決定要不要跳人工確認
+ * （docs/design/order-confirm-split.md）：
+ * - `ticket`：下單面板、分倉、鋪單、整零價差等手動票券 → 依「下單確認」設定
+ * - `point`：閃電點價／市價鈕、圖表點價買賣 → 同上；只有這一種適用富邦正式的
+ *   「點價買賣免確認」（click-no-confirm）
+ * - `closeout`：手動平倉、反手 → 依「下單確認」設定
+ * - `system`：停損／停利／括號單、觸價單、鋪單跟隨補單等系統觸發 → 不跳確認
+ *   （使用者可能不在場，彈窗＝錯過行情）；也用於外層已整批確認過的分腳
+ * - `agent`：Agent 語意交易 → 核可走原生 agent-approval 視窗，不跳這裡的確認
+ * 富邦正式或模式不明時，risk.ts 把「下單確認」強制為開。
+ */
+export type OrderSource = 'ticket' | 'point' | 'closeout' | 'system' | 'agent';
+
+/** 富邦正式「點價買賣免確認」開著，且這筆是點價：不確認、改由點價鎖擋連點。 */
+function skipsConfirmByClick(source: OrderSource): boolean {
+    return source === 'point' && clickNoConfirmActive();
+}
+
+/** 這個來源的委託現在要不要跳人工確認。 */
+export function orderNeedsConfirmation(source: OrderSource): boolean {
+    if (source === 'system' || source === 'agent') return false;
     if (!getRiskSettings().confirmManualOrders) return false;
-    const approved = await requestOrderConfirm({
-        code: contract.code,
-        name: (contract as Partial<ContractInfo>).name,
-        action,
-        price,
-        quantity,
-        unit: orderUnit(contract, orderLot),
-        // 顯示實際送單的帳戶（閃電下單各視窗可與主畫面選擇不同）
-        accountLabel: account ? accountConfirmLabel(account) : undefined,
-        note,
-        livePriceCode,
-        ...(credit ? { credit } : {}),
-    }, serverMode ? { serverMode } : undefined);
-    if (!approved) throw new OrderConfirmCancelled();
-    return true;
+    return !skipsConfirmByClick(source);
+}
+
+type ConfirmPayload = Parameters<typeof requestOrderConfirm>[0];
+
+/**
+ * 非單筆送單的手動計畫（例如整零價差的執行、補單）：依來源決定是否跳確認。
+ * 不需要確認或使用者按確認 → true；取消 → false。確認服務本身拒絕（例如
+ * 已有待確認委託、確認期間模式變了）照原樣丟出 mutationNotStarted 錯誤。
+ */
+export async function confirmOrderPlan(
+    source: OrderSource,
+    request: ConfirmPayload,
+    opts?: { serverMode?: ServerModeGuard },
+): Promise<boolean> {
+    if (!orderNeedsConfirmation(source)) return true;
+    return requestOrderConfirm(request, opts?.serverMode ? { serverMode: opts.serverMode } : undefined);
 }
 
 const CREDIT_NOTE: Record<CreditLabel, string> = { 融資: '融資', 融券: '融券', 借券: '借券', 借券豁免: '借券豁免', 現沖: '現股當沖' };
 
-export async function placeQuickOrder(
-    ...args: Parameters<typeof placeQuickOrderInner> extends [infer C, infer A, infer P, infer Q, infer O, boolean] ? [C, A, P, Q, O?] : never
-): Promise<Trade> {
-    const [contract, action, price, quantity, opts] = args;
-    if (opts?.pointClick && clickNoConfirmActive()) {
-        return withClickLock(() => placeQuickOrderInner(contract, action, price, quantity, opts, true));
-    }
-    return placeQuickOrderInner(contract, action, price, quantity, opts, false);
+export interface SubmitOrderOptions {
+    /** 缺省 `ticket`（會依設定確認）。 */
+    source?: OrderSource;
+    /**
+     * 明確的價別（下單面板）。有給時 orderType 對市價／範圍市價也照用
+     * （缺省依價別：限價 ROD、市價 IOC），限價時 price 必須是有效價格。
+     * 沒給時沿用點價語意：price === null 為市價（期貨可用 futuresPriceType 選 MKP），一律 IOC。
+     */
+    priceType?: FuturesPriceType;
+    // 期貨市價單的價別：市價（缺省）或範圍市價 MKP；一律 IOC（priceType 沒給時）
+    futuresPriceType?: 'MKT' | 'MKP';
+    // 限價單的委託條件（圖表下單設定，#204）；缺省 ROD
+    orderType?: OrderType;
+    /** 只用於緊急平倉（conditional/flatten）：風控鎖時也要能出場。 */
+    bypassRisk?: boolean;
+    orderLot?: StockOrderLot;
+    account?: Account;
+    ocType?: FuturesOCType;
+    agentCallId?: string;
+    agentAuto?: boolean;
+    // 呼叫端的帳戶仍是送單帳戶？確認期間改選帳戶就中止（閃電下單各視窗）
+    isAccountCurrent?: () => boolean;
+    // Runs once per order at dispatch, after confirmation/risk checks and
+    // transport loading. Throwing refuses the order (nothing is sent).
+    beforeSend?: () => void;
+    // 待確認觸價單在人工確認視窗顯示持續更新的目前成交價。
+    confirmLivePriceCode?: string;
+    // 股票委託的 custom_field 標記（整零價差、鋪單用來對回自己送出的委託）
+    customField?: string;
+    // 讀下單回應的標頭（X-Shioaji-Instance，SDK 1.7.8+）
+    onResponse?: (res: Response) => void;
+    // 整批共用的伺服器模式閘門（外層一次確認、內層多筆送出）
+    serverMode?: ServerModeGuard;
+    // 股票信用條件：缺省／Cash＝現股
+    orderCond?: StockOrderCond;
+    // 現股當沖先賣：只在賣出時帶出；買進（回補）一律是現股買進
+    daytradeShort?: boolean;
+    // 確認之後、送出之前的非同步最後檢查（例如重新查可否融資券）；丟出錯誤就不送
+    afterConfirm?: () => Promise<void>;
+    // 確認視窗多顯示一句（例如閃電下單附自動停損停利，#216；分倉、鋪單說明）
+    confirmNote?: string;
 }
 
-async function placeQuickOrderInner(
+/** 一批委託中的一筆：價格與數量；帳戶缺省用整批的 account。 */
+export interface OrderLeg {
+    price: number | null;
+    quantity: number;
+    account?: Account;
+}
+
+export type OrderLegResult =
+    | { index: number; leg: OrderLeg; account: Account; status: 'sent'; trade: Trade }
+    | { index: number; leg: OrderLeg; account: Account; status: OrderErrorKind; error: unknown };
+
+export interface SubmitBatchOptions extends Omit<SubmitOrderOptions, 'confirmLivePriceCode'> {
+    /** 確認視窗的覆寫顯示（缺省依各筆自動組出價格區間與帳戶） */
+    confirm?: { priceLabel?: string; accountLabel?: string };
+    /** 風控單筆上限以整批合計檢查（一次鋪單＝一個下單動作）；每筆送出前仍各自再檢查 */
+    riskTotal?: boolean;
+    /**
+     * 某筆失敗後：`stop`（缺省）停止後續；`continue` 繼續送下一筆（券商拒單），但結果
+     * 不確定、風控擋下或送單閘門擋下（環境、帳戶、連線變了）一律停止。
+     */
+    onLegError?: 'stop' | 'continue';
+    /** 每筆送出前（beforeSend 之後）再檢查；丟出錯誤＝這筆不送 */
+    beforeLegSend?: (leg: OrderLeg, index: number) => void;
+    /** 每筆有結果就回報（送出或失敗），例如立刻記下委託擁有者 */
+    onLegResult?: (result: OrderLegResult) => void;
+}
+
+/** 送出前就擋下（環境、帳戶、連線、呼叫端檢查）：確定沒送出，整批停止 */
+function gateRejectedError(message: string) {
+    return Object.assign(mutationNotStartedError(message), { tradingGateRejected: true as const });
+}
+
+/** 風控擋下：確定沒送出 */
+export function riskBlockedError(message: string) {
+    return Object.assign(mutationNotStartedError(message), { riskBlocked: true as const });
+}
+
+/** 單筆送單：閃電、圖表點價、下單面板、觸價、括號單與平倉都走這裡。 */
+export async function placeQuickOrder(
     contract: ContractBase,
     action: Action,
     price: number | null,
     quantity: number,
-    opts: {
-        // 閃電點價／市價鈕、圖表點價買賣：「點價買賣免確認」開啟且為正式交易時不跳確認
-        pointClick?: boolean;
-        bypassRisk?: boolean;
-        orderLot?: StockOrderLot;
-        account?: Account;
-        ocType?: FuturesOCType;
-        // 限價單的委託條件（圖表下單設定，#204）；缺省 ROD。市價單一律 IOC
-        orderType?: OrderType;
-        // 'auto' = 系統觸發（停損/停利等），永不彈手動確認
-        source?: 'manual' | 'auto' | 'agent';
-        agentCallId?: string;
-        agentAuto?: boolean;
-        // 呼叫端的帳戶仍是送單帳戶？確認期間改選帳戶就中止（閃電下單各視窗）
-        isAccountCurrent?: () => boolean;
-        // Runs once at dispatch, after confirmation/risk checks and
-        // transport loading. Throwing refuses the order (nothing is sent).
-        beforeSend?: () => void;
-        // 待確認觸價單在人工確認視窗顯示持續更新的目前成交價。
-        confirmLivePriceCode?: string;
-        // 股票委託的 custom_field 標記（整零價差用來對回自己送出的委託）
-        customField?: string;
-        // 讀下單回應的標頭（X-Shioaji-Instance，SDK 1.7.8+）
-        onResponse?: (res: Response) => void;
-        // 整批共用的伺服器模式閘門（外層一次確認、內層多筆送出）
-        serverMode?: ServerModeGuard;
-        // 股票信用條件（閃電下單，整股）：缺省／Cash＝現股
-        orderCond?: StockOrderCond;
-        // 現股當沖先賣：只在賣出時帶出；買進（回補）一律是現股買進
-        daytradeShort?: boolean;
-        // 確認之後、送出之前的非同步最後檢查（例如重新查可否融資券）；丟出錯誤就不送
-        afterConfirm?: () => Promise<void>;
-        // 期貨市價單的價別：市價（缺省）或範圍市價 MKP；一律 IOC
-        futuresPriceType?: 'MKT' | 'MKP';
-        // 確認視窗多顯示一句（例如閃電下單附自動停損停利，#216）
-        confirmNote?: string;
-    } | undefined,
-    unconfirmed: boolean,
+    opts?: SubmitOrderOptions,
 ): Promise<Trade> {
+    const [result] = await submit(contract, action, [{ price, quantity }], opts ?? {}, true);
+    // single: any failure was thrown above
+    return (result as Extract<OrderLegResult, { status: 'sent' }>).trade;
+}
+
+/**
+ * 一次確認、多筆送出（分倉、鋪單、零股拆單）。驗證、風控與確認在送出任何一筆
+ * 之前完成，失敗就丟出（整批沒送）；開始送出後每筆的結果放在回傳陣列，
+ * 依序對應實際嘗試的筆數（停止後的筆數不在陣列中）。
+ */
+export async function submitOrderBatch(
+    contract: ContractBase,
+    action: Action,
+    legs: readonly OrderLeg[],
+    opts: SubmitBatchOptions = {},
+): Promise<OrderLegResult[]> {
+    if (legs.length === 0) return [];
+    return submit(contract, action, legs, opts, false);
+}
+
+function submit(
+    contract: ContractBase,
+    action: Action,
+    legs: readonly OrderLeg[],
+    opts: SubmitBatchOptions & { confirmLivePriceCode?: string },
+    single: boolean,
+): Promise<OrderLegResult[]> {
+    const source = opts.source ?? 'ticket';
+    if (skipsConfirmByClick(source)) {
+        return withClickLock(() => runSubmission(contract, action, legs, opts, single, source, true));
+    }
+    return runSubmission(contract, action, legs, opts, single, source, false);
+}
+
+interface PreparedLeg {
+    index: number;
+    leg: OrderLeg;
+    account: Account;
+    priceType: FuturesPriceType;
+    orderType: OrderType;
+}
+
+const sameAccount = (a: Account, b: Account) =>
+    a.account_type === b.account_type && a.broker_id === b.broker_id && a.account_id === b.account_id;
+
+function accountUsable(account: Account): boolean {
+    return getAccountState().accounts.some(a => canTrade(a) && sameAccount(a, account));
+}
+
+async function runSubmission(
+    contract: ContractBase,
+    action: Action,
+    legs: readonly OrderLeg[],
+    opts: SubmitBatchOptions & { confirmLivePriceCode?: string },
+    single: boolean,
+    source: OrderSource,
+    clickUnconfirmed: boolean,
+): Promise<OrderLegResult[]> {
     const startedBase = getApiBase();
     // 伺服器模式代次：確認期間模擬重啟成正式（同一位址）也不送
-    const sameServerMode = opts?.serverMode ?? captureServerMode();
-    const capturedAccount = opts?.account ?? (isFuturesContract(contract) ? getAccountState().selectedFutures : getAccountState().selectedStock) ?? undefined;
+    const sameServerMode = opts.serverMode ?? captureServerMode();
+    const futures = isFuturesContract(contract);
+    const selected = futures ? getAccountState().selectedFutures : getAccountState().selectedStock;
     assertTradingLive();
     if (contract.security_type === 'IND') {
         throw mutationNotStartedError('指數商品僅提供行情，不可下單');
     }
-    const expectedAccountType = isFuturesContract(contract) ? 'F' : 'S';
-    if (!capturedAccount || !canTrade(capturedAccount) || capturedAccount.account_type !== expectedAccountType
-        || !getAccountState().accounts.some(a => canTrade(a) && a.account_type === expectedAccountType
-            && a.broker_id === capturedAccount.broker_id && a.account_id === capturedAccount.account_id)) {
-        throw mutationNotStartedError('缺少有效且符合商品市場的下單帳戶，請重新選擇帳戶');
-    }
-    const odd = !isFuturesContract(contract) && isOddLot(opts?.orderLot);
-    // 零股沒有市價單（#204）；需要立即成交的呼叫端自行帶漲跌停限價
-    if (odd && price === null) throw mutationNotStartedError(ODD_LOT_TEXT.priceType);
-    // 信用條件（閃電，整股）：照下單面板現行規則在確認前就檢查，送單時
-    // placeStockOrder 會再檢查一次 — 任何路徑都不會把不支援的組合送出
-    const orderCond = opts?.orderCond && opts.orderCond !== 'Cash' ? opts.orderCond : undefined;
-    const daytradeShort = opts?.daytradeShort === true && action === 'Sell';
-    // 委託條件（效期、價別、期貨倉別）同樣在確認前用下單面板的同一套規則檢查
-    const futuresPriceType = price === null && opts?.futuresPriceType === 'MKP' ? 'MKP' : 'MKT';
-    if (isFuturesContract(contract)) {
-        if (orderCond || opts?.daytradeShort) throw mutationNotStartedError('信用條件（融資、融券、當沖先賣）只適用股票');
-        const problem = futuresOrderProblem({
-            price_type: price === null ? futuresPriceType : 'LMT',
-            order_type: price === null ? 'IOC' : (opts?.orderType ?? 'ROD'),
-            octype: opts?.ocType ?? 'Auto',
-        });
-        if (problem) throw mutationNotStartedError(problem);
-    } else {
-        if (opts?.futuresPriceType === 'MKP') throw mutationNotStartedError('範圍市價（MKP）只適用期貨');
-        const problem = warrantOrderProblem(contract, {
-            price_type: price === null ? 'MKT' : 'LMT',
-            order_lot: opts?.orderLot ?? 'Common',
-            order_cond: orderCond,
-            daytrade_short: daytradeShort,
-        }) ?? stockOrderProblem({
-            quantity,
-            price_type: price === null ? 'MKT' : 'LMT',
-            order_type: price === null ? 'IOC' : (opts?.orderType ?? 'ROD'),
-            order_lot: opts?.orderLot ?? 'Common',
-            order_cond: orderCond,
-            daytrade_short: daytradeShort,
-            action,
-            day_trade: (contract as Partial<ContractInfo>).day_trade,
-        });
-        if (problem) throw mutationNotStartedError(problem);
-    }
-    const credit = isFuturesContract(contract) ? undefined : creditLabel(action, orderCond, daytradeShort);
-    if (!opts?.bypassRisk) {
-        const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined);
-        if (blocked) throw mutationNotStartedError(blocked);
-    }
-    if ((opts?.source ?? 'manual') === 'manual' && !unconfirmed) {
-        await confirmManualOrder(
-            contract,
-            action,
-            price,
-            quantity,
-            opts?.orderLot,
-            [quickOrderNote({
-                market: price === null,
-                futures: isFuturesContract(contract),
-                priceType: futuresPriceType,
-                orderType: opts?.orderType,
-                octype: opts?.ocType,
-                credit: credit ? CREDIT_NOTE[credit] : undefined,
-                oddLotLabel: odd ? lotLabel(opts?.orderLot) : undefined,
-            }), opts?.confirmNote].filter(Boolean).join('・') || undefined,
-            capturedAccount,
-            opts?.confirmLivePriceCode,
-            credit,
-            // 開始時模式未知（冷啟動）：在按下確認的當下，以確認視窗顯示的模式為準
-            sameServerMode,
+    const expectedAccountType = futures ? 'F' : 'S';
+    const odd = !futures && isOddLot(opts.orderLot);
+    // 信用條件：照下單面板現行規則在確認前就檢查，送單時 placeStockOrder 會再檢查一次
+    const orderCond = opts.orderCond && opts.orderCond !== 'Cash' ? opts.orderCond : undefined;
+    const daytradeShort = opts.daytradeShort === true && action === 'Sell';
+    const explicit = opts.priceType;
+    const prepared: PreparedLeg[] = legs.map((leg, index) => {
+        const account = leg.account ?? opts.account ?? selected ?? undefined;
+        if (!account || !canTrade(account) || account.account_type !== expectedAccountType || !accountUsable(account)) {
+            throw mutationNotStartedError('缺少有效且符合商品市場的下單帳戶，請重新選擇帳戶');
+        }
+        let priceType: FuturesPriceType;
+        let orderType: OrderType;
+        if (explicit) {
+            priceType = explicit;
+            orderType = opts.orderType ?? defaultOrderTypeFor(explicit);
+            if (explicit === 'LMT' && (leg.price === null || !Number.isFinite(leg.price) || leg.price <= 0)) {
+                throw mutationNotStartedError('限價單需要有效價格');
+            }
+        } else {
+            // 零股沒有市價單（#204）；需要立即成交的呼叫端自行帶漲跌停限價
+            if (odd && leg.price === null) throw mutationNotStartedError(ODD_LOT_TEXT.priceType);
+            priceType = leg.price === null
+                ? (futures && opts.futuresPriceType === 'MKP' ? 'MKP' : 'MKT')
+                : 'LMT';
+            orderType = leg.price === null ? 'IOC' : (opts.orderType ?? 'ROD');
+        }
+        // 委託條件（效期、價別、期貨倉別）同樣在確認前用下單面板的同一套規則檢查
+        if (futures) {
+            if (orderCond || opts.daytradeShort) throw mutationNotStartedError('信用條件（融資、融券、當沖先賣）只適用股票');
+            const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype: opts.ocType ?? 'Auto' });
+            if (problem) throw mutationNotStartedError(problem);
+        } else {
+            if (priceType === 'MKP' || opts.futuresPriceType === 'MKP') throw mutationNotStartedError('範圍市價（MKP）只適用期貨');
+            const problem = warrantOrderProblem(contract, {
+                price_type: priceType,
+                order_lot: opts.orderLot ?? 'Common',
+                order_cond: orderCond,
+                daytrade_short: daytradeShort,
+            }) ?? stockOrderProblem({
+                quantity: leg.quantity,
+                price_type: priceType,
+                order_type: orderType,
+                order_lot: opts.orderLot ?? 'Common',
+                order_cond: orderCond,
+                daytrade_short: daytradeShort,
+                action,
+                day_trade: (contract as Partial<ContractInfo>).day_trade,
+            });
+            if (problem) throw mutationNotStartedError(problem);
+        }
+        return { index, leg, account, priceType, orderType };
+    });
+    const credit = futures ? undefined : creditLabel(action, orderCond, daytradeShort);
+    const riskLot = odd ? opts.orderLot : undefined;
+    const riskCheck = (quantity: number) => {
+        if (opts.bypassRisk) return;
+        const blocked = checkOrderAllowed(quantity, riskLot);
+        if (blocked) throw riskBlockedError(blocked);
+    };
+    if (opts.riskTotal) riskCheck(prepared.reduce((s, p) => s + p.leg.quantity, 0));
+    else prepared.forEach(p => riskCheck(p.leg.quantity));
+    if (orderNeedsConfirmation(source)) {
+        // 開始時模式未知（冷啟動）：在按下確認的當下，以確認視窗顯示的模式為準
+        const approved = await requestOrderConfirm(
+            confirmPayload(contract, action, prepared, opts, credit, odd),
+            { serverMode: sameServerMode },
         );
+        if (!approved) throw new OrderConfirmCancelled();
     }
-    assertTradingLive();
-    if (getApiBase() !== startedBase) throw mutationNotStartedError('確認期間伺服器已切換，請重新確認');
-    if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
-    if (opts?.afterConfirm) {
+    const gatesAfterConfirm = () => {
+        assertTradingLive();
+        if (getApiBase() !== startedBase) throw mutationNotStartedError('確認期間伺服器已切換，請重新確認');
+        if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
+    };
+    gatesAfterConfirm();
+    if (opts.afterConfirm) {
         try {
             await opts.afterConfirm();
         } catch (e) {
             throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
         }
-        assertTradingLive();
-        if (getApiBase() !== startedBase) throw mutationNotStartedError('確認期間伺服器已切換，請重新確認');
-        if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
+        gatesAfterConfirm();
     }
-    if (opts?.isAccountCurrent && !opts.isAccountCurrent()) throw mutationNotStartedError('確認期間帳戶已變更，請重新確認');
-    if (capturedAccount && !getAccountState().accounts.some(a => canTrade(a) && a.account_type === capturedAccount.account_type && a.broker_id === capturedAccount.broker_id && a.account_id === capturedAccount.account_id)) throw mutationNotStartedError('帳戶已不可用，請重新確認');
-    if (!opts?.bypassRisk) { const blocked = checkOrderAllowed(quantity, odd ? opts?.orderLot : undefined); if (blocked) throw mutationNotStartedError(blocked); }
-    const beforeDispatch = () => {
-        if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
-        if (unconfirmed && !clickNoConfirmActive()) throw mutationNotStartedError('點價買賣免確認已關閉或交易環境已變更，未送出');
+    if (opts.isAccountCurrent && !opts.isAccountCurrent()) throw mutationNotStartedError('確認期間帳戶已變更，請重新確認');
+    if (prepared.some(p => !accountUsable(p.account))) throw mutationNotStartedError('帳戶已不可用，請重新確認');
+
+    const results: OrderLegResult[] = [];
+    for (const p of prepared) {
         try {
-            opts?.beforeSend?.();
+            // 第二筆起每筆送出前都重新核對；第一筆剛在上面核對過
+            if (p.index > 0) {
+                try {
+                    gatesAfterConfirm();
+                } catch (e) {
+                    throw gateRejectedError(e instanceof Error ? e.message : String(e));
+                }
+                if (opts.isAccountCurrent && !opts.isAccountCurrent()) throw gateRejectedError('帳戶已變更，已停止後續委託');
+                if (!accountUsable(p.account)) throw gateRejectedError('帳戶已不可用，已停止後續委託');
+            }
+            riskCheck(p.leg.quantity);
+            const beforeDispatch = () => {
+                if (!sameServerMode()) throw gateRejectedError(SERVER_MODE_CHANGED_MESSAGE);
+                if (clickUnconfirmed && !clickNoConfirmActive()) throw gateRejectedError('點價買賣免確認已關閉或交易環境已變更，未送出');
+                try {
+                    opts.beforeSend?.();
+                    opts.beforeLegSend?.(p.leg, p.index);
+                } catch (e) {
+                    // refused by the caller before sending: nothing was sent
+                    throw gateRejectedError(e instanceof Error ? e.message : String(e));
+                }
+            };
+            // 整批：確認或前一筆等待回應期間呼叫端的狀態可能已變（例如換了商品）。
+            // 每筆在進入傳輸層之前先跑一次呼叫端檢查，傳輸層送出前一刻還會再跑一次
+            if (!single) beforeDispatch();
+            trackActivity(
+                '下單',
+                `${contract.code} ${credit ?? ''}${action === 'Buy' ? '買' : '賣'} ${p.leg.quantity}${odd ? '股（零股）' : ''} @${p.priceType === 'LMT' ? p.leg.price : '市價'}`,
+            );
+            const trade = await sendOrder(contract, action, p, {
+                orderLot: opts.orderLot,
+                agentInitiated: source === 'agent',
+                agentContext: opts.agentCallId ? { agentCallId: opts.agentCallId, agentAuto: opts.agentAuto } : undefined,
+                ocType: opts.ocType,
+                customField: opts.customField,
+                onResponse: opts.onResponse,
+                beforeDispatch,
+                orderCond,
+                daytradeShort,
+            });
+            const r: OrderLegResult = { index: p.index, leg: p.leg, account: p.account, status: 'sent', trade };
+            results.push(r);
+            opts.onLegResult?.(r);
         } catch (e) {
-            // refused by the caller before sending: nothing was sent
-            throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
+            if (single) throw e;
+            const status = classifyOrderError(e);
+            const r: OrderLegResult = { index: p.index, leg: p.leg, account: p.account, status, error: e };
+            results.push(r);
+            opts.onLegResult?.(r);
+            const gate = (e as { tradingGateRejected?: boolean } | null)?.tradingGateRejected === true;
+            // 送出期間風控擋下（例如風控鎖剛啟動）：後續各筆同樣會被擋，停止以免連發通知
+            const risk = (e as { riskBlocked?: boolean } | null)?.riskBlocked === true;
+            if (opts.onLegError !== 'continue' || status === 'unknown' || gate || risk) break;
         }
-    };
-    trackActivity(
-        '下單',
-        `${contract.code} ${credit ?? ''}${action === 'Buy' ? '買' : '賣'} ${quantity}${odd ? '股（零股）' : ''} @${price ?? '市價'}`,
-    );
-    const market = price === null;
-    return sendOrder(
-        contract,
-        action,
-        price,
-        quantity,
+    }
+    return results;
+}
+
+function confirmPayload(
+    contract: ContractBase,
+    action: Action,
+    prepared: readonly PreparedLeg[],
+    opts: SubmitBatchOptions & { confirmLivePriceCode?: string },
+    credit: CreditLabel | undefined,
+    odd: boolean,
+): ConfirmPayload {
+    const first = prepared[0]!;
+    const market = first.priceType !== 'LMT';
+    const note = [quickOrderNote({
         market,
-        opts?.orderLot,
-        opts?.source === 'agent',
-        capturedAccount,
-        opts?.agentCallId
-            ? { agentCallId: opts.agentCallId, agentAuto: opts.agentAuto }
-            : undefined,
-        opts?.ocType,
-        opts?.orderType,
-        opts?.customField,
-        opts?.onResponse,
-        beforeDispatch,
-        { orderCond, daytradeShort, futuresPriceType },
-    );
+        futures: isFuturesContract(contract),
+        priceType: first.priceType,
+        orderType: first.orderType,
+        marketOrderType: opts.priceType ? first.orderType : undefined,
+        octype: opts.ocType,
+        credit: credit ? CREDIT_NOTE[credit] : undefined,
+        oddLotLabel: odd ? lotLabel(opts.orderLot) : undefined,
+    }), opts.confirmNote].filter(Boolean).join('・') || undefined;
+    const prices = prepared.map(p => (p.priceType === 'LMT' ? p.leg.price : null));
+    const samePrice = prices.every(p => p === prices[0]);
+    const limits = prices.filter((p): p is number => p !== null);
+    const accounts = prepared.map(p => p.account);
+    const oneAccount = accounts.every(a => sameAccount(a, accounts[0]!));
+    const quantity = prepared.reduce((s, p) => s + p.leg.quantity, 0);
+    const priceLabel = opts.confirm?.priceLabel
+        ?? (!samePrice && limits.length === prices.length
+            ? `${fmtPrice(Math.min(...limits))} ～ ${fmtPrice(Math.max(...limits))} 限價`
+            : undefined);
+    const accountLabel = opts.confirm?.accountLabel
+        ?? (oneAccount
+            ? accountConfirmLabel(accounts[0]!)
+            : `分倉 ${prepared.length} 戶：${prepared.map(p => `${accountConfirmLabel(p.account)}×${p.leg.quantity}`).join('、')}`);
+    return {
+        code: contract.code,
+        name: (contract as Partial<ContractInfo>).name,
+        action,
+        price: samePrice ? prices[0]! : null,
+        ...(priceLabel ? { priceLabel } : {}),
+        quantity,
+        unit: orderUnit(contract, opts.orderLot),
+        // 顯示實際送單的帳戶（閃電下單各視窗可與主畫面選擇不同）
+        accountLabel,
+        note,
+        ...(prepared.length === 1 && opts.confirmLivePriceCode ? { livePriceCode: opts.confirmLivePriceCode } : {}),
+        ...(credit ? { credit } : {}),
+    };
 }
 
 async function sendOrder(
     contract: ContractBase,
     action: Action,
-    price: number | null,
-    quantity: number,
-    market: boolean,
-    orderLot?: StockOrderLot,
-    agentInitiated = false,
-    account?: Account,
-    agentContext?: { agentCallId?: string; agentAuto?: boolean },
-    ocType: FuturesOCType = 'Auto',
-    orderType: OrderType = 'ROD',
-    customField?: string,
-    onResponse?: (res: Response) => void,
-    beforeDispatch?: () => void,
-    credit?: { orderCond?: StockOrderCond; daytradeShort?: boolean; futuresPriceType?: 'MKT' | 'MKP' },
+    p: PreparedLeg,
+    o: {
+        orderLot?: StockOrderLot;
+        agentInitiated: boolean;
+        agentContext?: { agentCallId?: string; agentAuto?: boolean };
+        ocType?: FuturesOCType;
+        customField?: string;
+        onResponse?: (res: Response) => void;
+        beforeDispatch: () => void;
+        orderCond?: StockOrderCond;
+        daytradeShort?: boolean;
+    },
 ): Promise<Trade> {
     if (contract.security_type === 'IND') {
         throw new Error('指數商品僅提供行情，不可下單');
     }
-    const trade = isFuturesContract(contract)
-        ? await placeFuturesOrder(contract, {
+    const market = p.priceType !== 'LMT';
+    const price = market ? 0 : (p.leg.price ?? 0);
+    const transport = { agentInitiated: o.agentInitiated, ...o.agentContext, beforeDispatch: o.beforeDispatch };
+    return isFuturesContract(contract)
+        ? placeFuturesOrder(contract, {
               action,
-              price: price ?? 0,
-              quantity,
-              price_type: market ? (credit?.futuresPriceType ?? 'MKT') : 'LMT',
-              order_type: market ? 'IOC' : orderType,
-              octype: ocType,
-          }, account, { agentInitiated, ...agentContext, ...(beforeDispatch ? { beforeDispatch } : {}) })
-        : await placeStockOrder(contract, {
+              price,
+              quantity: p.leg.quantity,
+              price_type: p.priceType,
+              order_type: p.orderType,
+              octype: o.ocType ?? 'Auto',
+              ...(o.customField ? { custom_field: o.customField } : {}),
+          }, p.account, transport)
+        : placeStockOrder(contract, {
               action,
-              price: price ?? 0,
-              quantity,
-              price_type: market ? 'MKT' : 'LMT',
-              order_type: market ? 'IOC' : orderType,
-              order_lot: orderLot ?? 'Common',
-              ...(credit?.orderCond ? { order_cond: credit.orderCond } : {}),
-              ...(credit?.daytradeShort ? { daytrade_short: true } : {}),
-              ...(customField ? { custom_field: customField } : {}),
-          }, account, { agentInitiated, ...agentContext, ...(onResponse ? { onResponse } : {}), ...(beforeDispatch ? { beforeDispatch } : {}) });
-    return trade;
+              price,
+              quantity: p.leg.quantity,
+              price_type: p.priceType as 'LMT' | 'MKT',
+              order_type: p.orderType,
+              order_lot: o.orderLot ?? 'Common',
+              ...(o.orderCond ? { order_cond: o.orderCond } : {}),
+              ...(o.daytradeShort ? { daytrade_short: true } : {}),
+              ...(o.customField ? { custom_field: o.customField } : {}),
+          }, p.account, { ...transport, ...(o.onResponse ? { onResponse: o.onResponse } : {}) });
 }
 
 // close/flip a stock position counted in SHARES: whole lots go out as a
@@ -412,22 +595,21 @@ export async function placeStockExitByShares(
     if (warrantProblem) throw mutationNotStartedError(`${warrantProblem}，尚未送出任何分單`);
     const limitPrice = action === 'Sell' ? contract.limit_down : contract.limit_up;
     if (odd && (!Number.isFinite(limitPrice) || !limitPrice || limitPrice <= 0)) throw mutationNotStartedError('零股需要有效漲跌停價，尚未送出任何分單');
-    // 拆單前先做一次合併的手動確認（整張市價＋零股限價兩腳只問一次，
-    // 內層 placeQuickOrder 一律 source:'auto' 免得連問兩次）
-    await confirmManualOrder(
-        contract,
-        action,
-        null,
-        shares,
-        'IntradayOdd',
-        lots > 0 && odd > 0
-            ? `拆為 ${lots} 張市價＋${odd} 股盤中零股限價`
-            : undefined,
-        capturedAccount,
-        undefined,
-        undefined,
-        serverMode,
-    );
+    // 拆單前先做一次合併的平倉確認（整張市價＋零股限價兩腳只問一次，
+    // 內層兩腳已確認過，以 source:'system' 送出免得連問兩次）
+    if (orderNeedsConfirmation('closeout')) {
+        const approved = await requestOrderConfirm({
+            code: contract.code,
+            name: (contract as Partial<ContractInfo>).name,
+            action,
+            price: null,
+            quantity: shares,
+            unit: orderUnit(contract, 'IntradayOdd'),
+            accountLabel: accountConfirmLabel(capturedAccount),
+            note: lots > 0 && odd > 0 ? `拆為 ${lots} 張市價＋${odd} 股盤中零股限價` : undefined,
+        }, { serverMode });
+        if (!approved) throw new OrderConfirmCancelled();
+    }
     assertTradingLive();
     if (getApiBase() !== base) throw mutationNotStartedError('確認期間伺服器已切換');
     if (!serverMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
@@ -436,7 +618,7 @@ export async function placeStockExitByShares(
     if (lots > 0) {
         out.push(
             await placeQuickOrder(contract, action, null, lots, {
-                source: 'auto',
+                source: 'system',
                 account: capturedAccount,
                 isAccountCurrent: opts?.isAccountCurrent,
                 beforeSend: opts?.beforeSend,
@@ -457,7 +639,7 @@ export async function placeStockExitByShares(
             out.push(
                 await placeQuickOrder(contract, action, limitPrice, odd, {
                     orderLot: 'IntradayOdd',
-                    source: 'auto',
+                    source: 'system',
                     account: capturedAccount,
                     isAccountCurrent: opts?.isAccountCurrent,
                     beforeSend: opts?.beforeSend,

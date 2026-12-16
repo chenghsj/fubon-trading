@@ -41,7 +41,7 @@ describe('placePanelBracket', () => {
         expect(m.host).toHaveBeenCalledTimes(1);
         expect(m.register).toHaveBeenCalledTimes(1);
         const opts = m.place.mock.calls[0]![4] as { beforeSend: () => void; source: string; orderType: string };
-        expect([opts.source, opts.orderType]).toEqual(['manual', 'ROD']);
+        expect([opts.source, opts.orderType]).toEqual(['ticket', 'ROD']);
         m.env = 'http://x|production';
         expect(() => opts.beforeSend()).toThrow('已切換');
     });

@@ -101,7 +101,7 @@ describe('odd-lot triggers (#204)', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
         const [, action, price, qty, opts] = m.place.mock.calls[0]!;
         expect([action, price, qty]).toEqual(['Sell', 900, 300]);
-        expect(opts).toMatchObject({ orderLot: 'IntradayOdd', source: 'auto', bypassRisk: true });
+        expect(opts).toMatchObject({ orderLot: 'IntradayOdd', source: 'system', bypassRisk: true });
         expect(bodies().some(b => b.includes('零股漲跌停限價賣 300 股'))).toBe(true);
         // ROD limit: the exit keeps working until its reports settle it (no IOC settle)
         expect(engine.getExits()[0]).toMatchObject({ status: 'working', orderLot: 'IntradayOdd' });

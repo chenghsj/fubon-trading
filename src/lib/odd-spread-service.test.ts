@@ -177,8 +177,8 @@ it('每筆委託帶唯一標記（≤6 字元英數），同一執行不同筆�
     for (const t of tags) expect(t).toMatch(/^[0-9a-z]{6}$/);
     expect(new Set(tags).size).toBe(2);
     expect(mocks.place.mock.calls.map(c => [c[1], c[2], c[3], c[4].orderLot, c[4].source])).toEqual([
-        ['Sell', 1095, 380, 'IntradayOdd', 'auto'],
-        ['Sell', 1090, 620, 'IntradayOdd', 'auto'],
+        ['Sell', 1095, 380, 'IntradayOdd', 'system'],
+        ['Sell', 1090, 620, 'IntradayOdd', 'system'],
     ]);
     await flush();
     setTrades([trade('T1', 1095, 380, 380, 'Filled', tags[0]), trade('T2', 1090, 620, 620, 'Filled', tags[1])]);

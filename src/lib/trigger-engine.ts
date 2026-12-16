@@ -1627,7 +1627,7 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
             // protective exit — never blocked by kill switch; an entry is a
             // new position: kill switch and loss limits apply
             bypassRisk: t.role !== 'entry',
-            source: 'auto', // 使用者可能不在場，不彈確認
+            source: 'system', // 使用者可能不在場，不彈確認
             account: ctx.account,
             ocType: t.octype,
             orderLot: isOddLot(t.orderLot) ? t.orderLot : undefined,
@@ -1685,7 +1685,7 @@ async function sendPending(id: string, allowUnpast: boolean) {
     try {
         const trade = await placeQuickOrder(ctx.contract, first.action, op.price, planned.quantity, {
             bypassRisk: !userOrder,
-            source: userOrder ? 'manual' : 'auto',
+            source: userOrder ? 'ticket' : 'system',
             account: ctx.account,
             ocType: first.octype,
             orderLot: isOddLot(first.orderLot) ? first.orderLot : undefined,

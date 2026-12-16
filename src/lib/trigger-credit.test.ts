@@ -141,7 +141,7 @@ describe('the window engine sends a trigger with the credit it was created with'
         expect(m.place).toHaveBeenCalledTimes(1);
         const [, action, price, qty, opts] = m.place.mock.calls[0]!;
         expect([action, price, qty]).toEqual(['Sell', null, 2]);
-        expect(opts).toMatchObject({ daytradeShort: true, source: 'auto', bypassRisk: false });
+        expect(opts).toMatchObject({ daytradeShort: true, source: 'system', bypassRisk: false });
         expect(opts.orderCond).toBeUndefined();
         expect(bodies().some(b => b.includes('觸價單觸發') && b.includes('（現股當沖先賣）'))).toBe(true);
     });

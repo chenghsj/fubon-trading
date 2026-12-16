@@ -36,28 +36,28 @@ import {
     selectAccount,
     useAccounts,
 } from '../lib/account-store';
-import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
+import { accountConfirmLabel } from '../lib/order-confirm';
 import {
     ACCOUNT_CHANGED_MESSAGE,
     captureSelectedAccount,
     isAccountAvailable,
     isSelectedAccountUnchanged,
 } from '../lib/order-account';
-import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
 import { isWarrantContract } from '../lib/contract-market';
-import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
-import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT } from '../lib/odd-lot';
+import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantProtectProblem } from '../lib/warrant-rules';
+import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, CREDIT_TEXT } from '../lib/odd-lot';
 import { currentProtectionEnv } from '../lib/protection-env';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { captureServerMode } from '../lib/server-info-store';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
-import { defaultOrderTypeFor, FUTURES_OCTYPES, futuresOrderProblem, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
-import { fetchInfo, placeFuturesOrder, placeStockOrder } from '../lib/shioaji';
-import { notify } from '../lib/trade';
+import { defaultOrderTypeFor, FUTURES_OCTYPES, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
+import { fetchInfo } from '../lib/shioaji';
+import { notify, placeQuickOrder, submitOrderBatch } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Account } from '../lib/types/portfolio';
 import type {
     Action,
     FuturesOCType,
+    FuturesPriceType,
     OrderType,
     StockOrderCond,
     StockOrderLot,
@@ -278,21 +278,7 @@ export function OrderTicket({
         // 伺服器模式代次：確認期間模擬 sidecar 重啟成正式（同一位址）也不送
         const sameServerMode = captureServerMode();
         try {
-            const blocked = checkOrderAllowed(qty, isFutures ? undefined : orderLot);
-            if (blocked) throw new Error(blocked);
-            if (isFutures) {
-                const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
-                if (problem) throw new Error(problem);
-            }
-            if (!isFutures) {
-                const problem = warrantOrderProblem(contract, { price_type: priceType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort })
-                    ?? stockOrderProblem({ quantity: qty, price_type: priceType, order_type: orderType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort, action, day_trade: contract.day_trade });
-                if (problem) throw new Error(problem);
-            }
-            const p = priceType === 'LMT' ? Number(price) : 0;
-            if (priceType === 'LMT' && (!Number.isFinite(p) || p <= 0)) {
-                throw new Error('限價單需要有效價格');
-            }
+            const limitPrice = priceType === 'LMT' ? Number(price) : null;
             // 括號單 (#102)：送進場單前先驗證方向／條件、固定帳戶，並確認主視窗
             // 能追蹤保護 — 任一不成立就不送進場單
             const sp = Number(stopPrice);
@@ -306,6 +292,9 @@ export function OrderTicket({
             let bracketOwner: 'window' | 'background' = 'window';
             if (bracketOn) {
                 if (warrantBracketBlock) throw new Error(warrantBracketBlock);
+                if (limitPrice !== null && (!Number.isFinite(limitPrice) || limitPrice <= 0)) {
+                    throw new Error('限價單需要有效價格');
+                }
                 // 零股括號單以零股市場判斷方向：沒有零股行情時不能確認
                 if (intradayOdd && oddReference === null) {
                     throw new Error(`${ODD_LOT_WAITING}：尚未收到盤中零股行情，無法確認停損停利方向`);
@@ -313,10 +302,7 @@ export function OrderTicket({
                 const invalid = validateBracketRequest({
                     isFutures,
                     action,
-                    referencePrice:
-                        priceType === 'LMT'
-                            ? p
-                            : Number(lastClose) || null,
+                    referencePrice: limitPrice ?? (Number(lastClose) || null),
                     stopPrice: bracketStop,
                     takePrice: bracketTake,
                     orderLot,
@@ -346,77 +332,40 @@ export function OrderTicket({
             if (!orderAccount) {
                 throw new Error('缺少有效的下單帳戶，請重新選擇帳戶');
             }
-            if (getRiskSettings().confirmManualOrders) {
-                const approved = await requestOrderConfirm({
-                    code: contract.code,
-                    name: contract.name,
-                    action,
-                    price: priceType === 'LMT' ? p : null,
-                    quantity: qty,
-                    unit: orderQtyUnit(isFutures, orderLot),
-                    note: `${orderType}${!isFutures && orderLot !== 'Common' ? `・${lotLabel(orderLot)}` : ''}${
-                        !isFutures && orderCond !== 'Cash'
-                            ? `・${orderCond === 'MarginTrading' ? '融資' : '融券'}`
-                            : ''
-                    }${!isFutures && daytradeShort && action === 'Sell' ? '・現股當沖' : ''}${
-                        bracketOwner === 'background' ? '・括號單由背景執行保護（成交後才盯停損停利，只平倉已成交口數）' : ''}`,
-                    accountLabel: accountConfirmLabel(orderAccount),
-                }, { serverMode: sameServerMode });
-                if (!approved) throw new Error('已取消下單');
-            }
-            if (!sameServerMode()) throw new Error(SERVER_MODE_CHANGED_MESSAGE);
-            // 確認期間切換了單位：股數與張數不能混用，整筆不送（#204）
-            if (orderLotRef.current !== orderLot) {
-                throw new Error(UNIT_CHANGED_MESSAGE);
-            }
-            if (!isSelectedAccountUnchanged(orderAccount)) {
-                throw new Error(ACCOUNT_CHANGED_MESSAGE);
-            }
             // when the entry really leaves — after the confirmation and every
             // gate, at the request itself (#184): the background engine files
             // the entry under this time's trading session
             let entrySentAt = 0;
-            const dispatch = { beforeDispatch: () => {
-                if (!isContextCurrent()) throw Object.assign(new Error(ORDER_CONTEXT_CHANGED_MESSAGE), { tradingGateRejected: true });
-                if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { tradingGateRejected: true });
-                assertDayTradeStillAllowed();
-                if (!isSelectedAccountUnchanged(orderAccount)) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
-                entrySentAt = Date.now();
-            } };
-            if (bracketOwner === 'background') {
-                // still taken over right before the entry leaves (the setting
-                // or the connection may have changed while confirming)
-                const again = await backgroundOwnerForNew({ liveOn: bracketEnv ?? '' });
-                if (again !== 'background') {
-                    throw new Error(`${typeof again === 'object' ? again.refused : '背景持續執行已關閉'}；進場單未送出`);
-                }
-            }
-            dispatch.beforeDispatch();
-            const trade = isFutures
-                ? await placeFuturesOrder(contract, {
-                      action,
-                      price: p,
-                      quantity: qty,
-                      price_type: priceType as 'LMT' | 'MKT' | 'MKP',
-                      order_type: orderType,
-                      octype,
-                  }, orderAccount, dispatch)
-                : await placeStockOrder(contract, {
-                      action,
-                      price: p,
-                      quantity: qty,
-                      price_type: priceType as 'LMT' | 'MKT',
-                      order_type: orderType,
-                      order_lot: orderLot,
-                      order_cond:
-                          orderCond !== 'Cash' ? orderCond : undefined,
-                      daytrade_short:
-                          action === 'Sell' &&
-                          daytradeShort &&
-                          orderCond === 'Cash'
-                              ? true
-                              : undefined,
-                  }, orderAccount, dispatch);
+            // 驗證、風控、確認（依來源）與送出都在送單模組（trade.ts）
+            const trade = await placeQuickOrder(contract, action, limitPrice, qty, {
+                source: 'ticket',
+                priceType: priceType as FuturesPriceType,
+                orderType,
+                account: orderAccount,
+                serverMode: sameServerMode,
+                ...(isFutures ? { ocType: octype } : { orderLot, orderCond, daytradeShort }),
+                ...(bracketOwner === 'background' ? { confirmNote: '括號單由背景執行保護（成交後才盯停損停利，只平倉已成交口數）' } : {}),
+                afterConfirm: async () => {
+                    // 確認期間切換了單位：股數與張數不能混用，整筆不送（#204）
+                    if (orderLotRef.current !== orderLot) throw new Error(UNIT_CHANGED_MESSAGE);
+                    if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
+                    if (!isSelectedAccountUnchanged(orderAccount)) throw new Error(ACCOUNT_CHANGED_MESSAGE);
+                    if (bracketOwner === 'background') {
+                        // still taken over right before the entry leaves (the setting
+                        // or the connection may have changed while confirming)
+                        const again = await backgroundOwnerForNew({ liveOn: bracketEnv ?? '' });
+                        if (again !== 'background') {
+                            throw new Error(`${typeof again === 'object' ? again.refused : '背景持續執行已關閉'}；進場單未送出`);
+                        }
+                    }
+                },
+                beforeSend: () => {
+                    if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
+                    assertDayTradeStillAllowed();
+                    if (!isSelectedAccountUnchanged(orderAccount)) throw new Error(ACCOUNT_CHANGED_MESSAGE);
+                    entrySentAt = Date.now();
+                },
+            });
             setFeedback({
                 kind: 'ok',
                 text: `▸ ${orderStatusWithNumber(trade)}`,
@@ -596,134 +545,61 @@ export function OrderTicket({
         setSplitBusy(true);
         const isContextCurrent = captureContext();
         const sameServerMode = captureServerMode();
-        const beforeDispatch = () => {
-            if (!isContextCurrent()) throw Object.assign(new Error(ORDER_CONTEXT_CHANGED_MESSAGE), { tradingGateRejected: true });
-            if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { tradingGateRejected: true });
-            assertDayTradeStillAllowed();
-        };
         try {
             if (!splitValid || allocation.length === 0) {
                 throw new Error('分倉設定無效');
             }
-            if (isFutures) {
-                const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
-                if (problem) throw new Error(problem);
-            }
-            if (!isFutures) {
-                for (const e of allocation) {
-                    const problem = warrantOrderProblem(contract, { price_type: priceType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort })
-                        ?? stockOrderProblem({ quantity: e.qty, price_type: priceType, order_type: orderType, order_lot: orderLot, order_cond: orderCond, daytrade_short: action === 'Sell' && daytradeShort, action, day_trade: contract.day_trade });
-                    if (problem) throw new Error(problem);
-                }
-            }
-            const p = priceType === 'LMT' ? Number(price) : 0;
-            if (priceType === 'LMT' && (!Number.isFinite(p) || p <= 0)) {
-                throw new Error('限價單需要有效價格');
-            }
-            // 分倉整批確認一次（逐戶迴圈內不再問）
-            if (getRiskSettings().confirmManualOrders) {
-                const approved = await requestOrderConfirm({
-                    code: contract.code,
-                    name: contract.name,
-                    action,
-                    price: priceType === 'LMT' ? p : null,
-                    quantity: splitTotal,
-                    unit: qtyUnit,
-                    note: `分倉送出 ${allocation.length} 個帳戶${odd ? `・${lotLabel(orderLot)}` : ''}`,
-                    accountLabel: `分倉 ${allocation.length} 戶：${allocation
-                        .map((e) => `${accountConfirmLabel(e.account)}×${e.qty}`)
-                        .join('、')}`,
-                }, { serverMode: sameServerMode });
-                if (!approved) throw new Error('已取消下單');
-            }
-            if (!sameServerMode()) throw new Error(SERVER_MODE_CHANGED_MESSAGE);
-            // 確認期間切換了單位：股數與張數不能混用，整筆不送（#204）
-            if (orderLotRef.current !== orderLot) {
-                throw new Error(UNIT_CHANGED_MESSAGE);
-            }
-            // 分倉帳戶是明確指定的；確認期間任一帳戶不可用就整批不送
-            if (allocation.some((e) => !isAccountAvailable(e.account))) {
-                throw new Error(ACCOUNT_CHANGED_MESSAGE);
-            }
             const ok: string[] = [];
             const fail: string[] = [];
             const unknown: string[] = [];
-            // 逐戶送出（sequential — deterministic order, per-order risk）
-            for (const { account, qty: q } of allocation) {
-                // 送出期間才開隱私也要遮：帳號標記成渲染時重遮（#268）
-                const label = `${account.broker_id}-${secretAccount(account.account_id)}`;
-                if (!isContextCurrent()) {
-                    fail.push(`${label}: ${ORDER_CONTEXT_CHANGED_MESSAGE}`);
-                    break;
-                }
-                if (!canTrade(account) || !isAccountAvailable(account)) {
-                    fail.push(`${label}: ${ACCOUNT_CHANGED_MESSAGE}；已停止後續分倉`);
-                    break;
-                }
-                const blocked = checkOrderAllowed(q, isFutures ? undefined : orderLot);
-                if (blocked) {
-                    fail.push(`${label}: ${blocked}`);
-                    continue;
-                }
-                try {
-                    const dispatch = { beforeDispatch: () => {
-                        beforeDispatch();
-                        if (!canTrade(account) || !isAccountAvailable(account)) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
-                    } };
-                    const trade = isFutures
-                        ? await placeFuturesOrder(
-                              contract,
-                              {
-                                  action,
-                                  price: p,
-                                  quantity: q,
-                                  price_type: priceType as
-                                      | 'LMT'
-                                      | 'MKT'
-                                      | 'MKP',
-                                  order_type: orderType,
-                                  octype,
-                              },
-                              account,
-                              dispatch,
-                          )
-                        : await placeStockOrder(
-                              contract,
-                              {
-                                  action,
-                                  price: p,
-                                  quantity: q,
-                                  price_type: priceType as 'LMT' | 'MKT',
-                                  order_type: orderType,
-                                  order_lot: orderLot,
-                                  order_cond:
-                                      orderCond !== 'Cash'
-                                          ? orderCond
-                                          : undefined,
-                                  daytrade_short:
-                                      action === 'Sell' &&
-                                      daytradeShort &&
-                                      orderCond === 'Cash'
-                                          ? true
-                                          : undefined,
-                              },
-                              account,
-                              dispatch,
-                          );
-                    ok.push(
-                        `${label} ${q}${qtyUnit} #${trade.order.seqno || trade.order.id.slice(0, 8)}`,
-                    );
-                } catch (e) {
-                    if (classifyOrderError(e) === 'unknown') {
-                        // 這一戶結果不確定：其餘帳戶不再送，先對帳（不重送）
-                        unknown.push(`${label}: 結果不確定（${e instanceof Error ? e.message : String(e)}）`);
-                        reconcileAfterUnknownOutcome();
-                        break;
-                    }
-                    fail.push(
-                        `${label}: ${e instanceof Error ? e.message : String(e)}`,
-                    );
-                    if ((e as { tradingGateRejected?: boolean })?.tradingGateRejected) break;
+            // 送出期間才開隱私也要遮：帳號標記成渲染時重遮（#268）
+            const labelOf = (account: Account) => `${account.broker_id}-${secretAccount(account.account_id)}`;
+            // 分倉整批確認一次；逐戶依序送出（deterministic order, per-order risk）
+            const results = await submitOrderBatch(
+                contract,
+                action,
+                allocation.map(e => ({ price: priceType === 'LMT' ? Number(price) : null, quantity: e.qty, account: e.account })),
+                {
+                    source: 'ticket',
+                    priceType: priceType as FuturesPriceType,
+                    orderType,
+                    serverMode: sameServerMode,
+                    ...(isFutures ? { ocType: octype } : { orderLot, orderCond, daytradeShort }),
+                    confirmNote: `分倉送出 ${allocation.length} 個帳戶`,
+                    confirm: {
+                        accountLabel: `分倉 ${allocation.length} 戶：${allocation
+                            .map((e) => `${accountConfirmLabel(e.account)}×${e.qty}`)
+                            .join('、')}`,
+                    },
+                    // 一戶被券商拒絕或風控擋下仍送其他戶；結果不確定或環境／帳戶變了就停止
+                    onLegError: 'continue',
+                    afterConfirm: async () => {
+                        // 確認期間切換了單位：股數與張數不能混用，整筆不送（#204）
+                        if (orderLotRef.current !== orderLot) throw new Error(UNIT_CHANGED_MESSAGE);
+                        // 分倉帳戶是明確指定的；確認期間任一帳戶不可用就整批不送
+                        if (allocation.some((e) => !isAccountAvailable(e.account))) throw new Error(ACCOUNT_CHANGED_MESSAGE);
+                    },
+                    beforeSend: () => {
+                        if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
+                        assertDayTradeStillAllowed();
+                    },
+                    beforeLegSend: (leg) => {
+                        if (!leg.account || !canTrade(leg.account) || !isAccountAvailable(leg.account)) {
+                            throw new Error(`${ACCOUNT_CHANGED_MESSAGE}；已停止後續分倉`);
+                        }
+                    },
+                },
+            );
+            for (const r of results) {
+                const label = labelOf(r.account);
+                if (r.status === 'sent') {
+                    ok.push(`${label} ${r.leg.quantity}${qtyUnit} #${r.trade.order.seqno || r.trade.order.id.slice(0, 8)}`);
+                } else if (r.status === 'unknown') {
+                    // 這一戶結果不確定：其餘帳戶不再送，先對帳（不重送）
+                    unknown.push(`${label}: 結果不確定（${r.error instanceof Error ? r.error.message : String(r.error)}）`);
+                    reconcileAfterUnknownOutcome();
+                } else {
+                    fail.push(`${label}: ${r.error instanceof Error ? r.error.message : String(r.error)}`);
                 }
             }
             const notSent = allocation.length - ok.length - fail.length - unknown.length;

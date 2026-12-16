@@ -27,7 +27,7 @@ vi.mock('./shioaji', () => ({ placeFuturesOrder: m.place, placeStockOrder: m.pla
 const contract = { code: 'TMFL6', security_type: 'FUT', exchange: 'TAIFEX' } as ContractBase;
 let pref: typeof import('./click-no-confirm');
 let trade: typeof import('./trade');
-const click = (pointClick = true) => trade.placeQuickOrder(contract, 'Buy', 100, 1, { account: m.account as Account, pointClick });
+const click = (point = true) => trade.placeQuickOrder(contract, 'Buy', 100, 1, { account: m.account as Account, source: point ? 'point' : 'ticket' });
 
 beforeEach(async () => {
     vi.resetModules();
@@ -95,10 +95,10 @@ describe('點價買賣免確認', () => {
         await expect(click()).rejects.toThrow('這一下沒有送出');
         expect(m.place).toHaveBeenCalledOnce();
     });
-    it('只有閃電點價與圖表點價兩個呼叫點帶 pointClick', () => {
+    it("只有閃電點價與圖表點價兩個呼叫點帶 source: 'point'", () => {
         const uses = (readdirSync('src', { recursive: true }) as string[])
             .filter(file => /\.tsx?$/.test(file) && !file.includes('.test.'))
-            .map(file => [file.split('/').pop(), readFileSync(`src/${file}`, 'utf8').match(/pointClick: true/g)?.length ?? 0] as const)
+            .map(file => [file.split('/').pop(), readFileSync(`src/${file}`, 'utf8').match(/source: 'point'/g)?.length ?? 0] as const)
             .filter(([, n]) => n > 0).sort();
         expect(uses).toEqual([['candle-chart.tsx', 1], ['flash-order.tsx', 1]]);
     });

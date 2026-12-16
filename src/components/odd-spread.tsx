@@ -59,12 +59,11 @@ import {
     type ClickLock,
     type SpreadExecRecord,
 } from '../lib/odd-spread-service';
-import { requestOrderConfirm, accountConfirmLabel } from '../lib/order-confirm';
+import { accountConfirmLabel } from '../lib/order-confirm';
 import { maskMoney, usePrivacyMoney } from '../lib/privacy';
 import { getApiBase } from '../lib/runtime';
 import { useServerInfo } from '../lib/server-info-store';
-import { getRiskSettings } from '../lib/risk';
-import { notify, placeQuickOrder } from '../lib/trade';
+import { confirmOrderPlan, notify, placeQuickOrder, submitOrderBatch } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 import type { Action, Trade } from '../lib/types/order';
@@ -256,20 +255,19 @@ export function OddSpreadView({
         };
         setBusy(true);
         try {
-            if (getRiskSettings().confirmManualOrders) {
-                const ok = await requestOrderConfirm({
-                    code: contract.code,
-                    name: contract.name,
-                    action: q.direction === 'buyRoundSellOdd' ? 'Buy' : 'Sell',
-                    price: roundPrice,
-                    priceLabel: `整股 ${fmtPrice(roundPrice)}／零股 ${levelsText(oddLeg.orders)}`,
-                    quantity: q.lots,
-                    unit: '張',
-                    accountLabel: accountConfirmLabel(account),
-                    note: `整零價差 ${DIRECTION_LABEL[q.direction]}：整股 ${q.lots} 張 ↔ 零股 ${int(q.oddShares)} 股（${oddLeg.orders.length} 筆）；${mode === 'sequential' ? '零股全部成交後再送整股' : '兩腳同時送'}`,
-                });
-                if (!ok) return;
-            }
+            // 整零價差整筆計畫：手動票券，依「下單確認」設定確認一次（兩腳由執行服務以系統來源送出）
+            const ok = await confirmOrderPlan('ticket', {
+                code: contract.code,
+                name: contract.name,
+                action: q.direction === 'buyRoundSellOdd' ? 'Buy' : 'Sell',
+                price: roundPrice,
+                priceLabel: `整股 ${fmtPrice(roundPrice)}／零股 ${levelsText(oddLeg.orders)}`,
+                quantity: q.lots,
+                unit: '張',
+                accountLabel: accountConfirmLabel(account),
+                note: `整零價差 ${DIRECTION_LABEL[q.direction]}：整股 ${q.lots} 張 ↔ 零股 ${int(q.oddShares)} 股（${oddLeg.orders.length} 筆）；${mode === 'sequential' ? '零股全部成交後再送整股' : '兩腳同時送'}`,
+            });
+            if (!ok) return;
             // 確認後重新驗證：商品、帳戶、行情、庫存與淨價差
             const now = latest.current;
             const problem = !envMatches(bound.env) ? '確認期間伺服器或模擬／正式環境已切換'
@@ -328,24 +326,26 @@ export function OddSpreadView({
                 await placeQuickOrder(contract, action, price, lots, { account: captured, isAccountCurrent, beforeSend });
             } else {
                 slices = sliceOddOrders([{ price, shares: effOdd }]);
-                if (slices.length > 1 && getRiskSettings().confirmManualOrders) {
-                    const ok = await requestOrderConfirm({
-                        code: contract.code, name: contract.name, action, price, quantity: effOdd, unit: '股',
-                        accountLabel: accountConfirmLabel(captured),
-                        note: `盤中零股・限價 ROD；每筆上限 ${ODD_LOT_MAX_SHARES} 股，拆為 ${slices.length} 筆`,
-                    });
-                    if (!ok) return;
-                }
-                lockId = addClickLock(contract.code, captured, `${contract.code} ${side} ${total} @ ${fmtPrice(price)} 送出中（${slices.length} 筆；若中斷請核對委託）`);
-                for (const s of slices) {
-                    await placeQuickOrder(contract, action, s.price, s.quantity, {
-                        account: captured,
-                        orderLot: 'IntradayOdd',
-                        isAccountCurrent,
-                        beforeSend,
-                        source: slices.length > 1 ? 'auto' : 'manual',
-                    });
-                    sent.push(`${int(s.quantity)} 股`);
+                const sliceCount = slices.length;
+                // 拆成多筆時整批確認一次（依「下單確認」設定）。點價鎖的時機與原本相同：
+                // 單筆在確認前加上；拆單在確認後、送出前加上（確認期間重新整理不會留下空鎖）。
+                // 確定一筆都沒送出時由下方 catch 解除
+                const lockText = `${contract.code} ${side} ${total} @ ${fmtPrice(price)} 送出中（${sliceCount} 筆；若中斷請核對委託）`;
+                if (sliceCount === 1) lockId = addClickLock(contract.code, captured, lockText);
+                const results = await submitOrderBatch(contract, action, slices.map(x => ({ price: x.price, quantity: x.quantity })), {
+                    source: 'ticket',
+                    account: captured,
+                    orderLot: 'IntradayOdd',
+                    isAccountCurrent,
+                    beforeSend,
+                    ...(sliceCount > 1 ? {
+                        confirmNote: `每筆上限 ${ODD_LOT_MAX_SHARES} 股，拆為 ${sliceCount} 筆`,
+                        afterConfirm: async () => { lockId = addClickLock(contract.code, captured, lockText); },
+                    } : {}),
+                });
+                for (const r of results) {
+                    if (r.status !== 'sent') throw r.error;
+                    sent.push(`${int(r.leg.quantity)} 股`);
                 }
             }
             if (lockId) clearClickLock(lockId);
@@ -723,23 +723,22 @@ async function confirmHedge(rec: SpreadExecRecord) {
         notify({ kind: 'err', title: '整零價差：無法補單', body: '目前沒有足夠的對手報價，請稍後再試或手動處理' });
         return;
     }
-    if (getRiskSettings().confirmManualOrders) {
-        const ok = await requestOrderConfirm({
-            code: rec.contract.code,
-            name: rec.contract.name,
-            action: p.action,
-            price: orders[0]!.price,
-            priceLabel: levelsText(orders),
-            quantity,
-            unit: p.leg === 'odd' ? '股' : '張',
-            accountLabel: accountConfirmLabel(rec.account),
-            note: `整零價差補單（${p.leg === 'odd' ? '盤中零股' : '整股'}・最新價限價 ROD）：${p.reason}`,
-        }).catch((e: unknown) => {
-            if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted) notify({ kind: 'err', title: '整零價差：補單未送出', body: e instanceof Error ? e.message : String(e) });
-            return false;
-        });
-        if (!ok) return;
-    }
+    // 補單：手動票券，依「下單確認」設定確認
+    const ok = await confirmOrderPlan('ticket', {
+        code: rec.contract.code,
+        name: rec.contract.name,
+        action: p.action,
+        price: orders[0]!.price,
+        priceLabel: levelsText(orders),
+        quantity,
+        unit: p.leg === 'odd' ? '股' : '張',
+        accountLabel: accountConfirmLabel(rec.account),
+        note: `整零價差補單（${p.leg === 'odd' ? '盤中零股' : '整股'}・最新價限價 ROD）：${p.reason}`,
+    }).catch((e: unknown) => {
+        if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted) notify({ kind: 'err', title: '整零價差：補單未送出', body: e instanceof Error ? e.message : String(e) });
+        return false;
+    });
+    if (!ok) return;
     if (!acceptHedge(rec.id, { version, leg, action, quantity, orders })) {
         notify({ kind: 'err', title: '整零價差：補單未送出', body: '確認期間缺口或環境已變更，這筆沒有送出，請依最新狀態重新確認' });
     }
