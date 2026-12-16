@@ -23,6 +23,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
+import { AiProviderOptions } from './ai-provider-options';
 import { TerminalDialog } from './terminal-dialog';
 import { cn } from '@/lib/utils';
 import {
@@ -792,18 +793,14 @@ export function ChartAiWorkspace({
                                 updatePrefs((prev) => ({ ...prev, provider: nextProvider }));
                             }}
                         >
-                            {(providersResp?.providers ?? [
+                            <AiProviderOptions providers={providersResp?.providers ?? [
                                 { id: 'agy', label: 'AGY (Antigravity CLI)', available: true },
                                 { id: 'codex', label: 'Codex CLI', available: false },
                                 { id: 'claude', label: 'Claude CLI', available: false },
                                 { id: 'gemini_api', label: 'Gemini API', available: false },
                                 { id: 'openai_api', label: 'OpenAI API', available: false },
                                 { id: 'anthropic_api', label: 'Claude API', available: false },
-                            ]).map((p) => (
-                                <SelectOption key={p.id} value={p.id}>
-                                    {p.available ? p.label : `${p.label}（未就緒）`}
-                                </SelectOption>
-                            ))}
+                            ]} />
                         </SelectControl>
                     </label>
 
