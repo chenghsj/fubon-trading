@@ -230,6 +230,28 @@ def test_decode_png_data_url_validation():
     assert too_big.value.status_code == 400
 
 
+@pytest.mark.parametrize(
+    ("focus", "present", "absent"),
+    [
+        ("overview", ["- 結構：", "- 等待：", "- 放棄："], ["- 賺賠：", "- 不做 1："]),
+        ("structure", ["- 結構：", "- 等待：", "- 放棄："], ["- 賺賠：", "- 不做 1："]),
+        ("entry_exit", ["- 結構：", "- 停損：", "- 賺賠：", "R 小於 1.5", "空間不足"], ["- 放棄：", "- 不做 1："]),
+        ("risk", ["- 不做 1：", "- 不做 3：", "- 洗盤：", "「可做」「減碼」「觀望」"], ["- 結構：", "- 等待：", "- 賺賠："]),
+    ],
+)
+def test_build_chart_prompt_output_shape_follows_focus(focus, present, absent):
+    req = ChartAnalysisRequest(
+        symbol="TMF", interval="15m", focus=focus,
+        candles=[ChartCandle.model_validate(c) for c in _sample_candles(25)],
+    )
+    _, user = build_chart_prompt(req)
+    spec = user.split("【輸出要求", 1)[1]
+    for text in present:
+        assert text in spec
+    for text in absent:
+        assert text not in spec
+
+
 def test_build_chart_prompt_includes_stats_indicators_drawings_and_instructions():
     candles = [ChartCandle.model_validate(c) for c in _sample_candles(25)]
     req = ChartAnalysisRequest(

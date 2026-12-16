@@ -116,7 +116,9 @@ def test_prompt_orders_the_analysis_for_every_focus(focus):
     req = request("5m", FLAT).model_copy(update={"focus": focus})
     system, user = build_chart_prompt(req, now=2_000_000_000)
     assert "結構 → 區間 → 進出場" in system
-    assert "- 結構：" in user and "- 區間：" in user and "- 動能：" in user
+    # 風險檢核的 direction 改列不做的理由；判讀順序仍與其他視角相同。
+    lines = ("- 不做 1：", "- 不做 2：", "- 不做 3：") if focus == "risk" else ("- 結構：", "- 區間：", "- 動能：")
+    assert all(line in user for line in lines)
 
 
 def test_shared_fixture_matches():
