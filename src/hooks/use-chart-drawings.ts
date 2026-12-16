@@ -228,6 +228,10 @@ export interface ChartDrawingsApi {
     setAnchor: (id: string, index: number, anchor: Partial<DrawingAnchor>) => void;
     // 斐波那契選項（比例、色帶、標籤、延伸、反轉…）
     setFib: (id: string, patch: Partial<FibOptions>) => void;
+    // 新斐波那契的預設樣式與選項（undefined＝內建）
+    fibDefault: DrawingSettings['fibDefault'];
+    saveFibDefault: (id: string) => void;
+    clearFibDefault: () => void;
     // AI 自動畫出／清除費波那契回撤（保留手動畫線與已鎖定物件）
     hasAiLevels: boolean;
     setAiLevels: SetChartLevels;
@@ -1004,7 +1008,8 @@ export function useChartDrawings(opts: {
                 if (!draft) {
                     // 第一點：下一點先跟第一點重合，之後跟著游標跑
                     lastHoverPt = pt;
-                    draftRef.current = { tool: armed, anchors: [anchor, { ...anchor }], style };
+                    const fib = armed === 'fib' ? stateRef.current.settings.fibDefault?.options : undefined;
+                    draftRef.current = { tool: armed, anchors: [anchor, { ...anchor }], style, ...(fib ? { fib } : {}) };
                     pushState();
                     return;
                 }
@@ -1017,7 +1022,7 @@ export function useChartDrawings(opts: {
                     return;
                 }
                 lastHoverPt = null;
-                finishCreate(withDrawingWriter(writer, () => addDrawing(key, draft.tool, fixed, draft.style)), before);
+                finishCreate(withDrawingWriter(writer, () => addDrawing(key, draft.tool, fixed, draft.style, { fib: draft.fib })), before);
                 return;
             }
 
@@ -1581,6 +1586,11 @@ export function useChartDrawings(opts: {
                 for (const t of tools) toolColors[t] = color;
                 next.toolColors = toolColors;
             }
+            // 已存斐波那契預設時，武裝 F 直接改樣式要改到那份預設，否則不會生效
+            const saved = current.settings.fibDefault;
+            if (saved && !targets.length && current.tool === 'fib') {
+                next.fibDefault = { ...saved, style: { ...saved.style, ...patch } };
+            }
             setDrawingSettings(next);
         },
         [tx],
@@ -1748,6 +1758,15 @@ export function useChartDrawings(opts: {
         [patchOne],
     );
 
+    const saveFibDefault = useCallback((id: string) => {
+        const d = getDrawings(stateRef.current.symbolKey).find((x) => x.id === id);
+        if (!d || d.tool !== 'fib') return;
+        setDrawingSettings({
+            fibDefault: { style: { ...d.style }, options: sanitizeFibOptions(d.fib) },
+        });
+    }, []);
+    const clearFibDefault = useCallback(() => setDrawingSettings({ fibDefault: undefined }), []);
+
     const setAiGroupFlag = useCallback((flag: 'locked' | 'hidden', value: boolean) => {
         tx(() => {
             const key = stateRef.current.symbolKey;
@@ -1834,7 +1853,11 @@ export function useChartDrawings(opts: {
                         name,
                         locked: true,
                         aiFib: true,
-                        fib: { ...defaultFibOptions(), extendRight: true },
+                        fib: {
+                            ...(curSettings.fibDefault?.options ?? defaultFibOptions()),
+                            extendRight: true,
+                            reverse: false,
+                        },
                     },
                 );
             });
@@ -2050,6 +2073,9 @@ export function useChartDrawings(opts: {
         setSelectedPrice,
         setAnchor,
         setFib,
+        fibDefault: settings.fibDefault,
+        saveFibDefault,
+        clearFibDefault,
         hasAiLevels,
         setAiLevels,
         setAiGroupFlag,

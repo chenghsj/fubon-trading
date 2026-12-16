@@ -259,6 +259,8 @@ export interface DrawingSettings {
     objectListWidth?: number;
     // 使用者挑過的線條不透明度；沒挑過依主題用 DEFAULT_LINE_OPACITY
     lineOpacity?: number;
+    // 使用者在設定視窗按「設為預設」存下的斐波那契樣式與選項；沒設就用內建
+    fibDefault?: { style: DrawingStyle; options: FibOptions };
 }
 
 export const OBJECT_LIST_MIN_WIDTH = 160;
@@ -289,7 +291,7 @@ type SettingRevisions = Partial<Record<keyof DrawingSettings, Revision>>;
 type SettingsView = { values: DrawingSettings; revisions: SettingRevisions };
 const SETTING_KEYS: (keyof DrawingSettings)[] = [
     'shareContinuousMonth', 'defaultStyle', 'toolColors', 'magnet',
-    'favorites', 'groupLast', 'objectListOpen', 'objectListWidth', 'lineOpacity',
+    'favorites', 'groupLast', 'objectListOpen', 'objectListWidth', 'lineOpacity', 'fibDefault',
 ];
 
 // 某個工具的下一個新物件樣式：使用者挑過的顏色優先，否則依主題取預設色
@@ -298,6 +300,7 @@ export function defaultStyleFor(
     tool: DrawingTool,
     mode: DrawingThemeMode,
 ): DrawingStyle {
+    if (tool === 'fib' && s.fibDefault) return { ...s.fibDefault.style };
     return {
         ...s.defaultStyle,
         color: s.toolColors[tool] ?? TOOL_DEFAULT_COLORS[mode][tool],
@@ -470,6 +473,14 @@ export function sanitizeSettings(v: unknown): DrawingSettings {
             : {}),
         ...(typeof o.lineOpacity === 'number' && Number.isFinite(o.lineOpacity)
             ? { lineOpacity: clampOpacity(o.lineOpacity, 1) }
+            : {}),
+        ...(o.fibDefault && typeof o.fibDefault === 'object'
+            ? {
+                  fibDefault: {
+                      style: sanitizeStyle((o.fibDefault as Record<string, unknown>).style, TOOL_DEFAULT_COLORS.dark.fib),
+                      options: sanitizeFibOptions((o.fibDefault as Record<string, unknown>).options),
+                  },
+              }
             : {}),
     };
 }

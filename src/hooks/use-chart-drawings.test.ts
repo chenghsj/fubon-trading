@@ -19,6 +19,7 @@ import {
     duplicateDrawing,
     getDrawingSettings,
     getDrawings,
+    flushDrawingSettings,
     flushDrawingWrites,
     reloadDrawingsFromStorage,
     takeDrawingNotices,
@@ -26,6 +27,8 @@ import {
     writeDrawingJournal,
     type Drawing,
 } from '../lib/chart-drawings';
+import { defaultFibOptions } from '../lib/chart-drawing-fib';
+import type { DrawingAnchor } from '../lib/chart-drawings';
 import type { ContractBase } from '../lib/types/contract';
 import { useHotkeys } from './use-hotkeys';
 import { AXIS_LABEL_H, axisLabelBox } from '../lib/chart-drawing-layer';
@@ -2730,6 +2733,52 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         await act(async () => api().undo());
         expect(api().hasAiFib).toBe(true);
         expect(api().drawings.find((d) => d.id === ai2!.id)?.locked).toBe(true);
+    });
+});
+
+describe('斐波那契預設值', () => {
+    const anchors = [{ time: 1000, price: 24900 }, { time: 1120, price: 25050 }] as [DrawingAnchor, DrawingAnchor];
+    const style = { color: '#a23ab5', width: 0.5, dash: 'dashed' as const, fillOpacity: 0.08, opacity: 0.6 };
+    async function mountApi() {
+        let api!: ChartDrawingsApi;
+        await mount({ receive: (v) => { api = v; }, tradeArmed: false, onEnterDrawingMode: () => {} });
+        return () => api;
+    }
+
+    it('saves style and options, uses them for new fibs, persists, and can be cleared', async () => {
+        const api = await mountApi();
+        const key = api().symbolKey;
+        const options = { ...defaultFibOptions(), bandOpacity: 0.3, labelH: 'right' as const };
+        let id = '';
+        act(() => { id = addDrawing(key, 'fib', anchors, style, { fib: options })!.id; });
+        act(() => api().saveFibDefault(id));
+        expect(api().fibDefault).toEqual({ style, options });
+
+        let ai: Drawing | null = null;
+        act(() => { ai = api().applyAiFib(anchors); });
+        expect(ai!.style).toEqual(style);
+        expect(ai!.fib).toEqual({ ...options, extendRight: true });
+
+        flushDrawingSettings();
+        const raw = JSON.parse(localStorage.getItem('sj-pro-chart-drawing-settings') ?? 'null');
+        expect(raw?.fibDefault).toEqual({ style, options });
+
+        act(() => api().clearFibDefault());
+        expect(api().fibDefault).toBeUndefined();
+        flushDrawingSettings();
+        expect(JSON.parse(localStorage.getItem('sj-pro-chart-drawing-settings')!).fibDefault).toBeUndefined();
+    });
+
+    it('style changes while the fib tool is armed update the saved default', async () => {
+        const api = await mountApi();
+        let id = '';
+        act(() => { id = addDrawing(api().symbolKey, 'fib', anchors, style)!.id; });
+        act(() => api().saveFibDefault(id));
+        act(() => api().select(null));
+        act(() => api().setTool('fib'));
+        act(() => api().applyStyle({ width: 3 }));
+        expect(api().fibDefault!.style).toEqual({ ...style, width: 3 });
+        expect(api().style.width).toBe(3);
     });
 });
 

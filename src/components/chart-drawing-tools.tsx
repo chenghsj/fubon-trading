@@ -94,6 +94,7 @@ import {
     MAX_FIB_LEVELS,
     tokenForValue,
     type FibLevel,
+    sanitizeFibOptions,
     type FibOptions,
 } from '../lib/chart-drawing-fib';
 import * as styles from './chart-drawing-tools.css';
@@ -917,6 +918,12 @@ export function DrawingSettingsDialog({
             const diff = Object.fromEntries(Object.entries(patch).filter(([k, v]) => JSON.stringify(fib[k as keyof FibOptions]) !== JSON.stringify(v)));
             if (Object.keys(diff).length) sourceApi.setFib(id, diff);
         },
+        saveFibDefault: (id) => {
+            if (!invalidated.current) sourceApi.saveFibDefault(id);
+        },
+        clearFibDefault: () => {
+            if (!invalidated.current) sourceApi.clearFibDefault();
+        },
     };
     // Esc 關閉：入 modal stack（preventDefault），不算進 Esc×2 全部刪單。
     // 輸入框裡的 Esc 是還原輸入（輸入框自己處理），不關視窗
@@ -1085,6 +1092,9 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
     const fib = fibOptionsOf(drawing);
     const set = (patch: Partial<FibOptions>) => api.setFib(drawing.id, patch);
     const locked = drawing.locked;
+    const isFibDefault = !!api.fibDefault
+        && JSON.stringify(api.fibDefault.options) === JSON.stringify(sanitizeFibOptions(fib))
+        && (['color', 'width', 'dash', 'opacity', 'fillOpacity'] as const).every((k) => api.fibDefault!.style[k] === drawing.style[k]);
     const [colorFor, setColorFor] = useState<{ index: number; anchor: HTMLElement } | null>(null);
     const [newValue, setNewValue] = useState('');
     const setLevel = (index: number, patch: Partial<FibLevel>) =>
@@ -1200,7 +1210,7 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
                         <Button size="compact" variant="ghost"
                             className={styles.chip.normal}
                             disabled={locked}
-                            onClick={() => set({ levels: defaultFibLevels() })}
+                            onClick={() => set({ levels: api.fibDefault?.options.levels ?? defaultFibLevels() })}
                         >
                             還原預設
                         </Button>
@@ -1264,6 +1274,22 @@ function FibSection({ api, drawing }: { api: ChartDrawingsApi; drawing: Drawing 
                 </Label>
             </span>
             <span className={styles.hint}>預設終點＝0、起點＝1；反轉後起點＝0。標籤放在回撤範圍外側，延伸到圖表邊緣時改貼畫面內緣。</span>
+            <span className={styles.row}>
+                <span className={styles.label}>新畫預設</span>
+                <Button size="compact" variant="ghost"
+                    className={styles.chip.normal}
+                    disabled={isFibDefault}
+                    onClick={() => api.saveFibDefault(drawing.id)}
+                >
+                    {isFibDefault ? '已設為預設' : '設為預設'}
+                </Button>
+                {api.fibDefault && (
+                    <Button size="compact" variant="ghost" className={styles.chip.normal} onClick={api.clearFibDefault}>
+                        恢復內建預設
+                    </Button>
+                )}
+            </span>
+            <span className={styles.hint}>把目前的顏色、線條、比例與標籤存成之後新畫斐波那契的樣式，不會改動已畫好的物件。</span>
 
             {colorFor && fib.levels[colorFor.index] && (
                 <Popover anchor={colorFor.anchor} label='比例顏色' onClose={() => setColorFor(null)} onInteraction={api.onInteraction}>
