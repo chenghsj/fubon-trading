@@ -669,7 +669,7 @@ describe('ChartAiDialog', () => {
         expect((await screen.findByRole('status')).textContent).toContain('已清除圖表上的 AI 費波那契');
     });
 
-    it('runs structure analysis and auto-applies Fibonacci when AI 畫費波那契 is clicked, or warns when missing', async () => {
+    it('AI 畫費波那契 keeps the chosen focus, reuses the current result, and re-runs only for a new question', async () => {
         const user = userEvent.setup();
         const fibProposal: ChartAiFibProposal = {
             trend: 'down',
@@ -679,22 +679,59 @@ describe('ChartAiDialog', () => {
         };
         mocks.requestAnalysis
             .mockResolvedValueOnce(makeResponse({ fib_retracement: fibProposal }))
+            .mockResolvedValueOnce(makeResponse({ fib_retracement: fibProposal }))
             .mockResolvedValueOnce(makeResponse({ fib_retracement: null }));
         const onApplyFib = vi.fn(() => true);
 
         render(<Harness onApplyFib={onApplyFib} />);
         await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        await user.click(screen.getByRole('button', { name: '進出場' }));
 
         await user.click(screen.getByRole('button', { name: 'AI 畫費波那契' }));
         await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
-        expect(mocks.requestAnalysis.mock.calls[0]![0]).toMatchObject({ focus: 'structure' });
+        expect(mocks.requestAnalysis.mock.calls[0]![0]).toMatchObject({ focus: 'entry_exit', custom_prompt: '' });
         expect(onApplyFib).toHaveBeenCalledWith(fibProposal);
         expect((await screen.findByRole('status')).textContent).toContain('已於圖表畫出 AI 費波那契');
 
+        // Same result, no new question: draw it again without another AI call.
+        await user.click(screen.getByRole('button', { name: 'AI 畫費波那契' }));
+        expect(onApplyFib).toHaveBeenCalledTimes(2);
+        expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('status').textContent).toContain('沿用目前的分析結果');
+        expect(screen.getByRole('status').textContent).toContain('「重新分析」');
+        expect(screen.getByRole('button', { name: '重新分析' })).toBeDefined();
+
+        // A different focus means a different reading: run it again.
+        await user.click(screen.getByRole('button', { name: '型態結構' }));
         await user.click(screen.getByRole('button', { name: 'AI 畫費波那契' }));
         await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(2));
-        expect(onApplyFib).toHaveBeenCalledTimes(1);
+        expect(mocks.requestAnalysis.mock.calls[1]![0]).toMatchObject({ focus: 'structure' });
+        await waitFor(() => expect(onApplyFib).toHaveBeenCalledTimes(3));
+
+        // A question the current result never saw needs a fresh analysis.
+        await user.type(screen.getByRole('textbox', { name: '補充分析問題' }), '這波反彈到哪？');
+        await user.click(screen.getByRole('button', { name: 'AI 畫費波那契' }));
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(3));
+        expect(mocks.requestAnalysis.mock.calls[2]![0]).toMatchObject({
+            focus: 'structure',
+            custom_prompt: '這波反彈到哪？',
+        });
+        expect(onApplyFib).toHaveBeenCalledTimes(3);
         expect((await screen.findByRole('status')).textContent).toContain('未回傳明確的費波那契波段起訖點');
+    });
+
+    it('shows the answer to the user question above the summary', async () => {
+        const user = userEvent.setup();
+        mocks.requestAnalysis.mockResolvedValueOnce(makeResponse({
+            summary: { ...structured, answer: '尚待確認：收盤站上 **37,300** 才算突破。' },
+        }));
+        render(<Harness />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
+        const answer = await screen.findByTestId('chart-ai-answer');
+        expect(answer.textContent).toContain('提問回答');
+        expect(answer.textContent).toContain('尚待確認：收盤站上 37,300 才算突破。');
     });
 
     it('auto-saves analysis by default, supports star/note updates, and allows manual save when autoSave is off', async () => {
