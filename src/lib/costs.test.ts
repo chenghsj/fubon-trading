@@ -55,8 +55,7 @@ describe('legacy settings migration', () => {
 
 describe('cost settings store', () => {
     let saved: Map<string, string>;
-    const current = vi.hoisted(() => ({ info: { broker: 'fubon', mode: 'paper' } as { broker: string; mode: string } }));
-    vi.mock('./server-info-store', () => ({ knownServerInfo: () => current.info }));
+    const current = { info: { broker: 'fubon', mode: 'paper' } };
     beforeEach(() => {
         vi.resetModules(); saved = new Map();
         current.info = { broker: 'fubon', mode: 'paper' };
@@ -104,19 +103,19 @@ describe('cost settings store', () => {
     it('sends saved or default per-product costs to paper orders only', async () => {
         const costs = await import('./costs');
         costs.setFeePerSide('TMF', 12, 'statement');
-        expect(costs.paperCostPayload({ code: 'TMFK6', security_type: 'FUT' })).toEqual({ paper_cost: { fee_per_side: 12, tax_rate: .00002, fee_source: 'statement' } });
-        expect(costs.paperCostPayload({ code: 'MXFK6', security_type: 'FUT' })).toEqual({ paper_cost: { fee_per_side: 14, tax_rate: .00002, fee_source: 'assumed' } });
+        expect(costs.paperCostPayload({ code: 'TMFK6', security_type: 'FUT' }, current.info)).toEqual({ paper_cost: { fee_per_side: 12, tax_rate: .00002, fee_source: 'statement' } });
+        expect(costs.paperCostPayload({ code: 'MXFK6', security_type: 'FUT' }, current.info)).toEqual({ paper_cost: { fee_per_side: 14, tax_rate: .00002, fee_source: 'assumed' } });
         costs.setFeePerSide('TXF', 18, 'manual');
-        expect(costs.paperCostPayload({ code: 'TXFK6', security_type: 'FUT' }).paper_cost).toMatchObject({ fee_per_side: 18, fee_source: 'assumed' });
+        expect(costs.paperCostPayload({ code: 'TXFK6', security_type: 'FUT' }, current.info).paper_cost).toMatchObject({ fee_per_side: 18, fee_source: 'assumed' });
         for (const mode of ['sandbox', 'live', 'demo']) {
             current.info.mode = mode;
-            expect(costs.paperCostPayload({ code: 'TMFK6', security_type: 'FUT' })).toEqual({});
+            expect(costs.paperCostPayload({ code: 'TMFK6', security_type: 'FUT' }, current.info)).toEqual({});
         }
         current.info = { broker: 'shioaji', mode: 'paper' };
-        expect(costs.paperCostPayload({ code: 'TMFK6', security_type: 'FUT' })).toEqual({});
+        expect(costs.paperCostPayload({ code: 'TMFK6', security_type: 'FUT' }, current.info)).toEqual({});
         current.info = { broker: 'fubon', mode: 'paper' };
-        expect(costs.paperCostPayload({ code: '2330', security_type: 'STK' })).toEqual({});
-        expect(costs.paperCostPayload({ code: 'TXO12345K6', security_type: 'OPT' })).toEqual({});
+        expect(costs.paperCostPayload({ code: '2330', security_type: 'STK' }, current.info)).toEqual({});
+        expect(costs.paperCostPayload({ code: 'TXO12345K6', security_type: 'OPT' }, current.info)).toEqual({});
     });
     it('builds the round-trip trade review payload from the same settings', async () => {
         const costs = await import('./costs');

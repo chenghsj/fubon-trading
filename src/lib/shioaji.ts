@@ -936,7 +936,7 @@ export function placeFuturesOrder(
     return sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: orderableKey(contract),
         futures_order: { ...order, account: selected },
-        ...paperCostPayload(contract),
+        ...paperCostPayload(contract, knownServerInfo()),
     }, selected, opts).then(ensureAccepted).then(trade => observeTradeResponse(trade, selected));
 }
 

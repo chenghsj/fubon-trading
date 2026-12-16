@@ -4,7 +4,6 @@
 
 import { useSyncExternalStore } from 'react';
 import type { ContractInfo } from './types/contract';
-import { knownServerInfo } from './server-info-store';
 
 // ---- 期貨手續費設定 ----
 
@@ -202,9 +201,12 @@ export function futuresTaxRate(contract: ContractInfo | string): number {
     return INDEX_FUTURES_TAX_RATE;
 }
 
-/** Fubon paper 端點才附上本機成本；券商委託不帶。每張單在後端凍結這份成本。 */
-export function paperCostPayload(contract: { code: string; security_type: string | null }) {
-    const info = knownServerInfo(), product = contract.code.slice(0, 3);
+/**
+ * Fubon paper 端點才附上本機成本；券商委託不帶。每張單在後端凍結這份成本。
+ * 伺服器資訊由呼叫端傳入，讓本模組不依賴 server-info-store（研究 Worker 也載入本模組）。
+ */
+export function paperCostPayload(contract: { code: string; security_type: string | null }, info: { broker?: string; mode?: string } | null | undefined) {
+    const product = contract.code.slice(0, 3);
     if (info?.broker !== 'fubon' || info.mode !== 'paper' || contract.security_type !== 'FUT' || !isIndexFuture(product)) return {};
     const settings = getCostSettings(), setting = feeSetting(product, settings);
     return { paper_cost: { fee_per_side: setting.perSide, tax_rate: futuresTaxRateSetting(settings), fee_source: setting.source === 'statement' ? 'statement' as const : 'assumed' as const } };
