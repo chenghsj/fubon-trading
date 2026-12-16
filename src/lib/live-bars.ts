@@ -5,7 +5,7 @@
 // 多筆成交只會通知最後一筆。quote store 另記累計真實成交量
 // `tradeVolume {epoch,total}`，消費端以前後兩次通知的差分得到「這次通知
 // 涵蓋的成交量」；只看 `tick.volume` 會漏掉被合併的那幾筆。指數的分鐘成交金額
-// 同理：store 記 `indexAmount {epoch,total}`，以 createIndexAmountDelta 取差分。
+// 同理：store 以 AmountSum 增量記 `indexAmount {epoch,total}`，以 createIndexAmountDelta 取差分。
 import { appendTrade } from './chart-minute-history';
 import { isDaySessionTick } from './intraday-session';
 import type { Candle } from './types/market';
@@ -86,7 +86,7 @@ export function createTradeVolumeDelta(): TradeVolumeDelta {
 }
 
 /**
- * 指數累計成交金額差分：這次通知涵蓋的 quote_idx amount 合計。
+ * 指數累計成交金額差分：這次通知涵蓋的成交金額（store 以 AmountSum 增量累計）。
  * 換商品、store 重建時同 createTradeVolumeDelta，退回這一筆自己的 amount。
  */
 export function createIndexAmountDelta(): TradeVolumeDelta {

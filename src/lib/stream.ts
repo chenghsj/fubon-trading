@@ -47,9 +47,10 @@ export interface QuoteState {
     flashSeq: number; // bumps only on real trades (not simtrade/bidask)
     // 累計的真實成交量：通知會合併多筆 tick，消費端用差分算量。epoch 在 store 重建時換新
     tradeVolume?: { epoch: number; total: number };
-    // 指數的累計成交金額（逐筆 quote_idx 的 amount 加總）：同一次通知可能合併好幾筆指數更新，
-    // 只看最後一筆的 index.amount 會漏掉前面幾筆。epoch 規則同 tradeVolume
-    indexAmount?: { epoch: number; total: number };
+    // 指數的累計成交金額：同一次通知可能合併好幾筆指數更新，只看最後一筆的 index.amount
+    // 會漏掉前面幾筆。total 以 AmountSum 的增量累加（見 nextIndexAmount），sum 是上一筆
+    // 採用的 AmountSum。epoch 規則同 tradeVolume
+    indexAmount?: { epoch: number; total: number; sum?: number };
 }
 
 // tradeVolume 與 indexAmount 共用的 epoch 計數器：只求每次 store 重建都拿到沒用過的值
@@ -333,6 +334,41 @@ export function normalizeIndexQuote(raw: string): SseIndexQuote {
     };
 }
 
+const finiteOrUndefined = (value: string | undefined) => {
+    const number = value === undefined || value === '' ? NaN : Number(value);
+    return Number.isFinite(number) ? number : undefined;
+};
+
+/**
+ * 指數累計成交金額的下一個狀態。以上游累計的 AmountSum 為準：增量 = 這筆 AmountSum − 上一筆，
+ * 重送同一筆得 0、只帶 AmountSum 不帶 Amount 的更新也算得到，且不依賴 Amount 的語意。
+ * 退回單筆 Amount 的情況：沒有 AmountSum（或不是數字）、store 裡第一筆、AmountSum 變小
+ * （視為上游重設）。沒有 AmountSum 時把 Amount 推進 sum，下一筆有 AmountSum 時不會重複算。
+ * 代價：SSE 中斷期間漏收的金額，會在恢復後第一筆的增量裡一次算進當下那一分鐘。
+ */
+function nextIndexAmount(prev: QuoteState['indexAmount'], index: SseIndexQuote): QuoteState['indexAmount'] {
+    const own = finiteOrUndefined(index.amount);
+    const sum = finiteOrUndefined(index.amount_sum);
+    const ownAmount = own !== undefined && own > 0 ? own : 0;
+    let increment: number;
+    let nextSum: number | undefined;
+    if (sum !== undefined) {
+        const diff = prev?.sum !== undefined ? sum - prev.sum : undefined;
+        increment = diff !== undefined && diff >= 0 ? diff : ownAmount;
+        nextSum = sum;
+    } else {
+        // 沒有 AmountSum 也沒有 Amount：這筆不帶金額，什麼都不動
+        if (own === undefined) return prev;
+        increment = ownAmount;
+        nextSum = prev?.sum !== undefined ? prev.sum + ownAmount : undefined;
+    }
+    return {
+        epoch: prev?.epoch ?? ++tradeVolumeEpoch,
+        total: (prev?.total ?? 0) + increment,
+        ...(nextSum !== undefined ? { sum: nextSum } : {}),
+    };
+}
+
 function handleIndexQuote(raw: string) {
     const index = normalizeIndexQuote(raw);
     if (!index.code || !Number.isFinite(Number(index.close))) return;
@@ -346,10 +382,7 @@ function handleIndexQuote(raw: string) {
             : close > previousClose
               ? 1
               : -1;
-    const amount = Number(index.amount);
-    const indexAmount = Number.isFinite(amount) && amount > 0
-        ? { epoch: prev?.indexAmount?.epoch ?? ++tradeVolumeEpoch, total: (prev?.indexAmount?.total ?? 0) + amount }
-        : prev?.indexAmount;
+    const indexAmount = nextIndexAmount(prev?.indexAmount, index);
     quotes.set(index.code, {
         ...runningTotals(prev),
         ...(indexAmount ? { indexAmount } : {}),

@@ -134,3 +134,32 @@ it('a coalesced notification carries every index update into the minute amount',
     expect(delta.take('IX0001', notified[2])).toBe(0);
     expect(notified[2]!.indexAmount).toEqual(merged.indexAmount);
 });
+
+// 指數累計金額以 AmountSum 增量為準：不依賴 Amount 是不是「單筆金額」
+it('index amount follows AmountSum: resends, missing Amount, missing AmountSum, and resets', async () => {
+    const stream = await import('./stream');
+    const { createIndexAmountDelta } = await import('./live-bars');
+    stream.ensureStream();
+    m.options!.onOwn();
+    const source = FakeEventSource.last!;
+    const delta = createIndexAmountDelta();
+    const next = async (payload: Record<string, unknown>) => {
+        source.emit('quote_idx', payload);
+        await vi.advanceTimersByTimeAsync(60);
+        return delta.take('IX0001', stream.getQuote('IX0001'));
+    };
+
+    expect(await next(quoteIdx('13:20:00.000000', '46822.08', '1230000000', '644150000000'))).toBe(1_230_000_000);
+    // 重連 resubscribeAll 後重送同一筆 quote_idx：AmountSum 沒變，不重複計入
+    expect(await next(quoteIdx('13:20:00.000000', '46822.08', '1230000000', '644150000000'))).toBe(0);
+    // AmountSum 增加但沒有 Amount（或 Amount 為 0）：仍以增量計入
+    expect(await next({ ...quoteIdx('13:20:05.000000', '46823.10', '0', '644950000000'), Amount: undefined })).toBe(800_000_000);
+    expect(await next(quoteIdx('13:20:10.000000', '46824.55', '0', '645450000000'))).toBe(500_000_000);
+    // 沒有 AmountSum：退回這一筆的 Amount
+    expect(await next({ ...quoteIdx('13:20:15.000000', '46821.90', '300000000', '0'), AmountSum: undefined })).toBe(300_000_000);
+    // 下一筆又帶 AmountSum：上一筆的 Amount 已推進基準，不會重算（645.45+3+2=645.95 億）
+    expect(await next(quoteIdx('13:20:20.000000', '46821.00', '200000000', '645950000000'))).toBe(200_000_000);
+    // AmountSum 變小：視為上游重設，取這一筆的 Amount，之後從新的 AmountSum 繼續差分
+    expect(await next(quoteIdx('08:59:55.000000', '46900.00', '400000000', '400000000'))).toBe(400_000_000);
+    expect(await next(quoteIdx('09:00:00.000000', '46910.00', '700000000', '1100000000'))).toBe(700_000_000);
+});
