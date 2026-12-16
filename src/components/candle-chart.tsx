@@ -1,3 +1,5 @@
+import { ZoneLayer, type ZoneLayerItem } from '../lib/chart-zone-layer';
+import { msUntilClosed } from '../lib/chart-structures';
 import { Button } from '@/components/ui/button';
 import { isFubonBroker, FUBON_AUTOMATION_UNAVAILABLE } from '../lib/fubon-support';
 import { brokerExitBlock, planBrokerExit } from '../lib/broker-exit';
@@ -1428,6 +1430,19 @@ export function CandleChart({
     // indicator instances → chart series: overlays on the main pane,
     // every oscillator instance in its own sub-pane (lightweight-charts v5)
     const instancesKey = JSON.stringify(instances);
+    // Zones skip the forming bar, which can close without any new data arriving.
+    const [zoneTick, setZoneTick] = useState(0);
+    useEffect(() => {
+        const last = barsRef.current.at(-1);
+        const hasZones = instances.some(i => !i.hidden && DEF_BY_TYPE.get(i.type)?.zones
+            && (!i.visibleTf || i.visibleTf.includes(tf.minutes)));
+        if (!last || !hasZones) return;
+        const delay = msUntilClosed(last, tf.minutes, Date.now());
+        if (delay <= 0) return;
+        // setTimeout overflows past 2^31-1 ms; a capped timer re-arms itself.
+        const timer = setTimeout(() => setZoneTick(v => v + 1), Math.min(delay, 2_147_483_647));
+        return () => clearTimeout(timer);
+    }, [dataVersion, instancesKey, tf.minutes, zoneTick]);
     useEffect(() => {
         const chart = chartRef.current;
         if (!chart) return;
@@ -1506,6 +1521,31 @@ export function CandleChart({
             }
             const pane = def.category === 'pane' ? paneIdx++ : 0;
             if (pane > 0) paneAssign.set(inst.id, pane);
+            if (def.zones) {
+                const zones = def.zones(bars, params, tf.minutes);
+                const items: ZoneLayerItem[] = def.outputs.flatMap((o) => {
+                    const st = outputStyle(inst, def, o.key);
+                    if (!st.visible) return [];
+                    return (zones[o.key] ?? []).map((zone) => ({
+                        zone, label: o.label, color: st.color, opacity: st.opacity,
+                        width: st.width, dashed: o.border === 'dashed',
+                    }));
+                });
+                if (items.length > 0) {
+                    // Invisible anchor on the candle price scale; it only
+                    // supplies price → pixel conversion for the primitive.
+                    const anchor = chart.addSeries(LineSeries, {
+                        lineVisible: false,
+                        crosshairMarkerVisible: false,
+                        priceLineVisible: false,
+                        lastValueVisible: false,
+                        autoscaleInfoProvider: () => null,
+                    });
+                    anchor.setData(toLineData(bars.map(b => ({ time: b.time, value: b.close }))));
+                    anchor.attachPrimitive(new ZoneLayer(items));
+                    indSeriesRef.current.push(anchor as ISeriesApi<'Line' | 'Histogram'>);
+                }
+            }
             let firstSeries: ISeriesApi<'Line' | 'Histogram'> | null = null;
             const liveOutputs: ((out: Record<string, IndicatorPoint[]>, time: number) => boolean)[] = [];
             const metas: {
@@ -1898,7 +1938,7 @@ export function CandleChart({
             paneRoRef.current?.disconnect();
             paneRoRef.current = null;
         };
-    }, [dataVersion, instancesKey, themeKey, tf.minutes, customVer, paneInfoHeight, includeIndicatorsInScale]);
+    }, [dataVersion, zoneTick, instancesKey, themeKey, tf.minutes, customVer, paneInfoHeight, includeIndicatorsInScale]);
 
     const commitInstances = (list: IndicatorInstance[]) => {
         if (panelService && panelId && panelState) {

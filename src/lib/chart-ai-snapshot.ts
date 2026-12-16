@@ -186,7 +186,8 @@ function buildIndicatorSnapshots(
         if (inst.hidden) continue;
         if (inst.visibleTf && !inst.visibleTf.includes(tfMinutes)) continue;
         const def = DEF_BY_TYPE.get(inst.type);
-        if (!def) continue;
+        // Zone indicators have no series values; the server computes FVG / OB itself.
+        if (!def || def.zones) continue;
 
         const params: Record<string, number> = {};
         for (const p of def.params) {

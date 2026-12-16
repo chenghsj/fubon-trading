@@ -18,6 +18,7 @@ from typing import Any, Callable, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .chart_structures import Zone, detect_fvgs, detect_order_blocks, nearest_zones
 from .mapping import TAIPEI as TAIPEI_TZ
 
 MAX_CANDLES = 240
@@ -563,6 +564,43 @@ def _is_forming(bar: ChartCandle, interval: str, now: float) -> bool:
     return bar.time > wall_clock
 
 
+def _is_open_period(bar: ChartCandle, interval: str, now: float) -> bool:
+    """Daily, weekly and monthly bars are labelled by the first day of their period."""
+    wall_clock = now + TAIPEI_TZ.utcoffset(None).total_seconds()
+    if interval == "1D":
+        return bar.time + 86400 > wall_clock
+    if interval == "1W":
+        return bar.time + 7 * 86400 > wall_clock
+    if interval == "1M":
+        start = datetime.fromtimestamp(bar.time, tz=timezone.utc)
+        end = datetime(start.year + start.month // 12, start.month % 12 + 1, 1, tzinfo=timezone.utc)
+        return end.timestamp() > wall_clock
+    return False
+
+
+def _structure_zone_section(
+    csv_bars: list[ChartCandle],
+    closed_bars: list[ChartCandle],
+    atr14: float | None,
+    interval: str,
+    multi_year: bool,
+) -> str:
+    def line(name: str, zone: Zone, touched: str, untouched: str) -> str:
+        side = "多方" if zone.side == "bull" else "空方"
+        when = _format_timestamp(closed_bars[zone.index].time, interval, multi_year)
+        state = touched if zone.touched else untouched
+        return f"- {side} {name} {_fmt_num(zone.bottom)}–{_fmt_num(zone.top)}（#{zone.index} · {when} · {state}）"
+
+    price = csv_bars[-1].close
+    atr = atr14 or 0.0
+    lines = ["【價格結構區間（系統依已收完 K 棒計算，各列離現價最近的幾筆）】"]
+    fvgs = nearest_zones(detect_fvgs(closed_bars, atr), price)
+    lines += [line("FVG", z, "部分回補，區間為剩餘缺口", "未回補") for z in fvgs] or ["- FVG：無符合條件的區間"]
+    obs = nearest_zones(detect_order_blocks(closed_bars, atr), price)
+    lines += [line("OB", z, "已回測、未失效", "未回測") for z in obs] or ["- OB：無符合條件的區間"]
+    return "\n".join(lines)
+
+
 def build_chart_prompt(
     req: ChartAnalysisRequest,
     *,
@@ -590,7 +628,10 @@ def build_chart_prompt(
         "收盤站上區間上緣視為突破，空方劇本失效。僅觸及、留上影線或未收完的 K 棒都不算受阻，也不可用「或」繞過收盤確認。支撐區做多對稱處理。\n"
         "7. 均線或斐波位於現價上方只代表潛在壓力，不可單憑「價格低於均線」判定偏空（均線落後，V 轉時會全部壓在上方）。"
         "急跌後已出現長下影、低點墊高或連續收高時，bias 優先給 neutral，short_plan 寫觀望與重新評估的條件。急漲後做多對稱處理。\n"
-        "8. 標示為「未確認」的轉折點只是目前為止的極值，趨勢可能仍在延續，不可當成已形成的頭部壓力或底部支撐。"
+        "8. 標示為「未確認」的轉折點只是目前為止的極值，趨勢可能仍在延續，不可當成已形成的頭部壓力或底部支撐。\n"
+        "9. 依「結構 → 區間 → 進出場」的順序判讀：先由波段轉折點判斷趨勢結構，再挑出離現價最相關的支撐壓力區間，最後才寫做多做空條件，三者不可互相矛盾。\n"
+        "10. FVG 與 OB 只能引用【價格結構區間】列出的項目，不可自行從 K 棒或截圖另找或改動邊界；列為無就不要提。"
+        "它們是觀察區間，單獨碰到不構成進場訊號，仍須符合第 6 條的收盤確認。"
     )
 
     sections: list[str] = []
@@ -724,6 +765,11 @@ def build_chart_prompt(
             )
     sections.append("\n".join(stat_lines))
 
+    if csv_bars:
+        open_bar = forming or _is_open_period(csv_bars[-1], req.interval, now)
+        closed_bars = csv_bars[:-1] if open_bar else csv_bars
+        sections.append(_structure_zone_section(csv_bars, closed_bars, stats["atr14"], req.interval, multi_year))
+
     if req.higher_timeframes:
         htf_lines = ["【高時框脈絡（輔助判斷大格局與影線壓力／支撐）】"]
         for htf in req.higher_timeframes[:3]:
@@ -807,7 +853,7 @@ def build_chart_prompt(
         "```json\n"
         "{\n"
         '  "bias": "bullish | bearish | neutral",\n'
-        '  "direction": "一句話結論\\n- 依據一\\n- 依據二",\n'
+        '  "direction": "一句話結論\\n- 結構：高低點怎麼走\\n- 區間：最關鍵的支撐或壓力\\n- 動能：量價或指標狀態",\n'
         '  "short_plan": "- 等待：反彈到哪個價位\\n- 進場：哪個週期收盤收在什麼價位之下\\n- 放棄：出現什麼情況就不空",\n'
         '  "long_plan": "- 等待：回測到哪個價位\\n- 進場：哪個週期收盤收在什麼價位之上\\n- 放棄：出現什麼情況就不多",\n'
         '  "short_target": "空方目標與依據，無依據留空",\n'
@@ -828,7 +874,8 @@ def build_chart_prompt(
         "  }\n"
         "}\n"
         "```\n"
-        "direction：第一行是 15 字內的白話結論，接著最多 3 行「- 」依據，每行 25 字內。偏多、偏空、震盪都可以，勿預設方向。\n"
+        "direction：第一行是 15 字內的白話結論，接著固定三行「- 結構／- 區間／- 動能」，每行 30 字內。偏多、偏空、震盪都可以，勿預設方向。\n"
+        "short_plan、long_plan 的等待與放棄價位，優先對齊 direction 提到的區間；區間來自 FVG 或 OB 時寫出名稱，例如「回測 **多方 OB 22,950–23,010**」，levels 的 label 也一樣。\n"
         "short_plan、long_plan：固定三行「- 等待／- 進場／- 放棄」，每行 30 字內；不建議操作時改成兩行「- 觀望：原因」「- 再評估：條件」。"
         "不要把多個條件用「且」「或」「；」串成長句。short_target、long_target 只寫目標價和成立前提，一行。"
         "文字中的價位加千分位逗號，保留原始精度。\n"
