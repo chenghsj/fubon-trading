@@ -551,6 +551,12 @@ export const switchRow = style({
     padding: '1px 0',
 });
 
+/** 開關名稱旁的短註記（例如被強制鎖定的原因）。 */
+export const switchNote = style({
+    fontSize: '0.66rem',
+    color: vars.color.mutedForeground,
+});
+
 export const switchLabel = style({
     display: 'flex',
     alignItems: 'center',
