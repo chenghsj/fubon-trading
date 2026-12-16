@@ -61,6 +61,7 @@ import * as styles from './bottom-dock.css';
 import * as panel from './panel.css';
 import { useOpenOrdersTabRequest } from '../lib/dock-events';
 import { useServerInfo } from '../lib/server-info-store';
+import { brokerCapabilities } from '../lib/broker-capabilities';
 import { FubonAccountQuery, type SharedNativeQuery } from './fubon-api-panel';
 import { PnlPanel } from './pnl-panel';
 
@@ -104,7 +105,8 @@ export function BottomDock({
     const portfolio = useTradingState();
     const [tab, setTab] = useState<TabKey>('positions');
     const info = useServerInfo();
-    const brokerAvailable = info?.broker === 'fubon' && info.native_panel_api === 1;
+    const caps = brokerCapabilities(info);
+    const brokerAvailable = caps.nativePanels;
     const [source, setSource] = useState<Source>('local');
     const broker = brokerAvailable && source === 'broker';
     const [brokerMarket, setBrokerMarket] = useState<BrokerMarket>('F');
@@ -275,7 +277,7 @@ export function BottomDock({
             {brokerAvailable && (
                 <div className={styles.filters}>
                     <span className={styles.ctrlGroup} role='group' aria-label='資料來源'>
-                        {([['local', MODE_LABELS[info.mode ?? ''] ?? '目前模式'], ['broker', '富邦券商']] as const).map(([key, label]) => (
+                        {([['local', MODE_LABELS[info?.mode ?? ''] ?? '目前模式'], ['broker', '富邦券商']] as const).map(([key, label]) => (
                             <Button size="compact" variant="ghost" key={key}
                                 aria-pressed={source === key}
                                 className={styles.ctrlOpt[source === key ? 'on' : 'off']}
@@ -357,7 +359,7 @@ export function BottomDock({
             })()}
             {!broker && tab === 'pnl' && (
                 <div className={panel.panelBody}>
-                    {info?.broker === 'fubon' && info.mode !== 'paper' && info.mode !== 'demo' ? (
+                    {caps.accountLedger === 'native-only' ? (
                         <div role='status' style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start', fontSize: 12 }}>
                             <span>這個模式沒有本機損益紀錄；已實現與配對損益請看富邦券商的資料。</span>
                             {brokerAvailable && <Button size="compact" variant="outline" onClick={() => setSource('broker')}>改看富邦券商損益</Button>}

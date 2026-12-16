@@ -10,6 +10,7 @@ import { dateStrOffset } from '../lib/utils/kbars';
 import { fetchNativeAccounts, submitNativeAction, validateNativeDraft, type NativeAccount } from '../lib/native-panels';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { useServerInfo } from '../lib/server-info-store';
+import { brokerCapabilities } from '../lib/broker-capabilities';
 import { notify } from '../lib/trade';
 import { fmtPrice } from '../lib/utils/format';
 
@@ -38,7 +39,7 @@ export function BrokerExitDialog({ draft, getLast, onClose }: {
     const privacy = usePrivacyMode();
     // 視窗開著時服務重啟或換模式：這份核對內容失效
     const opened = useRef({ instance: info?.instance_id, mode: info?.mode });
-    const liveAccounts = useRef(info?.mode === 'sandbox' || info?.mode === 'live');
+    const liveAccounts = useRef(brokerCapabilities(info).brokerWrites);
     const [accounts, setAccounts] = useState<NativeAccount[]>([]);
     const [accountIndex, setAccountIndex] = useState('');
     const [quantity, setQuantity] = useState(String(draft.quantity));
@@ -73,7 +74,7 @@ export function BrokerExitDialog({ draft, getLast, onClose }: {
     const sign = draft.plan.comparison === 'LessThanOrEqual' ? '≤' : '≥';
     const selected = accountIndex === '' ? undefined : accounts[Number(accountIndex)];
     const mode = info?.mode;
-    const writable = mode === 'sandbox' || mode === 'live';
+    const writable = brokerCapabilities(info).brokerWrites;
 
     const body = () => {
         if (!info?.instance_id || info.instance_id !== opened.current.instance || mode !== opened.current.mode) {

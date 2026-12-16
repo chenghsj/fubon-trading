@@ -72,7 +72,7 @@ import {
 import { PANEL_PREVIEWS } from './panel-previews';
 import * as styles from './panel-library.css';
 import { useServerInfo } from '../lib/server-info-store';
-import { panelLimitation, panelUnavailable } from '../lib/fubon-support';
+import { panelLimitation, panelUnavailable } from '../lib/broker-capabilities';
 import { FUBON_API_PANELS } from '../lib/fubon-api-panels';
 
 const RECENTS_KEY = 'sj-pro-panel-recents-v1';

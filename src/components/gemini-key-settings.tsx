@@ -9,6 +9,7 @@ import { notifyAiProvidersChanged } from '@/lib/chart-ai';
 import { FubonApiError, fubonPost } from '@/lib/fubon-api-detail';
 import { confirmAiKeyUpdate } from '@/lib/passkeys';
 import { useServerInfo } from '@/lib/server-info-store';
+import { brokerCapabilities } from '@/lib/broker-capabilities';
 import * as hud from './hud-header.css';
 import * as styles from './settings-dialog.css';
 
@@ -52,10 +53,10 @@ export function GeminiKeySettings({ provider = 'gemini' }: { provider?: AiKeyPro
     const [notice, setNotice] = useState('');
     const [phase, setPhase] = useState<Phase>('ready');
 
-    const isFubon = serverInfo?.broker === 'fubon';
+    const serverKeyStore = brokerCapabilities(serverInfo).serverKeyStore;
 
     useEffect(() => {
-        if (!isFubon) return;
+        if (!serverKeyStore) return;
         let disposed = false;
         setLoadError('');
         void apiGet<GeminiKeyStatus>(endpoint).then(
@@ -71,7 +72,7 @@ export function GeminiKeySettings({ provider = 'gemini' }: { provider?: AiKeyPro
         return () => {
             disposed = true;
         };
-    }, [isFubon, endpoint, name]);
+    }, [serverKeyStore, endpoint, name]);
 
     useEffect(() => {
         const clear = () => formRef.current?.reset();
@@ -82,7 +83,7 @@ export function GeminiKeySettings({ provider = 'gemini' }: { provider?: AiKeyPro
         };
     }, []);
 
-    if (!isFubon) return null;
+    if (!serverKeyStore) return null;
 
     const busy = phase === 'verifying' || phase === 'saving' || phase === 'deleting';
 

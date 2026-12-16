@@ -12,6 +12,7 @@ import * as dock from './bottom-dock.css';
 import * as panel from './panel.css';
 import { AsyncStatus } from './async-status';
 import { useServerInfo } from '../lib/server-info-store';
+import { brokerCapabilities } from '../lib/broker-capabilities';
 import { FubonApiPanel } from './fubon-api-panel';
 
 
@@ -55,8 +56,7 @@ async function fetchChips(contract: ContractInfo): Promise<ChipsData> {
 }
 
 export function ChipsCard({ contract }: { contract: ContractInfo }) {
-    const info = useServerInfo();
-    if (info?.broker === 'fubon') {
+    if (brokerCapabilities(useServerInfo()).nativeMarketData) {
         const symbol = contract.security_type === 'STK' ? contract.code
             : contract.underlying_kind === 'S' ? contract.underlying_code : undefined;
         if (!symbol || !/^\d{4,6}[A-Z]?$/.test(symbol)) {

@@ -16,6 +16,7 @@ import * as panel from './panel.css';
 import * as styles from './pnl-panel.css';
 import { AsyncStatus } from './async-status';
 import { useServerInfo } from '../lib/server-info-store';
+import { brokerCapabilities } from '../lib/broker-capabilities';
 
 interface PnlRow {
     date: string;
@@ -87,7 +88,7 @@ function EquityCurve({ rows }: { rows: PnlRow[] }) {
 }
 
 export function PnlPanel() {
-    const info = useServerInfo();
+    const ledger = brokerCapabilities(useServerInfo()).accountLedger;
     const { accounts } = useAccounts();
     const privMoney = usePrivacyMoney();
     const tradable = accounts.filter(a => canTrade(a) && ['S', 'F'].includes(a.account_type));
@@ -96,7 +97,7 @@ export function PnlPanel() {
         useCallback(() => fetchPnl(tradable), [key]), `pnl-30d:${key}`, tradable.length > 0, tradable,
     );
     const controls = <div className={panel.refreshToolbar}>
-        {info?.broker === 'fubon' && <span>{info.mode === 'paper' || info.mode === 'demo'
+        {ledger !== 'broker-api' && <span>{ledger === 'local-sim'
             ? '本機平均成本平倉損益；未設定費稅的商品不含完整費稅'
             : '僅涵蓋券商目前回傳的紀錄，未保證完整歷史區間'}</span>}
         {error && <span role="status">查詢失敗，保留上次資料：{error}</span>}

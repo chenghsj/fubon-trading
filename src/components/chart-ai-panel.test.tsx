@@ -18,7 +18,7 @@ import {
     triggerChartAiAnalysis,
     type ChartAiCaptureOptions,
 } from '../lib/chart-ai-registry';
-import { panelUnavailable } from '../lib/fubon-support';
+import { panelUnavailable } from '../lib/broker-capabilities';
 import type { ServerInfo } from '../lib/shioaji';
 
 const mocks = vi.hoisted(() => ({

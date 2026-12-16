@@ -1,7 +1,6 @@
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
-import { isFubonBroker, FUBON_AUTOMATION_UNAVAILABLE } from '../lib/fubon-support';
 import { canTrade } from '../lib/account-tradable';
 // src/components/order-ticket.tsx — buy/sell ticket with two-step EXECUTE.
 // Stock vs futures aware; price autofills from the live quote.
@@ -47,7 +46,8 @@ import { isWarrantContract } from '../lib/contract-market';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, CREDIT_TEXT } from '../lib/odd-lot';
 import { currentProtectionEnv } from '../lib/protection-env';
-import { captureServerMode } from '../lib/server-info-store';
+import { captureServerMode, knownServerInfo } from '../lib/server-info-store';
+import { brokerCapabilities } from '../lib/broker-capabilities';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
 import { defaultOrderTypeFor, FUTURES_OCTYPES, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
 import { fetchInfo } from '../lib/shioaji';
@@ -1051,9 +1051,9 @@ export function OrderTicket({
                             <Button aria-pressed={bracketOn} size="compact" variant={bracketOn ? 'secondary' : 'outline'}
                                 className={`${styles.seg[bracketOn ? 'on' : 'off']} ${warrantBracketBlock ? styles.segRuleLocked : ''}`}
                                 // 外國標的權證：關著就停用（附原因）；已開著仍可按掉
-                                disabled={isFubonBroker() || (!!warrantBracketBlock && !bracketOn)}
+                                disabled={!!brokerCapabilities(knownServerInfo()).automationBlock || (!!warrantBracketBlock && !bracketOn)}
                                 onClick={() => setBracketOn((b) => !b)}
-                                title={isFubonBroker() ? FUBON_AUTOMATION_UNAVAILABLE : warrantBracketBlock ?? '進場成交後自動掛 OCO 停損/停利'}
+                                title={brokerCapabilities(knownServerInfo()).automationBlock ?? warrantBracketBlock ?? '進場成交後自動掛 OCO 停損/停利'}
                                 data-testid='ticket-bracket-toggle'
                             >
                                 {warrantBracketBlock && <Lock size={9} aria-hidden className={styles.segLockIcon} />}

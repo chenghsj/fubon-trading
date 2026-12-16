@@ -4,6 +4,7 @@
 
 import { useSyncExternalStore } from 'react';
 import type { ContractInfo } from './types/contract';
+import { brokerCapabilities } from './broker-capabilities';
 
 // ---- 期貨手續費設定 ----
 
@@ -259,7 +260,7 @@ export function futuresTaxRate(contract: ContractInfo | string): number {
  */
 export function paperCostPayload(contract: { code: string; security_type: string | null }, info: { broker?: string; mode?: string } | null | undefined) {
     const product = contract.code.slice(0, 3);
-    if (info?.broker !== 'fubon' || info.mode !== 'paper' || contract.security_type !== 'FUT' || !isIndexFuture(product)) return {};
+    if (!brokerCapabilities(info).localPaperCosts || contract.security_type !== 'FUT' || !isIndexFuture(product)) return {};
     // 稅率固定用法定稅率，不受交易檢討的稅率欄位影響
     const setting = planFee(product);
     return { paper_cost: { fee_per_side: setting.perSide, tax_rate: INDEX_FUTURES_TAX_RATE, fee_source: setting.source === 'statement' ? 'statement' as const : 'assumed' as const } };
