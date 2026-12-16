@@ -610,6 +610,10 @@ export function CandleChart({
     // 成交量柱：同一根 K 棒內的 tick 不會 bump dataVersion，由 live effect 就地更新
     const liveVolumeRef = useRef<((bar: Candle) => void)[]>([]);
     const liveVolumeKeyRef = useRef('');
+    const seenVolumeRef = useRef<{ code: string; epoch: number; total: number } | null>(null);
+    // 其他指標：同一根內節流重算，只更新最後一點
+    const liveIndicatorRef = useRef<((bars: Candle[]) => boolean)[]>([]);
+    const liveIndicatorTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const triggers = useTriggers().filter((t) => t.code === contract.code);
     const workingOrders = useMemo(
         () =>
@@ -1281,8 +1285,10 @@ export function CandleChart({
         const tickTime = wallClockToUtc(
             `${liveQuote.date}T${liveQuote.time}`,
         );
+        const tradeVolume = quote?.tick ? quote.tradeVolume : undefined;
         // 僅日盤：夜盤/盤外成交不入圖（與歷史濾法同一套 label 判斷）
         if (dayOnly && !isDaySessionTick(contract.security_type, tickTime)) {
+            if (tradeVolume) seenVolumeRef.current = { code: liveQuote.code, ...tradeVolume };
             return;
         }
         const bucketSec = tf.minutes * 60;
@@ -1293,7 +1299,12 @@ export function CandleChart({
         // A timeframe change re-runs this effect with the previous quote.
         if (appliedQuoteRef.current === liveQuote) return;
         appliedQuoteRef.current = liveQuote;
-        const volume = quote?.tick?.volume ?? 0;
+        // 通知合併了 50ms 內的 tick，量要取累計差分；沒有前值時退回這一筆的量
+        const seen = seenVolumeRef.current;
+        const volume = tradeVolume && seen?.code === liveQuote.code && seen.epoch === tradeVolume.epoch
+            ? tradeVolume.total - seen.total
+            : quote?.tick?.volume ?? 0;
+        if (tradeVolume) seenVolumeRef.current = { code: liveQuote.code, ...tradeVolume };
         // Keep inactive resolutions current even during a cold switch.
         for (const entry of historyRef.current.cache.values()) {
             appendTrade(entry.raw, candleBucket(tickTime, entry.resolution, 'tick'), price, volume);
@@ -1315,6 +1326,16 @@ export function CandleChart({
         const bar = appendTrade(barsRef.current, bucket, price, volume);
         if (!bar) return;
         if (bar !== last) setDataVersion((v) => v + 1);
+        else if (liveIndicatorRef.current.length) {
+            liveIndicatorTimerRef.current ??= setTimeout(() => {
+                liveIndicatorTimerRef.current = undefined;
+                let changed = false;
+                for (const update of liveIndicatorRef.current) changed = update(barsRef.current) || changed;
+                if (!changed) return;
+                const hover = crosshairParamRef.current;
+                updateLegendRef.current(hover?.point ? hover : undefined);
+            }, 250);
+        }
         // 同一筆行情換了物件參照時不再 setState，避免 render 迴圈。seq 是各商品
         // 各自遞增（重連後重數），要連同商品與成交時間一起比
         else if (liveVolumeRef.current.length && liveVolumeKeyRef.current !== `${liveQuote.code}|${tickTime}|${quote?.seq}`) {
@@ -1387,6 +1408,9 @@ export function CandleChart({
         }
         indSeriesRef.current = [];
         liveVolumeRef.current = [];
+        liveIndicatorRef.current = [];
+        clearTimeout(liveIndicatorTimerRef.current);
+        liveIndicatorTimerRef.current = undefined;
         // drop the now-empty sub-panes (pane 0 = main chart)
         try {
             for (let i = chart.panes().length - 1; i >= 1; i--) {
@@ -1438,6 +1462,7 @@ export function CandleChart({
             const pane = def.category === 'pane' ? paneIdx++ : 0;
             if (pane > 0) paneAssign.set(inst.id, pane);
             let firstSeries: ISeriesApi<'Line' | 'Histogram'> | null = null;
+            const liveOutputs: ((out: Record<string, IndicatorPoint[]>, time: number) => boolean)[] = [];
             const metas: {
                 label: string;
                 color: string;
@@ -1676,6 +1701,25 @@ export function CandleChart({
                         }
                     });
                 }
+                else {
+                    liveOutputs.push((next, time) => {
+                        const point = pts.at(-1);
+                        const value = next[o.key]?.at(-1);
+                        if (point?.time !== time || value?.time !== time || value.value === undefined || value.value === point.value) return false;
+                        point.value = value.value;
+                        meta.last = value.value;
+                        try {
+                            s.update({
+                                time: time as UTCTimestamp,
+                                value: value.value,
+                                ...(st.plot === 'histogram' ? { color: barColor(value.value, barsRef.current.at(-1)) } : {}),
+                            });
+                        } catch {
+                            // 被拒絕時等下一次重建
+                        }
+                        return true;
+                    });
+                }
                 const meta = {
                     label: o.label,
                     color: inst.type === 'volume' && !(inst.styles?.[o.key]?.color ?? inst.colors[o.key]) ? colors.text : st.color,
@@ -1687,6 +1731,21 @@ export function CandleChart({
                     volume: inst.type === 'volume',
                 };
                 metas.push(meta);
+            }
+            if (liveOutputs.length) {
+                liveIndicatorRef.current.push((current) => {
+                    const time = current.at(-1)?.time;
+                    if (time === undefined) return false;
+                    let next: Record<string, IndicatorPoint[]>;
+                    try {
+                        next = def.compute(current, params);
+                    } catch {
+                        return false;
+                    }
+                    let changed = false;
+                    for (const update of liveOutputs) changed = update(next, time) || changed;
+                    return changed;
+                });
             }
             // 圖上不顯示數值時 legend 只留名稱
             legendMetaRef.current.set(
@@ -1787,6 +1846,8 @@ export function CandleChart({
         updateLegendRef.current(hover?.point ? hover : undefined);
         return () => {
             disposed = true;
+            clearTimeout(liveIndicatorTimerRef.current);
+            liveIndicatorTimerRef.current = undefined;
             stopSizeTracking();
             if (measureFrame !== undefined) cancelAnimationFrame(measureFrame);
             paneRoRef.current?.disconnect();

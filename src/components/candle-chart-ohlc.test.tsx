@@ -195,6 +195,47 @@ describe('CandleChart K 棒讀值（#240）', () => {
         await tick('MXFR1', 3);
         expect(value()).toBe(String(before + 3));
     });
+    it('volume counts every trade coalesced into one quote notification', async () => {
+        setNow('2026-10-08T09:14:00');
+        fetchMock.mockResolvedValue(DATA);
+        saveInstances([newInstance('volume')]);
+        const r = mount({ contract: fut });
+        await flush();
+        const value = () => text(r.root.findAll(node => node.type === 'span' && node.props['data-indicator-output'] === '成交量')[0]);
+        const tick = async (volume: number, total: number, seq: number) => {
+            quote = { tick: { code: 'TXFR1', date: '2026-10-08', time: '09:14:30', close: 20010, volume }, tradeVolume: { epoch: 1, total }, seq, lastDir: 0, flashSeq: 0 };
+            act(() => listeners.forEach((l) => l()));
+            await flush();
+        };
+        const before = Number(value());
+        await tick(2, 2, 1);
+        expect(value()).toBe(String(before + 2));
+        // 5 口與 3 口落在同一個 50ms 視窗：只通知最後一筆
+        await tick(3, 10, 3);
+        expect(value()).toBe(String(before + 10));
+    });
+    it('other indicators refresh their last point within the current candle', async () => {
+        setNow('2026-10-08T09:14:00');
+        fetchMock.mockResolvedValue(DATA);
+        const ma = newInstance('sma');
+        ma.params.period = 2;
+        saveInstances([ma]);
+        const r = mount({ contract: fut });
+        await flush();
+        const value = () => text(r.root.findAll(node => node.type === 'button' && node.props['data-ma-period'] === 2)[0]);
+        const bars = created.filter(s => s.kind === 'Candlestick').at(-1)!.last as any[];
+        const close = bars.at(-2).close + 2000;
+        const before = value();
+        const seriesCount = created.length;
+        quote = { tick: { code: 'TXFR1', date: '2026-10-08', time: '09:14:30', close, volume: 1 }, seq: 1, lastDir: 0, flashSeq: 0 };
+        act(() => listeners.forEach((l) => l()));
+        await flush();
+        await act(async () => { await new Promise((done) => setTimeout(done, 400)); });
+        const expected = (bars.at(-2).close + close) / 2;
+        expect(value()).not.toBe(before);
+        expect(created.filter(s => s.kind === 'Line').at(-1)!.update).toHaveBeenLastCalledWith(expect.objectContaining({ time: bars.at(-1).time, value: expected }));
+        expect(created).toHaveLength(seriesCount);
+    });
     it('groups MA periods in one compact row and follows the hovered bar without warmup lookahead', async () => {
         setNow('2026-10-08T09:16:00');
         fetchMock.mockResolvedValue(DATA);

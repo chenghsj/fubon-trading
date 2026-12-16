@@ -76,6 +76,15 @@ it('keeps 盤中零股 ticks and books in their own store and notifies only thei
     expect(stream.getQuote('2330')?.bidask?.bid_price).toEqual(['2495']);
 });
 
+it('keeps a running trade volume so coalesced ticks are not lost', async () => {
+    const { stream, source } = await owner();
+    source.emit('tick_stk', tick(2495, 5, false));
+    source.emit('tick_stk', tick(2495, 3, false));
+    source.emit('tick_stk', { ...tick(2495, 99, false), simtrade: true });
+    source.emit('bidask_stk', bidask(2495, 591, false));
+    expect(stream.getQuote('2330')?.tradeVolume?.total).toBe(8);
+});
+
 it('forwards odd-lot events to other windows and a follower files them in its odd-lot store', async () => {
     const { source } = await owner();
     source.emit('tick_stk', tick(2500, 125, true));
