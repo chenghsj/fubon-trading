@@ -1,4 +1,4 @@
-import { futuresTax } from './futures-costs';
+import { futuresTax } from './costs';
 import type { ResearchBar, ResearchConfig } from './intraday-research';
 
 export const REVISION_POLICY = { version: 'orb_atr_v2', atrPeriod: 14, atrMultiplier: 1.5, maxEntryDrift: 10, lossLimit: 1000 } as const;

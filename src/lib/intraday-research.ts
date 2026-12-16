@@ -1,5 +1,5 @@
 // Specialized cash-session comparison harness, independent of broker orders and chart state.
-import { futuresTax } from './futures-costs';
+import { futuresTax, INDEX_FUTURES_TAX_RATE } from './costs';
 import { cashAtr, revisedEntry, REVISION_POLICY } from './intraday-policy';
 export interface ResearchBar { time: number; open: number; high: number; low: number; close: number; volume: number }
 export interface ResearchDataset {
@@ -14,8 +14,10 @@ export interface ResearchConfig {
     stopPoints: number; targetR: number; quantity: number;
     feeSource?: 'assumed' | 'statement'; taxRounding?: 'per-contract-yuan'; feePerSide: number; slippagePoints: number; taxRate: number;
 }
+// feePerSide 20 是研究文件公開、可重現的通用假設（docs/research/strategy-revision-evaluation-2026-11-15.md），
+// 不是帳戶費率；面板會改用使用者的費率設定（src/lib/costs.ts）。
 export const DEFAULT_RESEARCH_CONFIG: ResearchConfig = {
-    stopPoints: 30, targetR: 2, quantity: 1, feeSource: 'assumed', taxRounding: 'per-contract-yuan', feePerSide: 20, slippagePoints: 1, taxRate: 0.00002,
+    stopPoints: 30, targetR: 2, quantity: 1, feeSource: 'assumed', taxRounding: 'per-contract-yuan', feePerSide: 20, slippagePoints: 1, taxRate: INDEX_FUTURES_TAX_RATE,
 };
 export interface ResearchTrade {
     side: 'long' | 'short'; entryTime: number; exitTime: number; entry: number; exit: number;

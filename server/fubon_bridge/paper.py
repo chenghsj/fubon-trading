@@ -2,16 +2,14 @@
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from datetime import timedelta
-from decimal import Decimal, ROUND_HALF_UP
 import math
 import threading
 import uuid
 
-from .intraday_strategy import futures_tax
+from .costs import INDEX_FUTURES, INDEX_FUTURES_TAX_RATE, default_fee_per_side, fee as side_fee, futures_tax
 from .mapping import now, stamp
 
 ACTIVE = {"Submitted", "PartFilled", "PendingSubmit", "PreSubmitted"}
-INDEX_FUTURES = {'TMF', 'MXF', 'TXF'}
 
 
 def product(contract):
@@ -69,7 +67,7 @@ class PaperBook:
         configured = contract['security_type'] == 'FUT' and product(contract) in INDEX_FUTURES
         if not self.costs:
             return dict(fee_per_side=0, tax_rate=0, fee_source='assumed', configured=False)
-        value = supplied or dict(fee_per_side=20 if configured else 0, tax_rate=.00002 if configured else 0, fee_source='assumed')
+        value = supplied or dict(fee_per_side=default_fee_per_side(product(contract)) if configured else 0, tax_rate=INDEX_FUTURES_TAX_RATE if configured else 0, fee_source='assumed')
         return dict(value, configured=configured or supplied is not None)
 
     def place(self, contract, order, account, quote, *, cost=None, strategy_tag=None, strategy_day=None, session='regular'):
@@ -140,8 +138,8 @@ class PaperBook:
                 return
         policy = trade.get('paper',{}).get('cost',dict(fee_per_side=0,tax_rate=0))
         multiplier = trade['contract'].get('multiplier',1)
-        fee = float((Decimal(str(policy['fee_per_side']))*qty).quantize(Decimal('.01'),rounding=ROUND_HALF_UP))
-        tax = qty*futures_tax(price,multiplier,policy['tax_rate'])
+        fee = side_fee(policy['fee_per_side'],qty)
+        tax = futures_tax(price,multiplier,policy['tax_rate'],qty)
         pos = self.positions.setdefault(key,dict(signed_qty=0,price=0,realized=0,contract=trade['contract']))
         signed, old = units if buy else -units,pos['signed_qty']
         realized = 0

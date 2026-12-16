@@ -2,7 +2,8 @@
 from collections import defaultdict
 from datetime import datetime
 import math
-from .intraday_strategy import opening_signal, entry_plan, futures_tax
+from .costs import futures_tax
+from .intraday_strategy import opening_signal, entry_plan
 from .learning_data import STOCKS, quality
 from .mapping import TAIPEI
 from .strategy_session import schedule, opening_date

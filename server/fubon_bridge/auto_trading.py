@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .mapping import TAIPEI, now
 from .research import BasketMember
-from .intraday_strategy import opening_signal, entry_plan, futures_tax
+from .costs import INDEX_FUTURES_TAX_RATE, default_fee_per_side, futures_tax
+from .intraday_strategy import opening_signal, entry_plan
 from .strategy_session import StrategySession, schedule, window, opening_date, entry_window, market_session
 
 
@@ -36,9 +37,9 @@ class AutoConfig(BaseModel):
     slippage_points: int = Field(default=2, ge=0, le=10)
     max_entries: int = Field(default=2, ge=1, le=2)
     loss_limit: float = Field(default=1000, ge=10, le=100000)
-    fee_per_side: float = Field(default=20, ge=0, le=1000)
+    fee_per_side: float = Field(default=default_fee_per_side('TMF'), ge=0, le=1000)
     fee_source: Literal['assumed','statement'] = 'assumed'
-    tax_rate: float = Field(default=.00002, ge=0, le=.01)
+    tax_rate: float = Field(default=INDEX_FUTURES_TAX_RATE, ge=0, le=.01)
     use_basket: bool = False
     strategy_version: Literal['orb_v1','orb_atr_v2'] = 'orb_v1'
     model_run_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')

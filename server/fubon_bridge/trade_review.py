@@ -10,7 +10,7 @@ import math
 import re
 import threading
 import time
-from typing import Any, Callable, Literal, NamedTuple
+from typing import Annotated, Any, Callable, Literal, NamedTuple
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -22,6 +22,7 @@ from .chart_analysis import (
     _sanitize_error_text,
     validate_model_name,
 )
+from .costs import INDEX_FUTURES, futures_tax
 from .feature_errors import FeatureUnavailable
 from .mapping import TAIPEI, field, now, stamp
 from .native_models import NativeAccount
@@ -106,6 +107,8 @@ class DailyTradeSummaryRequest(BaseModel):
     fee_per_lot: float | None = Field(default=None, ge=0, le=100_000)
     fee_micro_per_lot: float | None = Field(default=None, ge=0, le=100_000)
     fee_stock_per_lot: float | None = Field(default=None, ge=0, le=100_000)
+    # 臺指、小台可各自指定（鍵為 TXF／MXF／TMF），優先於上面三類
+    fee_index_per_lot: dict[Literal["TXF", "MXF", "TMF"], Annotated[float, Field(ge=0, le=100_000)]] | None = None
     tax_rate_pct: float | None = Field(default=None, ge=0, le=1)
 
 
@@ -127,6 +130,8 @@ class TradeReviewRequest(BaseModel):
     fee_per_lot: float | None = Field(default=None, ge=0, le=100_000)
     fee_micro_per_lot: float | None = Field(default=None, ge=0, le=100_000)
     fee_stock_per_lot: float | None = Field(default=None, ge=0, le=100_000)
+    # 臺指、小台可各自指定（鍵為 TXF／MXF／TMF），優先於上面三類
+    fee_index_per_lot: dict[Literal["TXF", "MXF", "TMF"], Annotated[float, Field(ge=0, le=100_000)]] | None = None
     tax_rate_pct: float | None = Field(default=None, ge=0, le=1)
 
     @field_validator("model")
@@ -373,6 +378,11 @@ def _infer_multiplier(
     return None
 
 
+def _index_futures_product(code: str) -> str | None:
+    """TXF/MXF/TMF root of a futures code, for per-product fee settings."""
+    return next((root for root in _candidate_fut_roots(code) if root in INDEX_FUTURES), None)
+
+
 def _futures_fee_class(
     code: str, catalog: dict[str, Any], future_products: dict[str, Any] | None
 ) -> Literal["micro", "stock", "other"]:
@@ -583,6 +593,7 @@ def _match_fifo_round_trips(
                     "exit_price": exit_price,
                     "multiplier": mult,
                     "fee_class": _futures_fee_class(key[1], catalog, future_products),
+                    "fee_product": _index_futures_product(key[1]),
                     "points": round(points, 4),
                     "holding_minutes": holding_min,
                     "estimated_gross_pnl": round(gross, 2) if gross is not None else None,
@@ -645,8 +656,12 @@ class _FutoptCost(NamedTuple):
     tax_rate_pct: float
     fee_micro_per_lot: float | None = None
     fee_stock_per_lot: float | None = None
+    fee_index_per_lot: dict[str, float] | None = None
 
-    def fee_for(self, fee_class: str | None) -> float:
+    def fee_for(self, fee_class: str | None, product: str | None = None) -> float:
+        by_product = (self.fee_index_per_lot or {}).get(product or "")
+        if by_product is not None:
+            return by_product
         specific = {"micro": self.fee_micro_per_lot, "stock": self.fee_stock_per_lot}.get(fee_class or "")
         return self.fee_per_lot if specific is None else specific
 
@@ -654,7 +669,10 @@ class _FutoptCost(NamedTuple):
 def _futopt_cost(req: Any) -> _FutoptCost | None:
     if req.fee_per_lot is None or req.tax_rate_pct is None:
         return None
-    return _FutoptCost(req.fee_per_lot, req.tax_rate_pct, req.fee_micro_per_lot, req.fee_stock_per_lot)
+    return _FutoptCost(
+        req.fee_per_lot, req.tax_rate_pct, req.fee_micro_per_lot, req.fee_stock_per_lot,
+        getattr(req, "fee_index_per_lot", None),
+    )
 
 
 def _apply_futopt_cost(
@@ -673,10 +691,9 @@ def _apply_futopt_cost(
             rt["fee"] = rt["tax"] = None
             complete = False
             continue
-        per_lot_tax = sum(
-            math.floor(price * mult * cost.tax_rate_pct / 100.0 + 0.5) for price in (rt["entry_price"], rt["exit_price"])
-        )
-        rt["fee"] = round(cost.fee_for(rt.get("fee_class")) * rt["quantity"], 2)
+        tax_rate = cost.tax_rate_pct / 100.0
+        per_lot_tax = sum(futures_tax(price, mult, tax_rate) for price in (rt["entry_price"], rt["exit_price"]))
+        rt["fee"] = round(cost.fee_for(rt.get("fee_class"), rt.get("fee_product")) * rt["quantity"], 2)
         rt["tax"] = round(per_lot_tax * rt["quantity"], 2)
     if not complete:
         return None, None
@@ -2503,6 +2520,7 @@ class TradeReviewService:
             fee_per_lot=req.fee_per_lot,
             fee_micro_per_lot=req.fee_micro_per_lot,
             fee_stock_per_lot=req.fee_stock_per_lot,
+            fee_index_per_lot=req.fee_index_per_lot,
             tax_rate_pct=req.tax_rate_pct,
         )
         snapshot = await asyncio.to_thread(self.daily_summary, summary_req)

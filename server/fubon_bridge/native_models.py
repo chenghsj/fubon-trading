@@ -1,6 +1,6 @@
 """Explicit DTOs for native panels. No client-supplied SDK method names."""
 from datetime import date as Date
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 
@@ -43,6 +43,8 @@ class NativeQuery(BaseModel):
     fee_per_lot: float | None = Field(default=None, ge=0, le=100_000)
     fee_micro_per_lot: float | None = Field(default=None, ge=0, le=100_000)
     fee_stock_per_lot: float | None = Field(default=None, ge=0, le=100_000)
+    # 臺指、小台可各自指定（鍵為 TXF／MXF／TMF），優先於上面三類
+    fee_index_per_lot: dict[Literal['TXF', 'MXF', 'TMF'], Annotated[float, Field(ge=0, le=100_000)]] | None = None
     tax_rate_pct: float | None = Field(default=None, ge=0, le=1)
     guid: str = Field(default='', max_length=128, pattern=r'^[A-Za-z0-9_-]*$')
     batch_id: str = Field(default='', max_length=80)

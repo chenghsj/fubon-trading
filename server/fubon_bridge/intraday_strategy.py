@@ -1,16 +1,13 @@
 """Versioned signal-time risk policy, independent of brokerage calls."""
 from datetime import datetime
 import math
+from .costs import futures_tax
 from .mapping import TAIPEI
 from .strategy_session import schedule, opening_date
 
 ATR_PERIOD = 14
 ATR_MULTIPLIER = 1.5
 MAX_ENTRY_DRIFT = 10
-
-def futures_tax(price, multiplier, tax_rate):
-    # Python round uses bankers rounding; statutory positive tax uses half-up.
-    return math.floor(price*multiplier*tax_rate+.5)
 
 def cash_atr(bars, decision, session='cash'):
     start = int(schedule(session).window(opening_date(decision, session))[0].timestamp())

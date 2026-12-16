@@ -8,7 +8,6 @@ const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('../lib/api', () => ({ apiGet: api.get }));
 vi.mock('../lib/fubon-api-detail', () => ({ fubonPost: api.post }));
 vi.mock('../lib/risk', () => ({ useRiskSettings: () => ({ locked: false }), getRiskSettings: () => ({ locked: false }), checkOrderAllowed: () => null }));
-vi.mock('../lib/contract-fee', () => ({ useContractFee: () => null, getContractFee: () => null }));
 vi.mock('./auto-model-field', () => ({ AutoModelField: () => null }));
 vi.mock('./paper-ledger', () => ({ PaperLedger: () => null }));
 vi.mock('./contract-fee-note', () => ({ ContractFeeNote: () => null }));
