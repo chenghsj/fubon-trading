@@ -9,6 +9,22 @@
 既有可視化確認；系統停損／停利與 bracket 不增加互動視窗。
 人工 HTTP body 仍由 native proxy 簽送，不授予 Agent capability。
 
+UI 的送單一律經過 `src/lib/trade.ts`（`placeQuickOrder` 單筆、`submitOrderBatch`
+一次確認多筆）。呼叫端只宣告委託來源，是否確認由送單模組決定，呼叫端不讀
+`confirmManualOrders`：
+
+| 來源 | 入口 | 確認 |
+| --- | --- | --- |
+| `ticket` | 下單面板、分倉、鋪單、整零價差、手動觸價進場單、面板括號單進場 | 依設定 |
+| `point` | 閃電點價／市價鈕、圖表點價買賣 | 依設定；富邦正式「點價買賣免確認」開著時免確認 |
+| `closeout` | 持倉平倉、反手、閃電平倉 | 依設定 |
+| `system` | 停損／停利／bracket 出場、整零價差執行腳、鋪單跟隨補單、緊急平倉、外層已確認的分腳 | 不確認 |
+| `agent` | Agent 語意交易 | 不在這裡確認（走 agent-approval） |
+
+富邦正式或模式未知時 `risk.ts` 強制「依設定」為確認。每一條路徑都先檢查行情
+LIVE（`assertTradingLive`）與風控（`checkOrderAllowed`，緊急平倉 `bypassRisk` 除外）；
+擋下的錯誤帶 `mutationNotStarted`，結果分類為「未送出」。
+
 ## Agent 語意交易
 
 - 模擬 confirm／auto 保留既有流程與風控。

@@ -1230,7 +1230,7 @@ export function FlashOrder({
                 q,
                 {
                     account: capturedAccount,
-                    pointClick: true,
+                    source: 'point',
                     isAccountCurrent: stillPanelAccount(capturedAccount),
                     serverMode,
                     // 確認之後重新查可否融資券（不用快取）：確認期間變成 0 就不送；
@@ -1628,7 +1628,7 @@ export function FlashOrder({
                 if (stock) {
                     await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend });
                 } else {
-                    const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend });
+                    const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { source: 'closeout', account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend });
                     closeId = trade?.order?.id ?? null;
                 }
                 // quantities in the product's unit (口／張／股), not a count of orders

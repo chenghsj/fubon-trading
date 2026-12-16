@@ -211,7 +211,7 @@ export function PositionsPane({
             await placeStockExitByShares(contract, exit, p.quantity, account);
         } else {
             await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
-                { account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover' });
+                { source: 'closeout', account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover' });
         }
         return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity };
     };

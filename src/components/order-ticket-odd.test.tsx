@@ -16,7 +16,11 @@ vi.mock('../lib/account-store', () => {
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: m.risk, getRiskSettings: () => ({ confirmManualOrders: true }) }));
 vi.mock('../lib/shioaji', () => ({ fetchInfo: () => new Promise(() => undefined), placeFuturesOrder: vi.fn(), placeStockOrder: m.stock }));
-vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
+// 送單走真的送單模組（trade.ts）；只換掉通知與行情連線狀態
+vi.mock('../lib/trade', async (orig) => ({ ...(await orig<typeof import('../lib/trade')>()), notify: vi.fn() }));
+vi.mock('../lib/trading-mirror-lease', () => ({ getTradingMirrorFresh: () => true }));
+vi.mock('../lib/activity', () => ({ trackActivity: vi.fn() }));
+vi.mock('../lib/stream', async (orig) => ({ ...(await orig<typeof import('../lib/stream')>()), getStreamStatus: () => 'live' }));
 vi.mock('../lib/bracket', () => ({ ensureBracketHost: vi.fn(), registerBracket: vi.fn(), registrationFailureText: String, validateBracketRequest: () => null }));
 vi.mock('./bracket-status', () => ({ BracketStatusList: () => null }));
 vi.mock('../lib/protection-env', () => ({ currentProtectionEnv: () => 'sim' }));
@@ -104,7 +108,9 @@ it.each([['盤中零股', 'IntradayOdd'], ['盤後零股', 'Odd']])('%s: margin/
     await act(async () => { await exec().props.onClick(); });
     expect(m.risk).toHaveBeenCalledWith(350, lot);
     expect(m.confirm.mock.calls[0]![0]).toMatchObject({ unit: '股', quantity: 350, note: expect.stringContaining(label) });
-    expect(m.stock.mock.calls[0]![1]).toMatchObject({ quantity: 350, price_type: 'LMT', order_type: 'ROD', order_lot: lot, order_cond: undefined, daytrade_short: undefined });
+    expect(m.stock.mock.calls[0]![1]).toMatchObject({ quantity: 350, price_type: 'LMT', order_type: 'ROD', order_lot: lot });
+    expect(m.stock.mock.calls[0]![1].order_cond).toBeUndefined();
+    expect(m.stock.mock.calls[0]![1].daytrade_short).toBeUndefined();
 });
 
 it('switching unit resets the quantity so shares never become lots', async () => {

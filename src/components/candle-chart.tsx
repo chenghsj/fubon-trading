@@ -523,7 +523,7 @@ export function CandleChart({
             const gate = creditOn ? await prepareCreditOrder(c, action, eff.credit) : null;
             if (gate?.afterConfirm && !isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
             const trade = await placeQuickOrder(c, action, price, qty, {
-                ...chartPlaceOptions(settings, market), pointClick: true, account, isAccountCurrent, serverMode,
+                ...chartPlaceOptions(settings, market), source: 'point', account, isAccountCurrent, serverMode,
                 ...(gate?.afterConfirm ? { afterConfirm: gate.afterConfirm } : {}),
                 beforeSend: () => {
                     if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);

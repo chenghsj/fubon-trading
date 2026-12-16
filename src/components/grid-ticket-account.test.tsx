@@ -15,8 +15,11 @@ vi.mock('../lib/account-store', () => ({ getAccountState: () => ({ accounts: m.d
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => m.blocked, getRiskSettings: () => ({ confirmManualOrders: m.confirmOn }) }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: m.cancel, cancelOrders: vi.fn(), placeFuturesOrder: m.future, placeStockOrder: vi.fn() }));
-vi.mock('../lib/trade', () => ({ notify: m.notify, isFuturesContract: () => true }));
-vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
+// 送單走真的送單模組（trade.ts）；只換掉通知與行情連線狀態
+vi.mock('../lib/trade', async (orig) => ({ ...(await orig<typeof import('../lib/trade')>()), notify: m.notify }));
+vi.mock('../lib/trading-mirror-lease', () => ({ getTradingMirrorFresh: () => true }));
+vi.mock('../lib/activity', () => ({ trackActivity: vi.fn() }));
+vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined, getStreamStatus: () => 'live' }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: () => ({ tick: { close: '100' } }), useTradingLive: () => true }));
 vi.mock('../lib/utils/ticksize', () => ({ stepPrice: (_c: unknown, p: number, step: number) => p + step }));
 import { GridTicket } from './grid-ticket';
@@ -83,7 +86,8 @@ it('stops the batch when simulation becomes production after the first order', a
     await render();
     await act(async () => { await btn('鋪 ').props.onClick(); });
     expect(m.future).toHaveBeenCalledOnce();
-    expect(m.notify.mock.calls.some(c => c[0].kind === 'err' && c[0].body.includes('帳戶'))).toBe(true);
+    // the module's per-order gate reports the root cause (the mode change)
+    expect(m.notify.mock.calls.some(c => c[0].kind === 'err' && c[0].body.includes('模式已變更'))).toBe(true);
 });
 
 it('follow refills only look at the captured account; a later selection change stops follow', async () => {

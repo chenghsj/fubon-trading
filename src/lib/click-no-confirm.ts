@@ -1,5 +1,5 @@
 // 富邦正式交易的「點價買賣免確認」。只適用閃電下單點價／市價鈕與圖表點價買賣
-// （呼叫端帶 pointClick），其他手動路徑照常確認。
+// （送單來源為 point），其他手動路徑照常確認。
 // 預設關閉；只存在這個瀏覽器，刻意不納入設定備份。
 import { useSyncExternalStore } from 'react';
 import { knownServerInfo } from './server-info-store';

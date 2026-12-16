@@ -41,7 +41,7 @@ describe('flash entry with 自動停損停利', () => {
         expect(await placePanelBracket({ contract: TXF as never, account: A as never, action: 'Buy', entry: { type: 'LMT', price: 48000 },
             plan, refPrice: 48000, order: { orderType: 'IOC', octype: 'New', beforeSend: guard, isAccountCurrent, confirmNote: '附自動停損停利' } })).toBe('placed');
         expect(m.host).toHaveBeenCalledTimes(1);
-        expect(opts()).toMatchObject({ source: 'manual', orderType: 'IOC', ocType: 'New', isAccountCurrent, confirmNote: '附自動停損停利' });
+        expect(opts()).toMatchObject({ source: 'ticket', orderType: 'IOC', ocType: 'New', isAccountCurrent, confirmNote: '附自動停損停利' });
         opts().beforeSend();
         expect(guard).toHaveBeenCalledTimes(1);
         expect(m.register).toHaveBeenCalledTimes(1);

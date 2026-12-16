@@ -355,7 +355,7 @@ describe('restore confirmation (#144)', () => {
         await flush();
         // stop back to 待確認; the take, past at 48700, fires on re-evaluation
         expect(m.place).toHaveBeenCalledTimes(2);
-        expect(m.place.mock.calls[1]![4].source).toBe('auto');
+        expect(m.place.mock.calls[1]![4].source).toBe('system');
         expect(engine.getTriggers()).toHaveLength(0);
         expect(engine.isGroupProcessed(SIM, 'g5')).toBe(true);
         expect(engine.getExits().map(e => e.kind)).toEqual(['take']);
@@ -476,7 +476,7 @@ describe('restore confirmation (#144)', () => {
         expect([action, price, qty, opts.account.account_id]).toEqual(['Sell', null, 1, 'fixture-account-F']);
         expect(opts.confirmLivePriceCode).toBe('TXFR1');
         // a manual trigger may be an entry: risk checks apply, recorded as a user order
-        expect([opts.bypassRisk, opts.source]).toEqual([false, 'manual']);
+        expect([opts.bypassRisk, opts.source]).toEqual([false, 'ticket']);
         await expect(engine.resolvePendingTrigger(id, 'send')).rejects.toThrow('不在待確認');
         await tick(47000);
         expect(m.place).toHaveBeenCalledTimes(1);
@@ -497,7 +497,7 @@ describe('restore confirmation (#144)', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
     });
 
-    it('bracket exits sent from 待確認 stay protective (bypass risk, auto)', async () => {
+    it('bracket exits sent from 待確認 stay protective (bypass risk, system)', async () => {
         await boot();
         engine.armBracketGroup({ group: 'bracket:g', bracketId: 'plan-1', env: SIM,
             account: { account_type: 'F', broker_id: F1.broker_id, account_id: F1.account_id }, code: 'TXFR1',
@@ -508,7 +508,7 @@ describe('restore confirmation (#144)', () => {
         await engine.resolvePendingTrigger(stop.id, 'send');
         await flush();
         const opts = m.place.mock.calls[0]![4];
-        expect([opts.bypassRisk, opts.source, opts.ocType]).toEqual([true, 'auto', 'Cover']);
+        expect([opts.bypassRisk, opts.source, opts.ocType]).toEqual([true, 'system', 'Cover']);
         expect(engine.getTriggers()).toHaveLength(0); // OCO sibling removed
     });
 

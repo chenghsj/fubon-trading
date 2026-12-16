@@ -20,7 +20,38 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts: [], selectedStock: undefined }) }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true, useQuote: () => undefined }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: undefined, snapshot: undefined, book: undefined }) }));
-vi.mock('../lib/trade', () => ({ notify: mocks.notify, placeQuickOrder: mocks.place }));
+// 送單模組（trade.ts）本身的確認、整批與閘門語意在 trade-submit.test.ts 測；這裡以
+// placeQuickOrder 的替身逐筆模擬，只驗證面板如何組出委託與處理結果
+vi.mock('../lib/trade', () => ({
+    notify: mocks.notify,
+    placeQuickOrder: mocks.place,
+    confirmOrderPlan: async (_source: string, request: unknown) => (mocks.risk.confirmManualOrders ? mocks.confirm(request) : true),
+    submitOrderBatch: async (
+        contract: unknown, action: string,
+        legs: { price: number | null; quantity: number }[],
+        opts: { account?: unknown; confirmNote?: string; beforeSend?: () => void; afterConfirm?: () => Promise<void> },
+    ) => {
+        if (mocks.risk.confirmManualOrders) {
+            const ok = await mocks.confirm({ quantity: legs.reduce((s, l) => s + l.quantity, 0), unit: '股', note: opts.confirmNote });
+            if (!ok) throw Object.assign(new Error('已取消下單'), { name: 'OrderConfirmCancelled', mutationNotStarted: true });
+        }
+        await opts.afterConfirm?.();
+        const beforeSend = () => {
+            try { opts.beforeSend?.(); } catch (e) { throw Object.assign(e as Error, { mutationNotStarted: true }); }
+        };
+        const results: unknown[] = [];
+        for (const [index, leg] of legs.entries()) {
+            try {
+                const trade = await mocks.place(contract, action, leg.price, leg.quantity, { ...opts, beforeSend });
+                results.push({ index, leg, account: opts.account, status: 'sent', trade });
+            } catch (error) {
+                results.push({ index, leg, account: opts.account, status: (error as { mutationNotStarted?: boolean }).mutationNotStarted ? 'not-sent' : 'unknown', error });
+                break;
+            }
+        }
+        return results;
+    },
+}));
 vi.mock('../lib/risk', () => ({ getRiskSettings: () => mocks.risk }));
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: mocks.confirm, accountConfirmLabel: () => 'BR-***A' }));
 vi.mock('../lib/utils/ticksize', () => ({ stepPrice: (_c: unknown, p: number, d: number) => p + d * 5 }));

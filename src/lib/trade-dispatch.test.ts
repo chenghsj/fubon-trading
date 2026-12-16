@@ -61,7 +61,7 @@ it.each([false, true].flatMap(harness => ['Common', 'IntradayOdd', 'Futures'].fl
         if (instance !== 'instance-A') throw new Error('伺服器身分已變更');
     });
     const pending = trade.placeQuickOrder(product, 'Buy', 100, 1, {
-        account: m.accounts[0], source: 'auto', orderLot: market === 'IntradayOdd' ? 'IntradayOdd' : undefined, beforeSend,
+        account: m.accounts[0], source: 'system', orderLot: market === 'IntradayOdd' ? 'IntradayOdd' : undefined, beforeSend,
     });
     const rejected = expect(pending).rejects.toMatchObject({
         mutationNotStarted: true,
@@ -91,7 +91,7 @@ it.each(['mode', 'instance'])('refuses browser dispatch after a serialized $0 ch
         return { ...account, toJSON: undefined };
     } });
     await expect(trade.placeQuickOrder(contract, 'Buy', 100, 1, {
-        account, source: 'auto', beforeSend: () => {
+        account, source: 'system', beforeSend: () => {
             if (info.knownServerInfo()?.simulation !== true) throw new Error('環境已切換');
             if (instance !== 'instance-A') throw new Error('伺服器身分已變更');
         },
@@ -110,7 +110,7 @@ it.each([false, true])('sends once with response headers when harness=%s and all
     const onResponse = vi.fn();
     const beforeSend = vi.fn();
     const pending = trade.placeQuickOrder(contract, 'Buy', 100, 1, {
-        account: m.accounts[0], source: 'auto', beforeSend, onResponse,
+        account: m.accounts[0], source: 'system', beforeSend, onResponse,
     });
     await vi.waitFor(() => expect(m.loading).toHaveBeenCalledOnce());
     release();

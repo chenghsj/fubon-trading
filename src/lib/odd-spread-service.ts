@@ -3,7 +3,7 @@ import { isFubonBroker, FUBON_AUTOMATION_UNAVAILABLE } from './fubon-support';
 //
 // 執行狀態不放在面板元件裡：面板移除、切換商品都不會中斷追蹤（同觸價單
 // 引擎，只在主視窗執行）。每筆執行保存在本機（重新整理後接回），並：
-// - 依 odd-spread-exec 狀態機的指令送單／刪單（source:'auto'，整筆價差已在
+// - 依 odd-spread-exec 狀態機的指令送單／刪單（source:'system'，整筆價差已在
 //   開始前確認；零股帶 IntradayOdd；委託帶 custom_field 標記）。
 // - 每筆委託帶唯一標記（custom_field，最多 6 字元：o＋執行代碼 3 碼＋序號 2 碼）；
 //   訂閱委託列（trading-state），只以委託編號或「完全相同的標記」對回：成交先於
@@ -343,7 +343,7 @@ function run(rec: SpreadExecRecord, c: ReturnType<typeof execReduce>['commands']
         try {
             const trade = await placeQuickOrder(rec.contract, c.action, c.price, c.quantity, {
                 account: rec.account,
-                source: 'auto',
+                source: 'system',
                 customField: slotTag(rec.tagBase, c.key),
                 ...(c.leg === 'odd' ? { orderLot: 'IntradayOdd' as const } : {}),
                 // 送出前最後一刻再確認環境與伺服器身分：不同就不送（mutationNotStarted）

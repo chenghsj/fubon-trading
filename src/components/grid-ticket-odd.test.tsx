@@ -17,8 +17,11 @@ vi.mock('../lib/account-store', () => ({ getAccountState: () => ({ accounts: h.a
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: m.risk, getRiskSettings: () => ({ confirmManualOrders: true }) }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: m.cancel, cancelOrders: m.cancelMany, placeFuturesOrder: vi.fn(), placeStockOrder: m.stock }));
-vi.mock('../lib/trade', () => ({ notify: m.notify, isFuturesContract: (c: { security_type?: string }) => c.security_type === 'FUT' || c.security_type === 'OPT' }));
-vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
+// 送單走真的送單模組（trade.ts）；只換掉通知與行情連線狀態
+vi.mock('../lib/trade', async (orig) => ({ ...(await orig<typeof import('../lib/trade')>()), notify: m.notify }));
+vi.mock('../lib/trading-mirror-lease', () => ({ getTradingMirrorFresh: () => true }));
+vi.mock('../lib/activity', () => ({ trackActivity: vi.fn() }));
+vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined, getStreamStatus: () => 'live' }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null, o?: { oddLot?: boolean }) => (o?.oddLot ? (code ? h.odd : undefined) : { tick: { close: '100' } }), useTradingLive: () => true }));
 vi.mock('../lib/utils/ticksize', () => ({ stepPrice: (_c: unknown, p: number, step: number) => p + step, roundToTick: (_c: unknown, p: number) => Math.round(p) }));
 import { GridTicket, gridBasePrice, gridOwnerOf, recordGridOwner } from './grid-ticket';
