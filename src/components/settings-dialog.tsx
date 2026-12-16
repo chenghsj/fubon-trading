@@ -1,3 +1,4 @@
+import { setClickNoConfirm, useClickNoConfirm } from '../lib/click-no-confirm';
 import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group';
 import { Field, FieldGroup, FieldSet, FieldLegend } from '@/components/ui/field';
 import { Separator } from './ui/separator';
@@ -438,6 +439,7 @@ function RiskSection() {
     const dailyPnl = getDailyPnl();
     // 金額遮蔽也要蓋住這裡的損益估算 — 隱私開關不該在設定 dialog 裡漏底
     const privMoney = usePrivacyMoney();
+    const clickNoConfirm = useClickNoConfirm();
     return (
         <>
             <span className={hud.settingLabel}>風控規則 Rules</span>
@@ -509,8 +511,19 @@ function RiskSection() {
                     }
                 />
             </Field>
+            <Field orientation="horizontal" className={hud.switchRow}>
+                <span className={hud.switchLabel}>正式交易點價買賣免確認</span>
+                <Switch checked={clickNoConfirm} aria-label={'正式交易點價買賣免確認'}
+                    onCheckedChange={() => setClickNoConfirm(!clickNoConfirm)}
+                />
+            </Field>
             <span className={hud.emptyHint}>
-                富邦正式交易每筆手動委託必須確認，無法關閉。其他模式預設關閉。開啟後閃電下單、下單面板、
+                開啟後，富邦正式交易的閃電下單點價／市價鈕與圖表點價買賣，點一下就送出真實委託，不再詢問。
+                送出後 0.6 秒內的下一次點擊不會送出。附自動停損停利的進場、下單面板、平倉與鋪單仍要確認。
+                連點保護不跨視窗。只存在這個瀏覽器，預設關閉。
+            </span>
+            <span className={hud.emptyHint}>
+                富邦正式交易的手動委託必須確認（上方「點價買賣免確認」除外）。其他模式預設關閉。開啟後閃電下單、下單面板、
                 圖表點價、平倉與鋪單都會先跳委託確認；停損/停利等
                 自動觸發單與 Agent 下單不經過此確認。
             </span>
