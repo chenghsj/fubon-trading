@@ -124,7 +124,11 @@ export function useRiskSettings(): EffectiveRiskSettings {
 
 // returns an error message when the order must be blocked, null when OK.
 // maxQty is set in 張／口; odd lots (股) are compared as a fraction of 張.
-export function checkOrderAllowed(quantity: number, orderLot?: StockOrderLot | string | null): string | null {
+export function checkOrderAllowed(
+    quantity: number, orderLot?: StockOrderLot | string | null,
+    /** 出場保護（券商停損停利）：虧損達上限時仍要能設停損；風控鎖與數量上限照常 */
+    opts?: { exit?: boolean },
+): string | null {
     if (settings.locked) {
         return '風控鎖啟動中 — 所有下單已封鎖';
     }
@@ -134,7 +138,7 @@ export function checkOrderAllowed(quantity: number, orderLot?: StockOrderLot | s
             ? `超過單筆上限 ${settings.maxQty} 張（本筆 ${quantity} 股）`
             : `超過單筆上限 ${settings.maxQty}（本筆 ${quantity}）`;
     }
-    if (settings.maxDailyLoss > 0 && dailyPnl <= -settings.maxDailyLoss) {
+    if (!opts?.exit && settings.maxDailyLoss > 0 && dailyPnl <= -settings.maxDailyLoss) {
         // 這段文字會進 toast 與通知中心：開啟遮金額時不顯示金額，之後才開也會重遮（#268）
         return `當日虧損 ${secretMoney(Math.round(dailyPnl))} 已達上限 -${secretMoney(settings.maxDailyLoss)}，下單封鎖`;
     }

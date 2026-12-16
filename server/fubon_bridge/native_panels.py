@@ -1118,7 +1118,9 @@ class NativePanels:
         if contract.get('target_code'):
             raise ValueError('券商委託須使用具體契約，不能使用連續月代碼')
         order_kind = c('FutOptConditionOrderType',b.order_type) if future else c('ConditionOrderType','Stock')
-        price_kind = c('FutOptConditionPriceType' if future else 'ConditionPriceType','Limit')
+        market_price = b.price_type == 'Market'
+        price_kind = c('FutOptConditionPriceType' if future else 'ConditionPriceType',
+                       ('RangeMarket' if future else 'Market') if market_price else 'Limit')
         if b.operation == 'trail_create':
             if future and (b.session!='regular' or contract['security_type']!='FUT'):
                 raise ValueError('移動鎖利僅支援期貨日盤')
@@ -1131,7 +1133,7 @@ class NativePanels:
         order = dto('FutOptConditionOrder' if future else 'ConditionOrder',
             buy_sell=c('BSAction',b.side),symbol=b.symbol,
             market_type=c('FutOptConditionMarketType',market) if future else c('ConditionMarketType','Common'),
-            price_type=price_kind,time_in_force=c('TimeInForce',b.time_in_force),order_type=order_kind,price=str(b.price),
+            price_type=price_kind,time_in_force=c('TimeInForce',b.time_in_force),order_type=order_kind,price=None if market_price else str(b.price),
             **({'lot':b.quantity} if future else {'quantity':b.quantity}))
         triggers = [dto('Condition',market_type=c('TradingType','Reference'),symbol=b.symbol,
             trigger=c('TriggerContent',row.trigger),trigger_value=str(row.value),comparison=c('Operator',row.comparison)) for row in b.triggers]
