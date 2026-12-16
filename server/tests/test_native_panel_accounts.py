@@ -1072,3 +1072,20 @@ def test_futopt_filled_history_without_session_queries_all_four_markets(native):
     assert [(row['market_session'], row['filled_no']) for row in view['rows']] == [
         ('日盤', 'fd'), ('日盤', 'od'), ('夜盤', 'fn'), ('夜盤', 'on'),
     ]
+
+
+def test_futopt_filled_history_retries_broker_throttle_once(native):
+    native.adapter._pacing_seconds = 0
+    calls = []
+
+    def fills(_raw, mkt, _s, _e):
+        calls.append(mkt)
+        if calls == ['FutOptMarketType.Future', 'FutOptMarketType.Option']:
+            return NS(is_success=False, data=None, message='業務系統流量控管')
+        return ok([_fill(mkt, 'X')])
+
+    native.futopt.filled_history.side_effect = fills
+    view = native.adapter.query(query('filled_history', FUTURE, start=TODAY, end=TODAY, session='regular'))
+    assert calls == ['FutOptMarketType.Future', 'FutOptMarketType.Option', 'FutOptMarketType.Option']
+    assert len(view['rows']) == 2
+    assert '查詢失敗' not in view['note']
