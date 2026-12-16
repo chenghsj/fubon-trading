@@ -478,6 +478,50 @@ class NativePanels:
         # Never merge `raw + left + right`: bisected calls must replace the wide batch to avoid double-counting fills without filled_no.
         return left + right, left_warn or right_warn
 
+    def _query_futopt_fills(self, q, account):
+        from .trade_review import _active_taifex_trading_date, _futopt_fill_history_notice
+
+        # Futures and options are separate market_type values in the Fubon SDK.
+        night = q.session == 'afterhours'
+        markets = (('期貨', 'FutureNight'), ('選擇權', 'OptionNight')) if night else (('期貨', 'Future'), ('選擇權', 'Option'))
+        start_ymd, end_ymd = q.start.strftime('%Y%m%d'), q.end.strftime('%Y%m%d')
+        current_dt = now()
+        active_td = _active_taifex_trading_date(current_dt)
+        include_active = night and q.end == current_dt.date() and active_td > q.end
+        method = self.broker.sdk.futopt.filled_history
+
+        rows: list[Any] = []
+        errors: list[tuple[str, ValueError]] = []
+        extended = False
+        for label, name in markets:
+            market_type = self._constant('FutOptMarketType', name)
+            base = (account, market_type, start_ymd, end_ymd)
+            try:
+                if include_active:
+                    data, used_active = self._call_sdk_optional_with_fallback(
+                        method, (account, market_type, start_ymd, active_td.strftime('%Y%m%d')), base
+                    )
+                    extended = extended or used_active
+                else:
+                    data = self._call_sdk_optional(method, *base)
+            except ValueError as exc:
+                errors.append((label, exc))
+                continue
+            earlier = list(rows)
+            rows.extend(row for row in data if row not in earlier)
+        if len(errors) == len(markets):
+            raise errors[0][1]
+
+        note = '券商成交明細（唯讀）；期貨與選擇權一併查詢，分日盤／夜盤。'
+        if extended:
+            note += f' 已納入進行中夜盤帳務日 {active_td.isoformat()}（夜盤 15:00～次日 05:00 歸屬次一交易日）。'
+        for label, _ in errors:
+            note += f' {label}成交查詢失敗，結果不完整。'
+        notice = _futopt_fill_history_notice(q.start, current_dt.date())
+        if notice:
+            note += f' {notice}'
+        return rows, note
+
     def _query_futopt_matched_pnl(self, q, account):
         self._dates(q, required=True, yearly=False)
         if (q.end - q.start).days > 31:
@@ -488,6 +532,7 @@ class NativePanels:
             _actual_futopt_fill_date,
             _convert_futopt_symbol,
             _extract_hms,
+            _futopt_fill_history_notice,
             _futopt_symbol_terms,
             _load_future_products,
             _octype_label,
@@ -816,6 +861,10 @@ class NativePanels:
         if lookback_incomplete or unmatched_lookback:
             warnings.append(f'期初部位無法完整回推（往前查 {_MATCHED_PNL_LOOKBACK_DAYS} 天）；若開始日前已有部位，配對與損益可能不準，請把開始日往前調整後重查。')
 
+        history_notice = _futopt_fill_history_notice(q.start, today)
+        if history_notice:
+            note += f' {history_notice}'
+
         return {
             'warning': ' '.join(warnings),
             'summary': summary,
@@ -894,6 +943,7 @@ class NativePanels:
                 payload = unwrap(client.get_order_results(account))
                 note = '當日券商委託快照（唯讀）；Paper 模式不可下單、改價或刪單。'
             elif op == 'filled_history':
+                from .trade_review import _futopt_fill_history_notice
                 self._dates(q, required=True, yearly=False)
                 if q.account.account_type == 'S':
                     if (q.end - q.start).days >= 30:
@@ -911,13 +961,17 @@ class NativePanels:
                         except Exception as error:
                             failed.append((label, error))
                             continue
-                        payload += [{'market_session': label, **row} for row in native_json(rows) or []]
-                        if session == 'afterhours':
+                        payload += [{'market_session': label, **row} for row in rows]
+                        if session == 'afterhours' or '查詢失敗' in session_note:
                             notes.append(session_note)
                     if len(failed) == 2:
                         raise failed[0][1]
                     notes += [f'{label}查詢失敗，以下未包含{label}成交，請稍後重查。' for label, _ in failed]
-                    note = ' '.join(notes) or '券商成交明細（唯讀）；含日盤與夜盤。'
+                    note = ' '.join(notes) or '券商成交明細（唯讀）；含日盤與夜盤、期貨與選擇權。'
+                if q.account.account_type == 'F':
+                    notice = _futopt_fill_history_notice(q.start, now().date())
+                    if notice:
+                        note += f' {notice}'
             elif op == 'broker_positions':
                 fn = sdk.accounting.unrealized_gains_and_loses if q.account.account_type == 'S' else sdk.futopt_accounting.query_single_position
                 payload = self._call_sdk_optional(fn, account)
@@ -932,24 +986,51 @@ class NativePanels:
 
     def _futopt_fills(self, sdk, account, q, session):
         from .trade_review import _active_taifex_trading_date
-        market_type = self._constant('FutOptMarketType', 'FutureNight' if session == 'afterhours' else 'Future')
+        night = session == 'afterhours'
+        session_label = '夜盤' if night else '日盤'
+        # Futures and options are separate market_type values in the Fubon SDK.
+        markets = (('期貨', 'FutureNight'), ('選擇權', 'OptionNight')) if night else (('期貨', 'Future'), ('選擇權', 'Option'))
         start_ymd = q.start.strftime('%Y%m%d')
         end_ymd = q.end.strftime('%Y%m%d')
         current_dt = now()
         active_td = _active_taifex_trading_date(current_dt)
-        def read(end):
+        include_active = night and q.end == current_dt.date() and active_td > q.end
+
+        def read(market_type, end):
             result = sdk.futopt.filled_history(account, market_type, start_ymd, end)
             message = str(field(result, 'message', '') or '')
             if not field(result, 'is_success', False) and any(m in message for m in _OPTIONAL_EMPTY_MARKERS):
                 return []
-            return unwrap(result)
-        if session == 'afterhours' and q.end == current_dt.date() and active_td > q.end:
+            return native_json(unwrap(result)) or []
+
+        rows: list[Any] = []
+        errors: list[tuple[str, Exception]] = []
+        extended = False
+        for label, name in markets:
+            market_type = self._constant('FutOptMarketType', name)
             try:
-                return (read(active_td.strftime('%Y%m%d')),
-                        f'券商成交明細（唯讀）；已納入進行中夜盤帳務日 {active_td.isoformat()}（夜盤 15:00～次日 05:00 歸屬次一交易日）。')
-            except ValueError:
-                pass
-        return read(end_ymd), '券商成交明細（唯讀）；期權分日盤／夜盤查詢。'
+                data = None
+                if include_active:
+                    try:
+                        data = read(market_type, active_td.strftime('%Y%m%d'))
+                        extended = True
+                    except ValueError:
+                        pass
+                if data is None:
+                    data = read(market_type, end_ymd)
+            except Exception as error:
+                errors.append((label, error))
+                continue
+            earlier = list(rows)
+            rows.extend(row for row in data if row not in earlier)
+        if len(errors) == len(markets):
+            raise errors[0][1]
+
+        note = (f'券商成交明細（唯讀）；已納入進行中夜盤帳務日 {active_td.isoformat()}（夜盤 15:00～次日 05:00 歸屬次一交易日）。'
+                if extended else '券商成交明細（唯讀）；期貨與選擇權一併查詢。')
+        for label, _ in errors:
+            note += f' {session_label}{label}成交查詢失敗，結果不完整。'
+        return rows, note
 
     def _record_date(self, value):
         text = str(value).replace('/','-')

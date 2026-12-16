@@ -466,7 +466,10 @@ def test_readonly_paper_trade_review_native_ops_dispatch_for_both_markets(native
     if selector['account_type'] == 'S':
         native.stock.filled_history.assert_called_once_with(raw, '20261117', '20261117')
     else:
-        native.futopt.filled_history.assert_called_once_with(raw, 'FutOptMarketType.FutureNight', '20261117', '20261117')
+        assert [call.args for call in native.futopt.filled_history.call_args_list] == [
+            (raw, 'FutOptMarketType.FutureNight', '20261117', '20261117'),
+            (raw, 'FutOptMarketType.OptionNight', '20261117', '20261117'),
+        ]
 
     pos_view = native.adapter.query(query('broker_positions', selector))
     assert pos_view['rows']
@@ -993,3 +996,79 @@ def test_futopt_matched_pnl_warns_when_pairing_against_an_unclassified_lookback_
     view = _matched_pnl(native, monkeypatch, day=day, closes=[_tmf_close('2026/12/14', 100., 'a')])
     assert view['summary']['round_trip_count'] == 1
     assert ('期初部位' in (view['metadata'].get('warning') or '')) is warns
+
+
+def _fill(filled_no, symbol, **extra):
+    return NS(date='2026/11/17', filled_no=filled_no, symbol=symbol, filled_lot=1, filled_price=100.0, **extra)
+
+
+@pytest.mark.parametrize('session,markets', [
+    ('regular', ['FutOptMarketType.Future', 'FutOptMarketType.Option']),
+    ('afterhours', ['FutOptMarketType.FutureNight', 'FutOptMarketType.OptionNight']),
+])
+def test_futopt_filled_history_merges_futures_and_option_markets(native, session, markets):
+    rows = {markets[0]: [_fill('f1', 'TMF')], markets[1]: [_fill('o1', 'TXO', strike_price=23000, call_put='Call')]}
+    native.futopt.filled_history.side_effect = lambda _raw, mkt, _s, _e: ok(rows[mkt])
+    view = native.adapter.query(query('filled_history', FUTURE, start=TODAY, end=TODAY, session=session))
+    assert [row['filled_no'] for row in view['rows']] == ['f1', 'o1']
+    assert [call.args[1] for call in native.futopt.filled_history.call_args_list] == markets
+
+
+def test_futopt_filled_history_shows_options_when_futures_has_no_data(native):
+    def fills(_raw, mkt, _s, _e):
+        if mkt == 'FutOptMarketType.Option':
+            return ok([_fill('o1', 'TXO')])
+        return NS(is_success=False, data=None, message='查無資料')
+    native.futopt.filled_history.side_effect = fills
+    view = native.adapter.query(query('filled_history', FUTURE, start=TODAY, end=TODAY))
+    assert [row['filled_no'] for row in view['rows']] == ['o1']
+    assert '查詢失敗' not in view['note']
+
+
+@pytest.mark.parametrize('failing,kept,label', [('Option', 'f1', '選擇權'), ('Future', 'o1', '期貨')])
+def test_futopt_filled_history_marks_one_failed_market_as_partial(native, failing, kept, label):
+    def fills(_raw, mkt, _s, _e):
+        if mkt == f'FutOptMarketType.{failing}':
+            return NS(is_success=False, data=None, message='synthetic-private-detail')
+        return ok([_fill(kept, 'X')])
+    native.futopt.filled_history.side_effect = fills
+    view = native.adapter.query(query('filled_history', FUTURE, start=TODAY, end=TODAY, session='regular'))
+    assert [row['filled_no'] for row in view['rows']] == [kept]
+    assert f'{label}成交查詢失敗' in view['note']
+    assert 'synthetic-private-detail' not in str(view)
+
+
+def test_futopt_filled_history_raises_when_both_markets_fail(native):
+    native.futopt.filled_history.return_value = NS(is_success=False, data=None, message='synthetic permission denial')
+    with pytest.raises(ValueError, match='synthetic permission denial'):
+        native.adapter.query(query('filled_history', FUTURE, start=TODAY, end=TODAY))
+
+
+def test_futopt_filled_history_does_not_duplicate_a_fill_returned_by_both_markets(native):
+    native.futopt.filled_history.return_value = ok([_fill('same', 'TXO')])
+    view = native.adapter.query(query('filled_history', FUTURE, start=TODAY, end=TODAY, session='regular'))
+    assert len(view['rows']) == 1
+
+
+@pytest.mark.parametrize('operation', ['filled_history', 'futopt_matched_pnl'])
+@pytest.mark.parametrize('days,expected', [(0, False), (1, False), (2, True)])
+def test_futopt_fill_queries_disclose_the_documented_two_day_limit(native, operation, days, expected):
+    native.adapter._pacing_seconds = 0
+    native.futopt.filled_history.return_value = ok([])
+    native.fut_accounting.close_position_record.return_value = ok([])
+    view = native.adapter.query(query(operation, FUTURE, start=TODAY-timedelta(days=days), end=TODAY))
+    assert ('僅可查最近兩日' in view['note']) is expected
+
+
+def test_stock_filled_history_has_no_two_day_notice(native):
+    view = native.adapter.query(query('filled_history', STOCK, start=TODAY-timedelta(days=10), end=TODAY))
+    assert '最近兩日' not in view['note']
+
+
+def test_futopt_filled_history_without_session_queries_all_four_markets(native):
+    rows = {'Future': 'fd', 'Option': 'od', 'FutureNight': 'fn', 'OptionNight': 'on'}
+    native.futopt.filled_history.side_effect = lambda _raw, mkt, _s, _e: ok([_fill(rows[mkt.split('.')[-1]], 'X')])
+    view = native.adapter.query(query('filled_history', FUTURE, start=TODAY, end=TODAY))
+    assert [(row['market_session'], row['filled_no']) for row in view['rows']] == [
+        ('日盤', 'fd'), ('日盤', 'od'), ('夜盤', 'fn'), ('夜盤', 'on'),
+    ]

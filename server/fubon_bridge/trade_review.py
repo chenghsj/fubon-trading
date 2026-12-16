@@ -167,6 +167,13 @@ def _actual_futopt_fill_date(rec_date: Date | None, session: str, time_str: str)
     return rec_date
 
 
+def _futopt_fill_history_notice(start: Date, today: Date) -> str:
+    """Fubon documents futopt `filled_history` as covering only the last two days."""
+    if (today - start).days <= 1:
+        return ""
+    return "富邦文件標示期權成交明細僅可查最近兩日；較早日期券商可能不回傳，查無資料不代表沒有成交。"
+
+
 def _parse_date_opt(value: Any) -> Date | None:
     if value is None:
         return None
@@ -1734,12 +1741,15 @@ class TradeReviewService:
                     except Exception as exc:
                         fill_errors.append(f"{mt_name}: {exc}")
                 fills.extend(deduped.values())
+                history_notice = _futopt_fill_history_notice(target_date, today)
+                if history_notice:
+                    warnings.append(f"{acct['anonymized_label']} {history_notice}")
                 if deduped:
                     section_status[f"{acct_key}:fills"] = "partial" if fill_errors else "ok"
                 elif fill_errors:
                     section_status[f"{acct_key}:fills"] = "error"
                 else:
-                    section_status[f"{acct_key}:fills"] = "empty"
+                    section_status[f"{acct_key}:fills"] = "unavailable" if history_notice else "empty"
                 if fill_errors:
                     warnings.append(f"{acct['anonymized_label']} 部分成交查詢失敗：{'；'.join(fill_errors)}")
                 if skipped_spreads:

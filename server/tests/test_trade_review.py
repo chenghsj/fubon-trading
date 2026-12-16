@@ -1342,3 +1342,24 @@ def test_match_futopt_range_pnl_orders_day_before_night_and_post_midnight_within
         allowed_dates={date(2026, 12, 14)},
     )
     assert [o["date"] for o in norm_orders] == ["2026-12-14", "2026-12-15"]
+
+
+@pytest.mark.parametrize("target,status,warned", [
+    (date(2026, 12, 14), "empty", False),
+    (date(2026, 12, 13), "empty", False),
+    (date(2026, 12, 12), "unavailable", True),
+])
+def test_empty_futopt_fills_older_than_documented_window_are_not_reported_as_no_trades(
+    monkeypatch, tmp_path, target, status, warned
+):
+    broker, _ = _build_paper_broker_with_readonly_sdk(monkeypatch)
+    broker.sdk.futopt.filled_history = Mock(return_value=ok([]))
+    service = TradeReviewService(
+        broker, ChartAnalyzer(binary_finder=lambda _n, _e: None),
+        TradeReviewStore(ResearchStore(tmp_path / "r.db")), clock=lambda: NOW_AT,
+    )
+    snap = service.daily_summary(
+        DailyTradeSummaryRequest(date=target, source="broker", include_market_context=False)
+    )
+    assert snap["section_status"]["F:9800:SECRET_FUT_991122:fills"] == status
+    assert any("期權成交明細僅可查最近兩日" in w for w in snap["warnings"]) is warned
