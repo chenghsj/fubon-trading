@@ -62,14 +62,8 @@ import type {
     StockOrderCond,
     StockOrderLot,
 } from '../lib/types/order';
-import {
-    contractMultiplier,
-    futuresTaxRate,
-    priceCents,
-    stockSellTax,
-    stockTaxRate,
-    stockTradeFee,
-} from '../lib/utils/contract-cost';
+import { contractMultiplier } from '../lib/utils/contract-cost';
+import { futuresTaxRate, priceCents, stockSellTax, stockTaxRate, stockTradeFee } from '../lib/costs';
 import { fmtPrice } from '../lib/utils/format';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import * as panel from './panel.css';

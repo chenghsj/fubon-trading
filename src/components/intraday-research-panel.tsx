@@ -6,7 +6,7 @@ import { Textarea } from './ui/textarea';
 import { IntradayResearchResults } from './intraday-research-results';
 import { ContractFeeNote } from './contract-fee-note';
 import { IntradayLearningPanel } from './intraday-learning-panel';
-import { getContractFee, useContractFee } from '../lib/contract-fee';
+import { feeKeyFor, feeSetting, statementFee, useCostSettings, useStatementFee } from '../lib/costs';
 import { apiGet } from '../lib/api';
 import { fubonPost as researchPost } from '../lib/fubon-api-detail';
 import { DEFAULT_RESEARCH_CONFIG, type ResearchComparison, type ResearchConfig, type ResearchDataset } from '../lib/intraday-research';
@@ -36,18 +36,18 @@ export function IntradayResearchPanel() {
     const [start, setStart] = useState(day(10)), [end, setEnd] = useState(day(1));
     const [basket, setBasket] = useState('2330,40\n2454,4\n2317,2\n2881,1');
     const [weightDate, setWeightDate] = useState(day());
-    const [config, setConfig] = useState<ResearchConfig>(() => { const fee = getContractFee('TMF'); return { ...DEFAULT_RESEARCH_CONFIG, ...(fee ? { feePerSide: fee.feePerSide, feeSource: 'statement' as const } : {}) }; });
+    const [config, setConfig] = useState<ResearchConfig>(() => { const fee = statementFee('TMF'); return { ...DEFAULT_RESEARCH_CONFIG, feePerSide: fee?.perSide ?? feeSetting('TMF').perSide, feeSource: fee ? 'statement' as const : 'assumed' as const }; });
     const [dataset, setDataset] = useState<ResearchDataset | null>(null);
     const [result, setResult] = useState<ResearchComparison | null>(null);
     const [stats, setStats] = useState<DatabaseStats | null>(null);
     const [records, setRecords] = useState<SavedRun[]>([]);
     const [latest, setLatest] = useState<Latest | null>(null);
     const [busy, setBusy] = useState(''), [error, setError] = useState('');
-    const fee = useContractFee(product);
+    const feeKey = feeKeyFor(product), fee = useStatementFee(feeKey), fallbackFee = feeSetting(feeKey, useCostSettings()).perSide;
     useEffect(() => {
-        setConfig(old => ({ ...old, feePerSide: fee?.feePerSide ?? DEFAULT_RESEARCH_CONFIG.feePerSide, feeSource: fee ? 'statement' : 'assumed' }));
+        setConfig(old => ({ ...old, feePerSide: fee?.perSide ?? fallbackFee, feeSource: fee ? 'statement' : 'assumed' }));
         setResult(null);
-    }, [product, fee]);
+    }, [product, fee, fallbackFee]);
     const applyFee = (value: number) => { setConfig(old => ({ ...old, feePerSide: value, feeSource: 'statement' })); setResult(null); };
     const worker = useRef<Worker | null>(null);
     const alive = useRef(true);
@@ -115,7 +115,7 @@ export function IntradayResearchPanel() {
             <div className={s.grid}>{([
                 ['stopPoints', '停損點數', 1], ['targetR', '停利 R 倍數', .5], ['quantity', '口數', 1],
                 ['feePerSide', '每口單邊手續費 NT$', 1], ['slippagePoints', '每邊不利滑價點數', 1], ['taxRate', '每邊期交稅率', .00001],
-            ] as const).map(([key, label, step]) => <label className={s.field} key={key}>{label}<Input type="number" step={step} min={key === 'quantity' || key === 'stopPoints' || key === 'targetR' ? step : 0} value={Number.isFinite(config[key]) ? config[key] : ''} onChange={e => { setConfig(old => ({ ...old, [key]: e.target.value === '' ? NaN : Number(e.target.value), ...(key === 'feePerSide' ? { feeSource: Number(e.target.value) === fee?.feePerSide ? 'statement' as const : 'assumed' as const } : {}) })); setResult(null); }} /></label>)}</div>
+            ] as const).map(([key, label, step]) => <label className={s.field} key={key}>{label}<Input type="number" step={step} min={key === 'quantity' || key === 'stopPoints' || key === 'targetR' ? step : 0} value={Number.isFinite(config[key]) ? config[key] : ''} onChange={e => { setConfig(old => ({ ...old, [key]: e.target.value === '' ? NaN : Number(e.target.value), ...(key === 'feePerSide' ? { feeSource: Number(e.target.value) === fee?.perSide ? 'statement' as const : 'assumed' as const } : {}) })); setResult(null); }} /></label>)}</div>
             <div className={s.muted}><ContractFeeNote product={product} value={config.feePerSide} disabled={!!busy} onApply={applyFee} />本次成本來源：{config.feeSource === 'statement' ? '對帳單核對費率' : '試算假設'}；期交稅依成交價逐口四捨五入至元，不固定套用對帳單單筆稅額。不含保證金與市場衝擊。</div>
             <div className={s.actions}><Button size="compact" disabled={!dataset} onClick={run}>比較回測</Button><Button size="compact" variant="outline" disabled={!dataset} onClick={() => void analyze()}>快速判讀本地資料</Button><Button size="compact" variant="outline" disabled={!dataset} onClick={exportData}>匯出資料與結果</Button></div>
         </fieldset>

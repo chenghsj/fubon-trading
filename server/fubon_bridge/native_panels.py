@@ -797,7 +797,7 @@ class NativePanels:
         source_parts.append(f'平倉紀錄 {len(close_records)} 筆')
         night_tag = f'（已納入進行中夜盤帳務日 {effective_end.isoformat()}）' if include_active_night else ''
         fee_note = (
-            f'費稅依設定估算：手續費每口來回微台 {cost.fee_for("micro"):g} 元、股期 {cost.fee_for("stock"):g} 元、其他期貨 {cost.fee_for("other"):g} 元，期交稅單邊 {cost.tax_rate_pct:g}%，只計已配對的期貨段。'
+            f'費稅依設定估算：手續費每口來回臺指 {cost.fee_for("other", "TXF"):g} 元、小台 {cost.fee_for("other", "MXF"):g} 元、微台 {cost.fee_for("micro", "TMF"):g} 元、股期 {cost.fee_for("stock"):g} 元、其他期貨 {cost.fee_for("other"):g} 元，期交稅單邊 {cost.tax_rate_pct:g}%，只計已配對的期貨段。'
             if cost else '費稅取自平倉紀錄（通常僅含平倉單邊費稅）。'
         )
         note = (

@@ -4,13 +4,15 @@ import ts from 'typescript';
 
 const [input, output, configFile] = process.argv.slice(2);
 if (!input || !output) throw new Error('Usage: node scripts/evaluate-strategy-revision.mjs dataset.json result.json [config.json]');
-const modules = new Map();
-for (const name of ['futures-costs', 'intraday-policy', 'intraday-research']) {
+// costs.ts also holds the browser settings store; the engine only uses its pure functions.
+const modules = new Map([['react', { useSyncExternalStore: () => { throw new Error('offline engine has no React'); } }],
+    ['server-info-store', { knownServerInfo: () => null }]]);
+for (const name of ['costs', 'intraday-policy', 'intraday-research']) {
     const source = await readFile(new URL(`../src/lib/${name}.ts`, import.meta.url), 'utf8');
     const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
     const exports = {};
     new Function('require', 'exports', code)(key => {
-        const module = modules.get(key.replace('./', ''));
+        const module = modules.get(key.replace(/^\.\//, ''));
         if (!module) throw new Error(`Unexpected engine dependency: ${key}`);
         return module;
     }, exports);

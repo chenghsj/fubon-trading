@@ -115,3 +115,25 @@ def test_evening_and_post_midnight_fills_are_the_same_day():
         stamped('3', 'Buy', 36000, 'Cover', '2026-12-16', '00:30:00', 'afterhours'),
     ], [], {}, cost=COST)
     assert [r['entry_price'] for r in rows] == [36500]
+
+
+@pytest.mark.parametrize('code,fee', [('TXFL6', 30), ('MXFL6', 24), ('TMFL6', 26), ('QFFL6', 50)])
+def test_index_futures_use_their_own_fee(monkeypatch, code, fee):
+    # 臺指／小台／微台各自的來回費率優先於微台／其他期貨分類
+    monkeypatch.setattr(tr, '_infer_multiplier', lambda *a, **k: 10)
+    fills = [{**fill('1', 'Buy', 100, 'New', '09:00:00'), 'code': code},
+             {**fill('2', 'Sell', 101, 'Cover', '09:52:17'), 'code': code}]
+    cost = tr._FutoptCost(50, 0.002, 28, 40, {'TXF': 30, 'MXF': 24, 'TMF': 26})
+    summary, _ = tr.match_futopt_range_pnl(fills, [], {}, future_products={}, cost=cost)
+    assert summary['total_fee'] == fee
+
+
+def test_request_models_accept_index_fees_and_reject_unknown_products():
+    from pydantic import ValidationError
+    from fubon_bridge.native_models import NativeQuery
+    req = tr.DailyTradeSummaryRequest(fee_per_lot=28, tax_rate_pct=0.002, fee_index_per_lot={'TXF': 30})
+    assert tr._futopt_cost(req).fee_for('other', 'TXF') == 30
+    with pytest.raises(ValidationError):
+        tr.DailyTradeSummaryRequest(fee_index_per_lot={'QFF': 30})
+    with pytest.raises(ValidationError):
+        NativeQuery(operation='futopt_matched_pnl', fee_index_per_lot={'TXF': -1})

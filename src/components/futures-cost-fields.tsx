@@ -1,20 +1,29 @@
 import { useState } from 'react';
-import { DEFAULT_FUTURES_COST, setFuturesCost, useFuturesCost, type FuturesCost } from '../lib/futures-cost';
+import {
+    feeSetting, futuresTaxRateSetting, resetFee, setFeePerSide, setFuturesTaxRate, useCostSettings, type FeeKey,
+} from '../lib/costs';
 import * as s from './fubon-api-panel.css';
 
-const fields: { key: keyof FuturesCost; label: string }[] = [
-    { key: 'fee_micro_per_lot', label: '微台手續費（元／口，來回）' },
-    { key: 'fee_stock_per_lot', label: '股期手續費（元／口，來回）' },
-    { key: 'fee_per_lot', label: '其他期貨手續費（元／口，來回）' },
-    { key: 'tax_rate_pct', label: '期交稅率（%，單邊）' },
+// 設定以每口單邊保存（與 paper、策略研究共用），這裡沿用來回金額顯示
+const feeFields: { key: FeeKey; label: string }[] = [
+    { key: 'TXF', label: '臺指手續費（元／口，來回）' },
+    { key: 'MXF', label: '小台手續費（元／口，來回）' },
+    { key: 'TMF', label: '微台手續費（元／口，來回）' },
+    { key: 'STOCK_FUT', label: '股期手續費（元／口，來回）' },
+    { key: 'OTHER_FUT', label: '其他期貨手續費（元／口，來回）' },
 ];
 
-function CostInput({ name, label, value }: { name: keyof FuturesCost; label: string; value: number }) {
+function CostInput({ label, value, onCommit }: { label: string; value: number; onCommit: (draft: number | null) => void }) {
     // 輸入完（離開欄位或按 Enter）才套用，避免每個按鍵都重查券商
     const [draft, setDraft] = useState<string | null>(null);
     const commit = () => {
-        if (draft !== null && draft.trim() !== '') setFuturesCost(name, Number(draft));
-        else if (draft !== null) setFuturesCost(name, DEFAULT_FUTURES_COST[name]);
+        if (draft !== null) {
+            const next = draft.trim() === '' ? null : Number(draft);
+            // 未改值不寫入，避免把對帳單核對的費率改標成手動
+            if (next !== value) {
+                try { onCommit(next); } catch { /* 無效值：還原顯示原設定 */ }
+            }
+        }
         setDraft(null);
     };
     return (
@@ -35,10 +44,22 @@ function CostInput({ name, label, value }: { name: keyof FuturesCost; label: str
 }
 
 export function FuturesCostFields() {
-    const cost = useFuturesCost();
+    const settings = useCostSettings();
     return (
         <div className={s.fields}>
-            {fields.map(field => <CostInput key={field.key} name={field.key} label={field.label} value={cost[field.key]} />)}
+            {feeFields.map(({ key, label }) => (
+                <CostInput
+                    key={key}
+                    label={label}
+                    value={feeSetting(key, settings).perSide * 2}
+                    onCommit={next => next === null ? resetFee(key) : setFeePerSide(key, next / 2, 'manual')}
+                />
+            ))}
+            <CostInput
+                label="期交稅率（%，單邊）"
+                value={futuresTaxRateSetting(settings) * 100}
+                onCommit={next => setFuturesTaxRate(next === null ? null : next / 100)}
+            />
         </div>
     );
 }

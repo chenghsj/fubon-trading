@@ -1,0 +1,257 @@
+{
+  "_comment": "Golden cases for src/lib/costs.ts and server/fubon_bridge/costs.py. Expected values come from the implementation and were spot-checked by hand; change both implementations and this file together.",
+  "defaults": {
+    "fee_per_side": {
+      "TXF": 14.0,
+      "MXF": 14.0,
+      "TMF": 14.0,
+      "STOCK_FUT": 20.0,
+      "OTHER_FUT": 14.0
+    },
+    "index_futures_tax_rate": 2e-05
+  },
+  "round_half_up": [
+    {
+      "x": 0,
+      "expected": 0
+    },
+    {
+      "x": 0.5,
+      "expected": 1
+    },
+    {
+      "x": 1.5,
+      "expected": 2
+    },
+    {
+      "x": 2.5,
+      "expected": 3
+    },
+    {
+      "x": 8.5,
+      "expected": 9
+    },
+    {
+      "x": 8.499999999999998,
+      "expected": 8
+    },
+    {
+      "x": 0.49999999999999994,
+      "expected": 1
+    },
+    {
+      "x": 90.5,
+      "expected": 91
+    },
+    {
+      "x": 92.0,
+      "expected": 92
+    }
+  ],
+  "futures_tax": [
+    {
+      "name": "TMF below .5 rounds down",
+      "price": 42499,
+      "multiplier": 10,
+      "tax_rate": 2e-05,
+      "quantity": 1,
+      "expected": 8
+    },
+    {
+      "name": "TMF exactly .5 rounds up",
+      "price": 42500,
+      "multiplier": 10,
+      "tax_rate": 2e-05,
+      "quantity": 1,
+      "expected": 9
+    },
+    {
+      "name": "TMF per lot then times lots",
+      "price": 42500,
+      "multiplier": 10,
+      "tax_rate": 2e-05,
+      "quantity": 2,
+      "expected": 18
+    },
+    {
+      "name": "MXF .5 boundary",
+      "price": 22500,
+      "multiplier": 50,
+      "tax_rate": 2e-05,
+      "quantity": 1,
+      "expected": 23
+    },
+    {
+      "name": "MXF below .5",
+      "price": 22499,
+      "multiplier": 50,
+      "tax_rate": 2e-05,
+      "quantity": 3,
+      "expected": 66
+    },
+    {
+      "name": "TXF .5 boundary",
+      "price": 22625,
+      "multiplier": 200,
+      "tax_rate": 2e-05,
+      "quantity": 1,
+      "expected": 91
+    },
+    {
+      "name": "TXF typical",
+      "price": 23000,
+      "multiplier": 200,
+      "tax_rate": 2e-05,
+      "quantity": 5,
+      "expected": 460
+    },
+    {
+      "name": "zero rate",
+      "price": 100,
+      "multiplier": 10,
+      "tax_rate": 0,
+      "quantity": 1,
+      "expected": 0
+    },
+    {
+      "name": "gold futures rate",
+      "price": 2650.5,
+      "multiplier": 100,
+      "tax_rate": 2.5e-06,
+      "quantity": 1,
+      "expected": 1
+    }
+  ],
+  "futures_tax_pct": [
+    {
+      "name": "default pct",
+      "price": 42500,
+      "multiplier": 10,
+      "tax_rate_pct": 0.002,
+      "expected": 9
+    },
+    {
+      "name": "TXF default pct",
+      "price": 22625,
+      "multiplier": 200,
+      "tax_rate_pct": 0.002,
+      "expected": 91
+    }
+  ],
+  "fee": [
+    {
+      "name": "TMF default",
+      "fee_per_side": 14,
+      "quantity": 1,
+      "expected": 14.0
+    },
+    {
+      "name": "half fee times lots",
+      "fee_per_side": 13.5,
+      "quantity": 3,
+      "expected": 40.5
+    },
+    {
+      "name": "cent half-up",
+      "fee_per_side": 0.125,
+      "quantity": 1,
+      "expected": 0.13
+    },
+    {
+      "name": "three decimals half-up",
+      "fee_per_side": 12.345,
+      "quantity": 1,
+      "expected": 12.35
+    },
+    {
+      "name": "zero",
+      "fee_per_side": 0,
+      "quantity": 4,
+      "expected": 0.0
+    },
+    {
+      "name": "fractional lots",
+      "fee_per_side": 14,
+      "quantity": 0.5,
+      "expected": 7.0
+    }
+  ],
+  "stock_trade_fee": [
+    {
+      "name": "round lot minimum",
+      "notional_cents": 10000000,
+      "odd": false,
+      "discount": 1,
+      "min_fee": null,
+      "expected": 143
+    },
+    {
+      "name": "round lot full rate",
+      "notional_cents": 108500000,
+      "odd": false,
+      "discount": 1,
+      "min_fee": null,
+      "expected": 1546
+    },
+    {
+      "name": "discount .6 .5 boundary",
+      "notional_cents": 108500000,
+      "odd": false,
+      "discount": 0.6,
+      "min_fee": null,
+      "expected": 928
+    },
+    {
+      "name": "odd lot minimum",
+      "notional_cents": 50000,
+      "odd": true,
+      "discount": 1,
+      "min_fee": null,
+      "expected": 1
+    },
+    {
+      "name": "odd lot discount .28",
+      "notional_cents": 2220000,
+      "odd": true,
+      "discount": 0.28,
+      "min_fee": null,
+      "expected": 9
+    },
+    {
+      "name": "custom minimum",
+      "notional_cents": 100000,
+      "odd": false,
+      "discount": 1,
+      "min_fee": 5,
+      "expected": 5
+    },
+    {
+      "name": "zero notional",
+      "notional_cents": 0,
+      "odd": false,
+      "discount": 1,
+      "min_fee": null,
+      "expected": 0
+    }
+  ],
+  "stock_sell_tax": [
+    {
+      "name": "stock 0.3%",
+      "notional_cents": 108500000,
+      "tax_rate": 0.003,
+      "expected": 3255
+    },
+    {
+      "name": "etf 0.1% half-up",
+      "notional_cents": 1234500,
+      "tax_rate": 0.001,
+      "expected": 12
+    },
+    {
+      "name": "bond etf exempt",
+      "notional_cents": 100000,
+      "tax_rate": 0,
+      "expected": 0
+    }
+  ]
+}

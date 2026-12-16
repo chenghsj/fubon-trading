@@ -35,7 +35,7 @@ def test_unknown_realized_cost_cannot_authorize_more_risk():
 
 
 def test_index_futures_tax_half_up_per_contract():
-    from fubon_bridge.intraday_strategy import futures_tax
+    from fubon_bridge.costs import futures_tax
     assert futures_tax(42499,10,.00002)==8
     assert futures_tax(42500,10,.00002)==9
     assert futures_tax(100,10,0)==0

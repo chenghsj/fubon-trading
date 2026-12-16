@@ -2,6 +2,8 @@ from datetime import date as Date
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from .costs import INDEX_FUTURES_TAX_RATE
+
 
 class ContractKey(BaseModel):
     code: str = Field(min_length=2, max_length=24)
@@ -72,8 +74,9 @@ class Order(BaseModel):
 
 class PaperCost(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    fee_per_side: float = Field(default=20,ge=0,le=1000)
-    tax_rate: float = Field(default=.00002,ge=0,le=.01)
+    # 由前端依商品帶入（src/lib/costs.ts paperCostPayload），不在此另設預設費率
+    fee_per_side: float = Field(ge=0,le=1000)
+    tax_rate: float = Field(default=INDEX_FUTURES_TAX_RATE,ge=0,le=.01)
     fee_source: Literal['assumed','statement'] = 'assumed'
 
 

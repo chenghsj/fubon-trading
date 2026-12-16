@@ -268,6 +268,7 @@ export interface DailyTradeSummaryRequestPayload {
     fee_per_lot?: number;
     fee_micro_per_lot?: number;
     fee_stock_per_lot?: number;
+    fee_index_per_lot?: Partial<Record<'TXF' | 'MXF' | 'TMF', number>>;
     tax_rate_pct?: number;
 }
 
@@ -285,6 +286,7 @@ export interface TradeReviewRequestPayload {
     fee_per_lot?: number;
     fee_micro_per_lot?: number;
     fee_stock_per_lot?: number;
+    fee_index_per_lot?: Partial<Record<'TXF' | 'MXF' | 'TMF', number>>;
     tax_rate_pct?: number;
 }
 

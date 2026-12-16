@@ -7,7 +7,7 @@ import { PaperLedger } from './paper-ledger';
 import { AutoModelField } from './auto-model-field';
 import { AutoContractField } from './auto-contract-field';
 import { ContractFeeNote } from './contract-fee-note';
-import { getContractFee, useContractFee } from '../lib/contract-fee';
+import { statementFee, useStatementFee } from '../lib/costs';
 import { apiGet } from '../lib/api';
 import { fubonPost } from '../lib/fubon-api-detail';
 import { autoAccountKey, AUTO_STATUS, initialAutoConfig, nextAutoTradeDate, parseAutoBasket, type AutoAccount, type AutoConfig, type AutoState } from '../lib/auto-trading';
@@ -31,14 +31,14 @@ export function AutoTradingPanel() {
     useEffect(() => setError(''), [draft.contract_code, draft.trade_date, draft.strategy_session]);
     const alive = useRef(true), loadedId = useRef<string | null | undefined>(undefined);
     const risk = useRiskSettings();
-    const fee = useContractFee('TMF');
+    const fee = useStatementFee('TMF');
     const accept = (next: AutoState) => {
         if (!alive.current) return;
         setState(next);
         if (next.config && loadedId.current !== next.id) {
-            const savedFee = getContractFee('TMF');
+            const savedFee = statementFee('TMF');
             const mayApplyFee = !next.config.model_run_id && !next.entryCount && !next.pending && !next.position && !activeStatuses.has(next.status);
-            setDraft({ ...next.config, ...(savedFee && mayApplyFee ? { fee_per_side: savedFee.feePerSide, fee_source: 'statement' as const } : {}) });
+            setDraft({ ...next.config, ...(savedFee && mayApplyFee ? { fee_per_side: savedFee.perSide, fee_source: 'statement' as const } : {}) });
             setBasketText(next.config.basket.map(b => `${b.code},${Number((b.weight * 100).toFixed(4))}`).join('\n'));
         }
         loadedId.current = next.id;
@@ -102,10 +102,10 @@ export function AutoTradingPanel() {
     const globalBlock = checkOrderAllowed(1);
     const mayStart = !!state?.available && contractReady && !!draft.account.account_id && !busy && !globalBlock && !state.pending && !state.position && !['running', 'stopping'].includes(state.status);
     useEffect(() => {
-        if (fee && editable && !draft.model_run_id && (!state?.entryCount || draft.trade_date !== state.config?.trade_date) && !activeStatuses.has(state?.status ?? 'idle')) setDraft(old => ({ ...old, fee_per_side: fee.feePerSide, fee_source: 'statement' }));
+        if (fee && editable && !draft.model_run_id && (!state?.entryCount || draft.trade_date !== state.config?.trade_date) && !activeStatuses.has(state?.status ?? 'idle')) setDraft(old => ({ ...old, fee_per_side: fee.perSide, fee_source: 'statement' }));
     }, [fee, editable, state?.entryCount, state?.status, state?.config?.trade_date, draft.trade_date, draft.model_run_id]);
     const applyFee = (value: number) => setDraft(old => ({ ...old, fee_per_side: value, fee_source: 'statement' }));
-    const updateNumber = (key: keyof AutoConfig, value: string) => setDraft(old => ({ ...old, [key]: value === '' ? NaN : Number(value), ...(key === 'fee_per_side' ? { fee_source: Number(value) === fee?.feePerSide ? 'statement' as const : 'assumed' as const } : {}) }));
+    const updateNumber = (key: keyof AutoConfig, value: string) => setDraft(old => ({ ...old, [key]: value === '' ? NaN : Number(value), ...(key === 'fee_per_side' ? { fee_source: Number(value) === fee?.perSide ? 'statement' as const : 'assumed' as const } : {}) }));
     const paper = state?.mode === 'paper';
     const choices = accounts.filter(a => !paper || a.account_id === 'PAPER-AUTO-F');
     useEffect(() => {

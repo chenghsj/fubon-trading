@@ -8,14 +8,14 @@
 // 每檔各送一筆限價（零股每筆上限 999 股，超過就拆筆）。每筆委託各自計
 // 手續費（整股最低 20 元、零股最低 1 元）與賣出證交稅，損益以整數元計。
 //
-// 費用規則與下單面板試算共用 lib/utils/contract-cost（stockTradeFee／
+// 費用規則與下單面板試算共用 lib/costs（stockTradeFee／
 // stockSellTax）。
 
 import { isOddLot, ODD_LOT_MAX_SHARES, SHARES_PER_LOT } from './odd-lot';
 import type { Trade } from './types/order';
 import type { StockPosition } from './types/portfolio';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
-import { priceCents, STOCK_MIN_FEE_ODD, STOCK_MIN_FEE_ROUND, stockSellTax, stockTradeFee } from './utils/contract-cost';
+import { priceCents, STOCK_MIN_FEE_ODD, STOCK_MIN_FEE_ROUND, stockSellTax, stockTradeFee } from './costs';
 
 /** 一檔報價。整股 vol 單位為「張」，零股為「股」。 */
 export interface BookLevel {

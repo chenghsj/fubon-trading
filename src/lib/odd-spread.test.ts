@@ -12,7 +12,7 @@ import {
     type SideBook,
     type SpreadInput,
 } from './odd-spread';
-import { applyRateYuan, isBondEtfCode, priceCents, stockSellTax, stockTaxRate, stockTradeFee } from './utils/contract-cost';
+import { applyRateYuan, isBondEtfCode, priceCents, stockSellTax, stockTaxRate, stockTradeFee } from './costs';
 import type { ContractInfo } from './types/contract';
 import type { Trade } from './types/order';
 
@@ -47,7 +47,7 @@ function input(over: Partial<SpreadInput> = {}): SpreadInput {
     return { round: ROUND, odd: ODD, lots: 1, fees: FEES, inventoryShares: 3420, ...over };
 }
 
-describe('台股手續費／證交稅（contract-cost）', () => {
+describe('台股手續費／證交稅（costs）', () => {
     it('整股最低 20 元、零股最低 1 元', () => {
         expect(stockTradeFee(priceCents(10) * 1000, { odd: false })).toBe(20); // 14.25 → 20
         expect(stockTradeFee(priceCents(10) * 10, { odd: true })).toBe(1); // 0.14 → 1

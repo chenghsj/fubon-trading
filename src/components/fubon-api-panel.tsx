@@ -13,7 +13,7 @@ import { nextSortState, sortRows, taifexTimeSortKey, type SortDir, type SortStat
 import { useNativeAttempt, forgetNativeAttempt } from '../lib/native-attempts';
 import { InstitutionalChart } from './institutional-chart';
 import { FuturesCostFields } from './futures-cost-fields';
-import { useFuturesCost } from '../lib/futures-cost';
+import { useTradeReviewCost } from '../lib/costs';
 
 type Field = { label: string; type?: 'date' | 'number' | 'text'; options?: string[]; placeholder?: string };
 type View = { title: string; path: string; fields: Field[]; columns: string[]; metrics?: string[]; note: string; action?: string };
@@ -232,7 +232,7 @@ function Calendar({data}:{data:NativeResult|null}){
 type Trigger={id:string;trigger:string;comparison:string;value:string};
 function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymbol,autoQuery,shared,onShared}:{type:FubonApiPanelType;tab:number;view:View;indexCode:string;onIndex:(code:string)=>void;conditionMarket:'S'|'F';initialSymbol?:string;autoQuery?:boolean}&SharedProps){
  const info=useServerInfo(),op=operations[type][tab]!;
- const cost=useFuturesCost(),costed=op==='futopt_matched_pnl';
+ const cost=useTradeReviewCost(),costed=op==='futopt_matched_pnl';
  const priv=usePrivacyMode(),money=usePrivacyMoney();
  const action=type==='fuboncondition'?['condition_create','condition_tpsl','trail_create','condition_create'][tab]:type==='fubonadvanced'&&tab<2?['dualleg_place','batch_place'][tab]:undefined;
  const kind=type==='fuboncredit'?'S':type==='fubonaccount'?accountKinds[tab]:type==='fuboncondition'?(tab===3?'F':conditionMarket):type==='fubonadvanced'?(tab===0?'F':tab===1?'S':'any'):undefined;

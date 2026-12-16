@@ -69,7 +69,7 @@ import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 import type { Action, Trade } from '../lib/types/order';
 import type { Account, AccountedPosition } from '../lib/types/portfolio';
-import { isBondEtfCode, stockTaxRate } from '../lib/utils/contract-cost';
+import { isBondEtfCode, stockTaxRate } from '../lib/costs';
 import { fmtCompactInt, fmtPrice } from '../lib/utils/format';
 import { stepPrice } from '../lib/utils/ticksize';
 import * as styles from './odd-spread.css';

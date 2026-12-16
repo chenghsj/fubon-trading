@@ -22,7 +22,7 @@ import { Input } from '@/components/ui/input';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
 import { AiProviderOptions } from './ai-provider-options';
 import { FuturesCostFields } from './futures-cost-fields';
-import { useFuturesCost } from '../lib/futures-cost';
+import { useTradeReviewCost } from '../lib/costs';
 import { TerminalDialog } from './terminal-dialog';
 import { cn } from '@/lib/utils';
 import {
@@ -337,7 +337,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         };
     }, [active]);
 
-    const cost = useFuturesCost();
+    const cost = useTradeReviewCost();
 
     const loadSummary = useCallback((forceRefresh = false) => {
         if (!active) return;
