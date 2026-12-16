@@ -50,9 +50,9 @@ pnpm start -- --ui-port 5189 --api-port 21429
 pnpm start -- --no-browser
 ```
 
-新 worktree 沒有 `.env` 時使用展示模式；需要富邦行情時再按下節設定 `paper`。供人試用請使用正常啟動流程與平常的瀏覽器；`test:ui` 的臨時資料庫和虛擬 Passkey 只供自動測試，無法用你的既有 Passkey 解鎖。
+新 worktree 沒有 `.env` 時使用 `paper`，沿用同一份 Keychain 登入資料；設定方式見下節。供人試用請使用正常啟動流程與平常的瀏覽器；`test:ui` 的臨時資料庫和虛擬 Passkey 只供自動測試，無法用你的既有 Passkey 解鎖。
 
-預設為 **展示模式**：合成行情、模擬帳戶與本機撮合，不需券商帳號、不登入券商；本機介面仍要求 Passkey。頂端持續標示模式。
+預設為 **paper**：富邦真實行情、本機模擬委託，需先設定連線資料。不需券商帳號的試用可設 `FUBON_MODE=demo` 使用**展示模式**：合成行情、模擬帳戶與本機撮合，不登入券商；本機介面仍要求 Passkey。頂端持續標示模式。
 
 pnpm 12 若阻擋 esbuild 安裝腳本，可執行 `pnpm approve-builds esbuild --yes`；專案只允許該項建置依賴。
 
@@ -82,7 +82,7 @@ pnpm credentials delete   # 刪除儲存資料；另需停止服務才能結束�
 
 設定時指定憑證完整路徑；憑證檔案必須只允許擁有者存取（權限 `600`）。Keychain 儲存登入欄位與憑證路徑，憑證檔案本身仍由你保管。若 macOS 詢問 Keychain 存取權限，請核對是本專案使用的 Python 執行檔。
 
-在 `.env` 將 `FUBON_MODE` 改為 `paper`，重啟 `pnpm start`。API Key、憑證與帳號需完成富邦規定的申請及權限設定。建議先使用僅行情權限的金鑰，設定有效期限及可用的 IP 白名單。
+未設定 `FUBON_MODE` 時即為 `paper`；`.env` 若設為其他模式，改回 `paper` 後重啟 `pnpm start`。API Key、憑證與帳號需完成富邦規定的申請及權限設定。建議先使用僅行情權限的金鑰，設定有效期限及可用的 IP 白名單。
 
 舊版 `.env` 的四個登入欄位已停用；若其中仍有值，paper/live 會拒絕啟動。請先執行 `pnpm credentials set`，確認設定成功，再自行清除舊檔與備份中的明文資料。程式不會自動搬移或刪除你的秘密。
 

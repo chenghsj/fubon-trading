@@ -128,12 +128,12 @@ export function configuredMode(root) {
     let value = process.env.FUBON_MODE;
     if (value === undefined) {
         let text = '';
-        try { text = readFileSync(path.join(root, '.env'), 'utf8'); } catch { /* New worktree defaults to demo. */ }
+        try { text = readFileSync(path.join(root, '.env'), 'utf8'); } catch { /* New worktree defaults to paper. */ }
         const line = [...text.matchAll(/^\s*(?:export\s+)?FUBON_MODE\s*=\s*(.*)$/gm)].at(-1)?.[1]?.trim();
         value = line?.startsWith('"') ? line.match(/^"([^"]*)"/)?.[1]
             : line?.startsWith("'") ? line.match(/^'([^']*)'/)?.[1] : line?.split('#')[0]?.trim();
     }
-    return value === undefined ? 'demo' : ['demo', 'paper', 'sandbox', 'live'].includes(value) ? value : 'unknown';
+    return value === undefined ? 'paper' : ['demo', 'paper', 'sandbox', 'live'].includes(value) ? value : 'unknown';
 }
 
 export async function inspectServices(inputRoot, config) {

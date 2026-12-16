@@ -157,7 +157,7 @@ test coverage 門檻、quality metrics 等。落地時更新本節。
 - REST、SSE 與 Passkey Origin 都由同一啟動設定產生。服務僅接受指定 UI Origin 與自己的本機 API 埠；WebAuthn 簽章仍驗證精確 UI Origin、`localhost` RP、challenge 和使用者驗證。
 - 真人試用一律沿用預設 `PasskeyStore()` 的作業系統應用程式資料夾，透過預設瀏覽器使用既有 Passkey。新 worktree 不重設、不複製公開驗證資料，也不重新註冊。
 - 自動測試使用臨時資料庫／虛擬 authenticator，與真人試用分開；不得把其臨時瀏覽器或驗收服務當作使用者可登入的 dev 交付。
-- 新 worktree 未設定模式時使用 demo；保留使用者既有 paper/live 程序。交付前驗證既有 Passkey 可取得驗證選項、SSE 與 build identity，實體 Touch ID／安全金鑰結果須與自動測試分開回報。
+- 新 worktree 未設定模式時使用 paper；保留使用者既有 paper/live 程序。交付前驗證既有 Passkey 可取得驗證選項、SSE 與 build identity，實體 Touch ID／安全金鑰結果須與自動測試分開回報。
 
 以下原生 dev shell／sidecar 規則適用於包含相應私有 overlay 的上游桌面開發。
 

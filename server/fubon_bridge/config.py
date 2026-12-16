@@ -46,7 +46,7 @@ class Config:
         load_dotenv(ROOT / ".env")
         if not inherited_data_dir:
             os.environ.pop("FUBON_DATA_DIR", None)
-        mode = os.getenv("FUBON_MODE", "demo")
+        mode = os.getenv("FUBON_MODE", "paper")
         if mode != "demo":
             legacy = ("FUBON_PERSONAL_ID", "FUBON_API_KEY", "FUBON_CERT_PATH", "FUBON_CERT_PASSWORD")
             if any(os.getenv(key, "").strip() for key in legacy):
