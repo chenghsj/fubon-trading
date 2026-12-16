@@ -66,3 +66,67 @@ export function wheelScaleEnabled(handleScale: boolean | { mouseWheel?: boolean 
     if (typeof handleScale === 'boolean') return handleScale;
     return handleScale?.mouseWheel !== false;
 }
+
+/** 拖曳圖表時，垂直位移達到這個像素數才算「上下拖過」、保留手動價格軸。 */
+export const PAN_VERTICAL_COMMIT_PX = 4;
+
+/**
+ * 拖曳平移主圖時的價格軸自動縮放（TradingView 手感）。
+ *
+ * lightweight-charts 在價格軸「自動」時完全忽略垂直拖曳，而且只在第一個
+ * 移動事件決定要不要一起捲動價格軸 — 中途才關掉自動，這次拖曳仍然上下
+ * 不動。所以第一下移動就先關掉自動（freeze）；放開時若垂直位移沒超過
+ * 門檻（純左右拖），再把自動還回去（restore），價格區間照舊跟著行情。
+ * 只在按下時價格軸為「自動」才 begin；純狀態機，方便測試。
+ */
+export class PanAutoScaleTracker {
+    private start: { x: number; y: number } | null = null;
+    private frozen = false;
+    private vertical = false;
+
+    constructor(private readonly commitPx = PAN_VERTICAL_COMMIT_PX) {}
+
+    begin(x: number, y: number): void {
+        this.start = { x, y };
+        this.frozen = false;
+        this.vertical = false;
+    }
+
+    /** 回傳 true：呼叫端現在就要關掉自動縮放（每次拖曳最多一次）。 */
+    move(x: number, y: number): boolean {
+        const s = this.start;
+        if (!s || (x === s.x && y === s.y)) return false;
+        if (Math.abs(y - s.y) >= this.commitPx) this.vertical = true;
+        if (this.frozen) return false;
+        this.frozen = true;
+        return true;
+    }
+
+    /** 回傳 true：這次只是左右拖，呼叫端要把自動縮放還回去。 */
+    end(): boolean {
+        const restore = this.frozen && !this.vertical;
+        this.cancel();
+        return restore;
+    }
+
+    cancel(): void {
+        this.start = null;
+        this.frozen = false;
+        this.vertical = false;
+    }
+
+    get active(): boolean {
+        return this.start !== null;
+    }
+}
+
+/** 圖表目前是否允許按住拖曳平移（拖曳委託線／畫圖物件時會關掉 handleScroll）。 */
+export function dragScrollEnabled(handleScroll: boolean | { pressedMouseMove?: boolean } | undefined): boolean {
+    if (typeof handleScroll === 'boolean') return handleScroll;
+    return handleScroll?.pressedMouseMove !== false;
+}
+
+/** 按下的位置是否在主圖繪圖區（不含右側價格軸）— 只有這裡的拖曳是平移主圖。 */
+export function isMainPlotPoint(p: { clientX: number; clientY: number }, pane: RectLike, axisWidth: number): boolean {
+    return p.clientY >= pane.top && p.clientY <= pane.bottom && p.clientX >= pane.left && p.clientX < pane.right - axisWidth;
+}

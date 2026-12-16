@@ -192,7 +192,9 @@ import {
     wallClockToUtc
 } from '../lib/utils/kbars';
 import { roundToTick, tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
-import { isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomPriceRange } from '../lib/price-axis-zoom';
+import {
+    dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, PanAutoScaleTracker, wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomPriceRange,
+} from '../lib/price-axis-zoom';
 import { createOhlcStore } from '../lib/ohlc-legend';
 import { HighLowLayer, type HighLowStyle } from '../lib/chart-highlow';
 import type { ChartColors } from '../lib/theme-store';
@@ -970,10 +972,53 @@ export function CandleChart({
         window.addEventListener('pointerup', syncSoon, true);
         host.addEventListener('dblclick', syncSoon, true);
 
+        // 拖曳平移主圖可上下移動（TradingView 手感）：圖表在價格軸「自動」時
+        // 不理會垂直拖曳，所以拖曳的第一下移動先關掉自動；純左右拖放開後再
+        // 還原。mousedown 掛冒泡階段 — 畫圖物件／委託線接手的那一下已在
+        // capture 階段 stopPropagation，不會走到這裡。
+        const pan = new PanAutoScaleTracker();
+        let restoreTimer: ReturnType<typeof setTimeout> | null = null;
+        const onPanDown = (e: MouseEvent) => {
+            pan.cancel();
+            if (e.button !== 0 || candles.priceScale().options().autoScale === false) return;
+            const pane = chart.panes()[0]?.getHTMLElement();
+            if (!pane || !isMainPlotPoint(e, pane.getBoundingClientRect(), chart.priceScale('right').width())) return;
+            pan.begin(e.clientX, e.clientY);
+        };
+        // capture：要搶在圖表自己的 mousemove（決定這次拖曳要不要捲價格軸）之前
+        const onPanMove = (e: MouseEvent) => {
+            if (!pan.active) return;
+            if ((e.buttons & 1) === 0 || !dragScrollEnabled(chart.options().handleScroll)) {
+                pan.cancel();
+                return;
+            }
+            if (!pan.move(e.clientX, e.clientY)) return;
+            candles.priceScale().setAutoScale(false);
+            syncAuto();
+        };
+        // 冒泡＋延後：圖表在 mouseup 收尾捲動時若已是「自動」會略過收尾，
+        // 下次就再也捲不動價格軸 — 等它收完才還原自動
+        const onPanUp = () => {
+            if (!pan.active || !pan.end()) return;
+            if (restoreTimer !== null) clearTimeout(restoreTimer);
+            restoreTimer = setTimeout(() => {
+                restoreTimer = null;
+                candles.priceScale().setAutoScale(true);
+                syncAuto();
+            }, 0);
+        };
+        host.addEventListener('mousedown', onPanDown);
+        window.addEventListener('mousemove', onPanMove, true);
+        window.addEventListener('mouseup', onPanUp);
+
         return () => {
             host.removeEventListener('wheel', onWheel, true);
             window.removeEventListener('pointerup', syncSoon, true);
             host.removeEventListener('dblclick', syncSoon, true);
+            host.removeEventListener('mousedown', onPanDown);
+            window.removeEventListener('mousemove', onPanMove, true);
+            window.removeEventListener('mouseup', onPanUp);
+            if (restoreTimer !== null) clearTimeout(restoreTimer);
             syncPriceAutoRef.current = () => {};
             chart.remove();
             chartRef.current = null;

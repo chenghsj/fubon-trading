@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomPriceRange } from './price-axis-zoom';
+import {
+    dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, PanAutoScaleTracker, wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomPriceRange,
+} from './price-axis-zoom';
 
 describe('wheelDeltaPx', () => {
     it('把行／頁換成像素，並限制單次幅度', () => {
@@ -82,5 +84,67 @@ describe('wheelScaleEnabled', () => {
         expect(wheelScaleEnabled(true)).toBe(true);
         expect(wheelScaleEnabled({ mouseWheel: true })).toBe(true);
         expect(wheelScaleEnabled(undefined)).toBe(true);
+    });
+});
+
+describe('PanAutoScaleTracker', () => {
+    it('第一下移動就要求關掉自動，之後不再重複', () => {
+        const t = new PanAutoScaleTracker();
+        t.begin(100, 100);
+        expect(t.move(100, 100)).toBe(false); // 沒動不算
+        expect(t.move(101, 100)).toBe(true);
+        expect(t.move(150, 100)).toBe(false);
+    });
+
+    it('純左右拖放開後還原自動', () => {
+        const t = new PanAutoScaleTracker();
+        t.begin(100, 100);
+        t.move(120, 101);
+        t.move(200, 97);
+        expect(t.end()).toBe(true);
+        expect(t.active).toBe(false);
+    });
+
+    it('上下拖過門檻就保留手動價格軸，拉回原高度也一樣', () => {
+        const t = new PanAutoScaleTracker();
+        t.begin(100, 100);
+        t.move(100, 90);
+        t.move(100, 100);
+        expect(t.end()).toBe(false);
+    });
+
+    it('沒移動就放開（單純點擊）不動自動縮放', () => {
+        const t = new PanAutoScaleTracker();
+        t.begin(100, 100);
+        expect(t.end()).toBe(false);
+    });
+
+    it('沒 begin 時忽略移動與放開；cancel 後同樣', () => {
+        const t = new PanAutoScaleTracker();
+        expect(t.move(1, 1)).toBe(false);
+        expect(t.end()).toBe(false);
+        t.begin(0, 0);
+        t.move(5, 0);
+        t.cancel();
+        expect(t.end()).toBe(false);
+    });
+});
+
+describe('dragScrollEnabled', () => {
+    it('接受 boolean 與物件兩種形狀', () => {
+        expect(dragScrollEnabled(true)).toBe(true);
+        expect(dragScrollEnabled(false)).toBe(false);
+        expect(dragScrollEnabled({ pressedMouseMove: false })).toBe(false);
+        expect(dragScrollEnabled({ pressedMouseMove: true })).toBe(true);
+        expect(dragScrollEnabled(undefined)).toBe(true);
+    });
+});
+
+describe('isMainPlotPoint', () => {
+    const pane = { left: 0, top: 0, right: 500, bottom: 300 };
+    it('繪圖區內為 true，價格軸與窗格外為 false', () => {
+        expect(isMainPlotPoint({ clientX: 100, clientY: 100 }, pane, 60)).toBe(true);
+        expect(isMainPlotPoint({ clientX: 460, clientY: 100 }, pane, 60)).toBe(false);
+        expect(isMainPlotPoint({ clientX: 100, clientY: 320 }, pane, 60)).toBe(false);
     });
 });
