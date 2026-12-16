@@ -232,8 +232,8 @@ export interface SubmitBatchOptions extends Omit<SubmitOrderOptions, 'confirmLiv
     /** 風控單筆上限以整批合計檢查（一次鋪單＝一個下單動作）；每筆送出前仍各自再檢查 */
     riskTotal?: boolean;
     /**
-     * 某筆失敗後：`stop`（缺省）停止後續；`continue` 繼續送下一筆，但結果不確定或
-     * 送單閘門擋下（環境、帳戶、連線變了）一律停止。
+     * 某筆失敗後：`stop`（缺省）停止後續；`continue` 繼續送下一筆（券商拒單），但結果
+     * 不確定、風控擋下或送單閘門擋下（環境、帳戶、連線變了）一律停止。
      */
     onLegError?: 'stop' | 'continue';
     /** 每筆送出前（beforeSend 之後）再檢查；丟出錯誤＝這筆不送 */
@@ -467,7 +467,9 @@ async function runSubmission(
             results.push(r);
             opts.onLegResult?.(r);
             const gate = (e as { tradingGateRejected?: boolean } | null)?.tradingGateRejected === true;
-            if (opts.onLegError !== 'continue' || status === 'unknown' || gate) break;
+            // 送出期間風控擋下（例如風控鎖剛啟動）：後續各筆同樣會被擋，停止以免連發通知
+            const risk = (e as { riskBlocked?: boolean } | null)?.riskBlocked === true;
+            if (opts.onLegError !== 'continue' || status === 'unknown' || gate || risk) break;
         }
     }
     return results;
@@ -553,6 +555,7 @@ async function sendOrder(
               price_type: p.priceType,
               order_type: p.orderType,
               octype: o.ocType ?? 'Auto',
+              ...(o.customField ? { custom_field: o.customField } : {}),
           }, p.account, transport)
         : placeStockOrder(contract, {
               action,

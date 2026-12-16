@@ -55,6 +55,7 @@ it('lay-out sends with the account captured before confirmation and shows it', a
     expect(m.confirm.mock.calls[0]![0]).toMatchObject({ accountLabel: 'BR-A' });
     expect(m.future).toHaveBeenCalledTimes(5);
     expect(m.future.mock.calls.every(c => c[2] === accounts[0])).toBe(true);
+    expect(m.future.mock.calls.every(c => c[1].custom_field === 'sjgrid' && c[1].price_type === 'LMT' && c[1].order_type === 'ROD')).toBe(true);
 });
 it.each([true, false, undefined])('grid accepts an unsigned account only when simulation=%s (#228)', async simulation => {
     if (simulation !== undefined) observeServerInfo(beginServerInfoRequest(), { simulation } as import('../lib/shioaji').ServerInfo);
@@ -98,6 +99,8 @@ it('follow refills only look at the captured account; a later selection change s
     await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
     expect(m.cancel).not.toHaveBeenCalled();
     expect(m.future.mock.calls.map(c => [c[1].price, c[2]])).toEqual([[99, accounts[0]], [98, accounts[0]], [97, accounts[0]], [96, accounts[0]]]);
+    // follow refills carry the grid tag on futures too, or the loop would not see its own orders and refill them again
+    expect(m.future.mock.calls.every(c => c[1].custom_field === 'sjgrid')).toBe(true);
     m.future.mockClear();
     m.selected = 'B';
     await act(async () => { await vi.advanceTimersByTimeAsync(6000); });

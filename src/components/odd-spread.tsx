@@ -327,16 +327,21 @@ export function OddSpreadView({
             } else {
                 slices = sliceOddOrders([{ price, shares: effOdd }]);
                 const sliceCount = slices.length;
-                // 拆成多筆時整批確認一次（依「下單確認」設定）；點價鎖在確認前加上（確認期間擋住其他點價），
+                // 拆成多筆時整批確認一次（依「下單確認」設定）。點價鎖的時機與原本相同：
+                // 單筆在確認前加上；拆單在確認後、送出前加上（確認期間重新整理不會留下空鎖）。
                 // 確定一筆都沒送出時由下方 catch 解除
-                lockId = addClickLock(contract.code, captured, `${contract.code} ${side} ${total} @ ${fmtPrice(price)} 送出中（${sliceCount} 筆；若中斷請核對委託）`);
+                const lockText = `${contract.code} ${side} ${total} @ ${fmtPrice(price)} 送出中（${sliceCount} 筆；若中斷請核對委託）`;
+                if (sliceCount === 1) lockId = addClickLock(contract.code, captured, lockText);
                 const results = await submitOrderBatch(contract, action, slices.map(x => ({ price: x.price, quantity: x.quantity })), {
                     source: 'ticket',
                     account: captured,
                     orderLot: 'IntradayOdd',
                     isAccountCurrent,
                     beforeSend,
-                    ...(sliceCount > 1 ? { confirmNote: `每筆上限 ${ODD_LOT_MAX_SHARES} 股，拆為 ${sliceCount} 筆` } : {}),
+                    ...(sliceCount > 1 ? {
+                        confirmNote: `每筆上限 ${ODD_LOT_MAX_SHARES} 股，拆為 ${sliceCount} 筆`,
+                        afterConfirm: async () => { lockId = addClickLock(contract.code, captured, lockText); },
+                    } : {}),
                 });
                 for (const r of results) {
                     if (r.status !== 'sent') throw r.error;

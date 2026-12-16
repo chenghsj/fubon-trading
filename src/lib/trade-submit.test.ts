@@ -214,6 +214,14 @@ describe('整批送單', () => {
         expect(m.stock).toHaveBeenCalledTimes(3);
     });
 
+    it('continue：送出期間風控擋下就停止，不逐筆連發', async () => {
+        m.stock.mockImplementationOnce(async () => { m.blocked = '風控鎖啟動中'; return sent; });
+        const results = await trade.submitOrderBatch(stock, 'Buy', [1, 2, 3, 4].map(i => ({ price: 100 - i, quantity: 1 })), { account: s1, onLegError: 'continue' });
+        expect(results.map(r => r.status)).toEqual(['sent', 'not-sent']);
+        expect(results[1]).toMatchObject({ error: { riskBlocked: true } });
+        expect(m.stock).toHaveBeenCalledOnce();
+    });
+
     it('continue：送單閘門擋下（呼叫端 beforeLegSend）就停止', async () => {
         m.stock.mockImplementation(async (_c: unknown, _o: unknown, _a: unknown, t: { beforeDispatch: () => void }) => { t.beforeDispatch(); return sent; });
         const results = await trade.submitOrderBatch(stock, 'Buy', [1, 2, 3].map(i => ({ price: 100 - i, quantity: 1 })), {
@@ -255,6 +263,19 @@ describe('送出的委託內容', () => {
         await trade.placeQuickOrder(stock, 'Sell', null, 1, { account: s1, priceType: 'MKT', orderType: 'ROD', orderCond: 'MarginTrading' });
         expect(m.confirm.mock.calls[0]![0]).toMatchObject({ note: '市價 ROD・融資', credit: '融資' });
         expect(m.stock.mock.calls[0]![1]).toMatchObject({ order_cond: 'MarginTrading', order_type: 'ROD' });
+    });
+
+    it('委託標記（custom_field）期貨與股票都帶到券商：單筆與整批', async () => {
+        await trade.placeQuickOrder(fut, 'Buy', 100, 1, { account: f1, customField: 'sjgrid', source: 'system' });
+        await trade.submitOrderBatch(fut, 'Buy', [{ price: 99, quantity: 1 }, { price: 98, quantity: 1 }], { account: f1, customField: 'sjgrid', priceType: 'LMT', orderType: 'ROD' });
+        await trade.placeQuickOrder(stock, 'Buy', 100, 1, { account: s1, customField: 'sjgrid', source: 'system' });
+        expect(m.future.mock.calls.map(c => c[1].custom_field)).toEqual(['sjgrid', 'sjgrid', 'sjgrid']);
+        expect(m.stock.mock.calls[0]![1].custom_field).toBe('sjgrid');
+    });
+
+    it('沒有標記時期貨委託不帶 custom_field', async () => {
+        await trade.placeQuickOrder(fut, 'Buy', 100, 1, { account: f1 });
+        expect(m.future.mock.calls[0]![1]).not.toHaveProperty('custom_field');
     });
 
     it('鋪單標記與零股單位帶到券商', async () => {
