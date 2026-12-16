@@ -1,3 +1,5 @@
+// Tailwind 基底先載入，passkey-gate 的 vanilla-extract 樣式才能覆蓋同權重的 utility。
+import './index.css';
 import { useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { ShieldCheck } from 'lucide-react';
@@ -9,7 +11,6 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter }
 import { Alert, AlertDescription } from './components/ui/alert';
 import { Separator } from './components/ui/separator';
 import * as styles from './passkey-gate.css';
-import './index.css';
 
 function PasskeyGate({ onUnlocked }: { onUnlocked: () => Promise<void> }) {
     const local = location.hostname === 'localhost';

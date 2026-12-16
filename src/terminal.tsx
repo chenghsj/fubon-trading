@@ -3,11 +3,13 @@
 // polyfills MUST stay the first import — patches globals (structuredClone,
 // AbortSignal.timeout, …) before any dependency module evaluates
 import './lib/polyfills';
+// Tailwind 基底要先於元件模組載入：各元件的 vanilla-extract 樣式（例如對話框
+// 寬度）與 Tailwind utility 同權重，靠載入順序決定誰贏，元件樣式必須排在後面。
+import './index.css';
 import { StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { AppGate } from './app-gate';
 import { AppErrorBoundary } from './components/app-error-boundary';
-import './index.css';
 import { startAnalytics } from './lib/analytics';
 import { bootstrap } from './lib/boot';
 import { initTheme } from './lib/theme-store';
