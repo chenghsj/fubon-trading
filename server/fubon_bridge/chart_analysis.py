@@ -999,9 +999,9 @@ def normalize_chart_details(data: dict[str, Any]) -> dict[str, Any]:
         text = data.get(key)
         if isinstance(text, str) and text.strip():
             result[key] = text.strip()[:120]
-    answer = _clean_plan_line(data.get("answer"), limit=MAX_ANSWER_LEN)
-    if answer:
-        result["answer"] = answer
+    answer = data.get("answer")
+    if isinstance(answer, str) and answer.strip():
+        result["answer"] = answer.strip()[:MAX_ANSWER_LEN]
 
     def price(value: Any) -> bool:
         return type(value) in (int, float) and 0 < value <= 1_000_000_000
@@ -1316,13 +1316,17 @@ def _extract_structured_for_request(
         datetime.fromtimestamp(req.candles[0].time, tz=timezone.utc).year
         != datetime.fromtimestamp(req.candles[-1].time, tz=timezone.utc).year
     )
-    return extract_structured_response(
+    summary, fib, remaining = extract_structured_response(
         raw_text,
         candles=req.candles,
         csv_bars=csv_bars,
         interval=req.interval,
         multi_year=multi_year,
     )
+    if summary is not None and not req.custom_prompt.strip():
+        # Only a question the user asked gets an answer card.
+        summary.pop("answer", None)
+    return summary, fib, remaining
 
 
 def _sanitize_error_text(text: str, secret: str = "") -> str:

@@ -471,13 +471,15 @@ export function ChartAiWorkspace({
     }, [applyFibProposal, contextKey, customPrompt, hasBars, prefs, providersResp]);
 
     // Every analysis already proposes a Fibonacci swing: draw that one instead of paying for
-    // another AI call, unless the user typed a new question that the current result never saw.
+    // another AI call, unless the user changed the focus or typed a question that result never saw.
     const handleAiFib = () => {
         const typed = customPrompt.trim();
-        const askedBefore = (liveMetaRef.current?.custom_prompt ?? '').trim();
+        const meta = liveMetaRef.current;
+        const askedBefore = (meta?.custom_prompt ?? '').trim();
+        const sameFocus = !meta?.focus || meta.focus === prefs.focus;
         const fib = result?.fib_retracement;
-        if (fib && (!typed || typed === askedBefore)) {
-            applyFibProposal(fib, '。沿用目前的分析結果，要依最新 K 線重新判斷請按「開始分析」。');
+        if (fib && sameFocus && (!typed || typed === askedBefore)) {
+            applyFibProposal(fib, '。沿用目前的分析結果，要依最新 K 線重新判斷請按「重新分析」。');
             return;
         }
         void runAnalysis(undefined, undefined, { applyFibOnSuccess: true });

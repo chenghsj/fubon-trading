@@ -16,6 +16,7 @@ from fubon_bridge.chart_analysis import (
     ChartAnalysisError,
     ChartAnalysisRequest,
     ChartAnalyzer,
+    _extract_structured_for_request,
     ChartCandle,
     ChartDrawingAnchor,
     ChartDrawingSnapshot,
@@ -2110,6 +2111,16 @@ def test_summary_keeps_a_bounded_answer(tmp_path):
 
     blank, _ = extract_structured_summary(json.dumps(dict(raw, answer="  ")))
     assert "answer" not in blank
+    not_text, _ = extract_structured_summary(json.dumps(dict(raw, answer={"x": 1})))
+    assert "answer" not in not_text
+    labelled, _ = extract_structured_summary(json.dumps(dict(raw, answer="做多：守 **100**")))
+    assert labelled["answer"] == "做多：守 **100**"
+
+    reply = "```json\n" + json.dumps(dict(raw, answer="自行補上的回答")) + "\n```"
+    unasked = ChartAnalysisRequest(**_sample_payload(provider="codex"))
+    assert "answer" not in _extract_structured_for_request(reply, unasked)[0]
+    asked = ChartAnalysisRequest(**_sample_payload(provider="codex", custom_prompt="突破有效嗎？"))
+    assert _extract_structured_for_request(reply, asked)[0]["answer"] == "自行補上的回答"
 
     store = ChartAnalysisStore(ResearchStore(tmp_path / "answer.db"))
     req = ChartAnalysisRequest(**_sample_payload(provider="codex"))

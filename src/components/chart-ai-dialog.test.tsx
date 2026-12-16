@@ -679,6 +679,7 @@ describe('ChartAiDialog', () => {
         };
         mocks.requestAnalysis
             .mockResolvedValueOnce(makeResponse({ fib_retracement: fibProposal }))
+            .mockResolvedValueOnce(makeResponse({ fib_retracement: fibProposal }))
             .mockResolvedValueOnce(makeResponse({ fib_retracement: null }));
         const onApplyFib = vi.fn(() => true);
 
@@ -697,16 +698,25 @@ describe('ChartAiDialog', () => {
         expect(onApplyFib).toHaveBeenCalledTimes(2);
         expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1);
         expect(screen.getByRole('status').textContent).toContain('沿用目前的分析結果');
+        expect(screen.getByRole('status').textContent).toContain('「重新分析」');
+        expect(screen.getByRole('button', { name: '重新分析' })).toBeDefined();
+
+        // A different focus means a different reading: run it again.
+        await user.click(screen.getByRole('button', { name: '型態結構' }));
+        await user.click(screen.getByRole('button', { name: 'AI 畫費波那契' }));
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(2));
+        expect(mocks.requestAnalysis.mock.calls[1]![0]).toMatchObject({ focus: 'structure' });
+        await waitFor(() => expect(onApplyFib).toHaveBeenCalledTimes(3));
 
         // A question the current result never saw needs a fresh analysis.
         await user.type(screen.getByRole('textbox', { name: '補充分析問題' }), '這波反彈到哪？');
         await user.click(screen.getByRole('button', { name: 'AI 畫費波那契' }));
-        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(2));
-        expect(mocks.requestAnalysis.mock.calls[1]![0]).toMatchObject({
-            focus: 'entry_exit',
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(3));
+        expect(mocks.requestAnalysis.mock.calls[2]![0]).toMatchObject({
+            focus: 'structure',
             custom_prompt: '這波反彈到哪？',
         });
-        expect(onApplyFib).toHaveBeenCalledTimes(2);
+        expect(onApplyFib).toHaveBeenCalledTimes(3);
         expect((await screen.findByRole('status')).textContent).toContain('未回傳明確的費波那契波段起訖點');
     });
 
