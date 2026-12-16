@@ -3,6 +3,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { X } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { useDialogDrag } from "@/hooks/use-dialog-drag"
 
 const Dialog = DialogPrimitive.Root
 
@@ -31,11 +32,19 @@ const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
  & { showCloseButton?: boolean; layout?: "default" | "terminal" | "custom" }
->(({ className, children, showCloseButton = true, layout = "default", ...props }, ref) => (
+>(({ className, children, showCloseButton = true, layout = "default", ...props }, ref) => {
+  const [node, setNode] = React.useState<HTMLDivElement | null>(null)
+  useDialogDrag(node)
+  const composedRef = React.useCallback((el: HTMLDivElement | null) => {
+    setNode(el)
+    if (typeof ref === "function") ref(el)
+    else if (ref) ref.current = el
+  }, [ref])
+  return (
   <DialogPortal>
     <DialogOverlay />
     <DialogPrimitive.Content
-      ref={ref}
+      ref={composedRef}
       data-slot="dialog-content"
       data-layout={layout}
       className={cn(
@@ -51,7 +60,8 @@ const DialogContent = React.forwardRef<
       </DialogPrimitive.Close>}
     </DialogPrimitive.Content>
   </DialogPortal>
-))
+  )
+})
 DialogContent.displayName = DialogPrimitive.Content.displayName
 
 const DialogHeader = ({

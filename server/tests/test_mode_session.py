@@ -1,4 +1,4 @@
-"""Independent day/night settings QA. No SDK login, Keychain, or broker writes."""
+"""Sessions always follow each product's trading hours; saved or posted choices are ignored. No SDK login, Keychain, or broker writes."""
 from contextlib import ExitStack
 import json
 from types import SimpleNamespace as NS
@@ -22,7 +22,7 @@ def runtime(tmp_path, monkeypatch):
     credentials = Mock(side_effect=AssertionError('QA must not read Keychain or connect'))
     monkeypatch.setattr(Config, 'with_credentials', credentials)
 
-    def factory(mode='demo', session='regular'):
+    def factory(mode='demo', session='auto'):
         path = tmp_path / str(len(runtimes))
         path.mkdir()
         cert = path / 'fixture-cert.pfx'
@@ -56,32 +56,33 @@ def change(item, **changes):
     return body
 
 
-@pytest.mark.parametrize('session', ['auto', 'regular', 'afterhours'])
-def test_explicit_session_is_persisted_and_overrides_environment(tmp_path, session):
-    settings = ModeSettings(tmp_path / 'mode.json')
-    settings.save(ModeSelection(mode='paper', session=session))
-    raw = json.loads(settings.path.read_text())
-    assert raw['session'] == session
-    assert raw['live_enabled'] is False
-    loaded = settings.apply(Config(session='afterhours' if session == 'regular' else 'regular'))
-    assert loaded.session == session
-    assert loaded.mode == 'paper'
-    assert not loaded.live_enabled
-    assert settings.path.stat().st_mode & 0o777 == 0o600
-
-
-@pytest.mark.parametrize('session', ['auto', 'regular', 'afterhours'])
-@pytest.mark.parametrize('legacy', [True, False])
-def test_old_or_null_session_file_preserves_environment_session(tmp_path, session, legacy):
+@pytest.mark.parametrize('saved', ['auto', 'regular', 'afterhours', None, 'omitted'])
+@pytest.mark.parametrize('environment', ['auto', 'regular', 'afterhours'])
+def test_saved_settings_always_load_as_automatic(tmp_path, saved, environment):
     settings = ModeSettings(tmp_path / 'mode.json')
     raw = dict(mode='paper', live_enabled=False)
-    if not legacy:
-        raw['session'] = None
+    if saved != 'omitted':
+        raw['session'] = saved
     settings.path.write_text(json.dumps(raw))
-    loaded = settings.apply(Config(session=session))
-    assert loaded.session == session
+    loaded = settings.apply(Config(session=environment))
+    assert loaded.session == 'auto'
     assert loaded.mode == 'paper'
     assert not loaded.live_enabled
+
+
+@pytest.mark.parametrize('environment', ['regular', 'afterhours'])
+def test_manual_session_in_environment_is_ignored(monkeypatch, environment):
+    monkeypatch.setattr('fubon_bridge.config.load_dotenv', lambda *_: None)
+    monkeypatch.setenv('FUBON_MODE', 'demo')
+    monkeypatch.setenv('FUBON_SESSION', environment)
+    assert Config.from_env().session == 'auto'
+
+
+def test_session_is_not_persisted(tmp_path):
+    settings = ModeSettings(tmp_path / 'mode.json')
+    settings.save(ModeSelection(mode='paper', session='afterhours'))
+    assert json.loads(settings.path.read_text()) == dict(mode='paper', live_enabled=False)
+    assert settings.path.stat().st_mode & 0o777 == 0o600
 
 
 @pytest.mark.parametrize('session', ['', 'night', 'AFTERHOURS', True, 1, [], {}])
@@ -106,24 +107,9 @@ def test_get_mode_exposes_active_session_without_changing_permission(runtime, se
     item.restart.assert_not_called()
 
 
-@pytest.mark.parametrize('source,target', [('regular', 'afterhours'), ('afterhours', 'regular')])
-def test_same_mode_different_session_saves_and_restarts_instead_of_hot_swap(runtime, source, target):
-    item = runtime(session=source)
-    response = item.client.post('/api/v1/settings/mode', json=change(item, session=target))
-    assert response.status_code == 200, response.text
-    assert response.json() == {'restarting': True}
-    item.restart.assert_called_once()
-    assert item.settings.apply(Config()).session == target
-    assert json.loads(item.settings.path.read_text())['session'] == target
-    assert item.app.state.broker.config.session == source
-    assert item.app.state.broker.transitioning
-    assert item.app.state.automation.closing.is_set()
-    assert item.client.get('/api/v1/info').status_code == 503
-
-
-@pytest.mark.parametrize('body_session', ['afterhours', None, 'omitted'])
-def test_same_mode_unchanged_session_is_noop_for_new_and_old_clients(runtime, body_session):
-    item = runtime(session='afterhours')
+@pytest.mark.parametrize('body_session', ['auto', 'regular', 'afterhours', None, 'omitted'])
+def test_same_mode_is_a_noop_whatever_session_a_client_sends(runtime, body_session):
+    item = runtime()
     body = change(item)
     if body_session != 'omitted':
         body['session'] = body_session
@@ -135,20 +121,20 @@ def test_same_mode_unchanged_session_is_noop_for_new_and_old_clients(runtime, bo
     assert not item.app.state.broker.transitioning
 
 
-@pytest.mark.parametrize('body_session', [None, 'omitted'])
-def test_old_client_mode_change_keeps_and_explicitly_saves_active_night_session(runtime, body_session):
-    item = runtime(session='afterhours')
+@pytest.mark.parametrize('body_session', ['afterhours', None, 'omitted'])
+def test_mode_change_from_an_older_client_does_not_save_a_session(runtime, body_session):
+    item = runtime()
     body = change(item, mode='paper')
     if body_session != 'omitted':
         body['session'] = body_session
     response = item.client.post('/api/v1/settings/mode', json=body)
     assert response.status_code == 200, response.text
-    assert json.loads(item.settings.path.read_text()) == dict(mode='paper', live_enabled=False, session='afterhours')
+    assert json.loads(item.settings.path.read_text()) == dict(mode='paper', live_enabled=False)
     item.restart.assert_called_once()
 
 
 @pytest.mark.parametrize('kind', ['monitoring', 'pending', 'position', 'attention', 'research', 'worker', 'book'])
-def test_same_mode_session_change_still_requires_idle(runtime, monkeypatch, kind):
+def test_mode_change_still_requires_idle(runtime, monkeypatch, kind):
     item = runtime()
     auto, learning, broker = item.app.state.automation, item.app.state.learning, item.app.state.broker
     if kind == 'monitoring':
@@ -163,25 +149,24 @@ def test_same_mode_session_change_still_requires_idle(runtime, monkeypatch, kind
         monkeypatch.setattr(learning, 'busy', lambda: True)
     else:
         broker.paper.positions[('DEMO-F', 'TMFK6')] = {'signed_qty': 1}
-    response = item.client.post('/api/v1/settings/mode', json=change(item, session='afterhours'))
+    response = item.client.post('/api/v1/settings/mode', json=change(item, mode='paper'))
     assert response.status_code == 400, response.text
     assert not item.settings.path.exists()
     item.restart.assert_not_called()
     assert not broker.transitioning
-    assert broker.config.session == 'regular'
+    assert broker.config.session == 'auto'
     assert not auto.closing.is_set()
     assert not learning.closing
 
 
-@pytest.mark.parametrize('source', ['sandbox', 'live'])
-def test_session_only_change_cannot_bypass_authoritative_broker_exposure_checks(runtime, source):
-    item = runtime(mode=source)
+def test_leaving_live_cannot_bypass_authoritative_broker_exposure_checks(runtime):
+    item = runtime(mode='live')
     broker = item.app.state.broker
     broker.accounts_raw = {('S', 'TEST', 'OFFLINE'): NS(name='fixture')}
     inventory = Mock(return_value=NS(is_success=True, data=[NS(today_qty=1000)]))
     orders = Mock(return_value=NS(is_success=True, data=[]))
     broker.sdk = NS(stock=NS(get_order_results=orders), accounting=NS(inventories=inventory), shutdown=Mock())
-    response = item.client.post('/api/v1/settings/mode', json=change(item, session='afterhours'))
+    response = item.client.post('/api/v1/settings/mode', json=change(item, mode='paper', live_enabled=False, acknowledgement='確認切換交易環境'))
     assert response.status_code == 400, response.text
     orders.assert_called_once()
     inventory.assert_called_once()
@@ -203,20 +188,6 @@ def test_night_selection_never_grants_live_permission_without_original_consent(r
     item.restart.assert_not_called()
     assert not item.settings.path.exists()
     assert not item.app.state.broker.config.live_enabled
-
-
-@pytest.mark.parametrize('ack,allowed', [('', False), ('確認切換交易環境', False), ('確認啟用正式下單', True)])
-def test_live_session_change_retains_explicit_live_consent_requirement(runtime, ack, allowed):
-    item = runtime(mode='live')
-    response = item.client.post('/api/v1/settings/mode', json=change(item, session='afterhours', acknowledgement=ack))
-    assert response.status_code == (200 if allowed else 400), response.text
-    assert item.app.state.broker.config.live_enabled is True
-    if allowed:
-        assert json.loads(item.settings.path.read_text()) == dict(mode='live', live_enabled=True, session='afterhours')
-        item.restart.assert_called_once()
-    else:
-        item.restart.assert_not_called()
-        assert not item.settings.path.exists()
 
 
 @pytest.mark.parametrize('session', ['', 'night', True, 1])

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { fetchInfo, type ServerInfo } from '../lib/shioaji';
 import { onStreamEvent } from '../lib/stream';
 import { refreshTradingStateForModeChange } from '../lib/trading-state';
-import { createFubonReconciler } from '../lib/fubon-reconcile';
+import { brokerReportFollowUps, createFubonReconciler } from '../lib/fubon-reconcile';
 import { logoutFubonSession } from '../lib/fubon-session';
 import * as styles from './fubon-status.css';
 import { FubonModeSettings } from './fubon-mode-settings';
@@ -27,8 +27,8 @@ export function FubonStatus() {
         };
         void load();
         const reconcile = createFubonReconciler(refreshTradingStateForModeChange);
-        const stop = onStreamEvent('fubon_reconcile_required', () => {
-            reconcile.request();
+        const stop = onStreamEvent('fubon_reconcile_required', (raw) => {
+            reconcile.request(brokerReportFollowUps(raw));
         });
         return () => { disposed = true; clearTimeout(timer); reconcile.stop(); stop(); };
     }, []);

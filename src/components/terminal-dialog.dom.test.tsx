@@ -72,3 +72,34 @@ it('keeps a busy dialog and an IME composition open', async () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
 });
+
+it.each([undefined, 'custom'] as const)('drags by the header band but not by controls (layout %s)', layout => {
+    render(<TerminalDialog title="拖曳測試" onClose={() => {}} layout={layout}>
+        <div data-testid="header"><Button>關閉</Button></div>
+        <div data-testid="body" />
+    </TerminalDialog>);
+    const dialog = screen.getByRole('dialog');
+    dialog.getBoundingClientRect = () => {
+        const [dx = 0, dy = 0] = dialog.style.getPropertyValue('translate').split(' ').filter(Boolean).map(parseFloat);
+        return { left: 300 + dx, top: 100 + dy, right: 700 + dx, bottom: 500 + dy, width: 400, height: 400, x: 300 + dx, y: 100 + dy, toJSON: () => ({}) };
+    };
+    const pointer = (target: Element, type: string, clientX: number, clientY: number) => {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY });
+        Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true }, pointerType: { value: 'mouse' } });
+        fireEvent(target, event);
+    };
+    const drag = (target: Element, from: [number, number], to: [number, number]) => {
+        pointer(target, 'pointerdown', ...from);
+        pointer(target, 'pointermove', ...to);
+        pointer(target, 'pointerup', ...to);
+    };
+    drag(screen.getByRole('button', { name: '關閉' }), [400, 120], [450, 170]);
+    expect(dialog.style.getPropertyValue('translate')).toBe('');
+    drag(screen.getByTestId('body'), [400, 300], [450, 350]);
+    expect(dialog.style.getPropertyValue('translate')).toBe('');
+    drag(screen.getByTestId('header'), [400, 120], [450, 170]);
+    expect(dialog.style.getPropertyValue('translate')).toBe('50px 50px');
+    // 往上拖不能把標題列拖出畫面
+    drag(screen.getByTestId('header'), [450, 170], [450, -900]);
+    expect(dialog.style.getPropertyValue('translate')).toBe('50px -100px');
+});

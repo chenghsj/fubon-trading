@@ -14,14 +14,16 @@ export async function queryNative(body:Record<string,unknown>,signal?:AbortSigna
     if(signal?.aborted)throw new DOMException('查詢已取消','AbortError');
     let timer:ReturnType<typeof setTimeout>|undefined;
     let result:NativeResult;
+    // 配對損益要連續查日夜盤成交與期初部位，比單一查詢久
+    const timeout=body.operation==='futopt_matched_pnl'?45_000:25_000;
     try{
         result=await Promise.race([
-            fubonPost<NativeResult>('/api/v1/native/query',body,25_000).catch(error=>{
+            fubonPost<NativeResult>('/api/v1/native/query',body,timeout).catch(error=>{
                 if(error instanceof FubonApiError&&error.status)throw new FubonApiError(`${error.status}：${error.message}`,error.status);
                 throw error;
             }),
             // Include error-body decoding in the original request deadline.
-            new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('查詢逾時，請稍後重試')),25_000);}),
+            new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('查詢逾時，請稍後重試')),timeout);}),
         ]);
     }finally{if(timer!==undefined)clearTimeout(timer);}
     if(signal?.aborted)throw new DOMException('查詢已取消','AbortError');

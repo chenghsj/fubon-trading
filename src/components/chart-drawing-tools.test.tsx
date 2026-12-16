@@ -71,6 +71,9 @@ import {
     OBJECT_LIST_MIN_WIDTH,
     reloadDrawingsFromStorage,
     takeDrawingNotices,
+    createDrawingWriter,
+    updateDrawing,
+    withDrawingWriter,
 } from '../lib/chart-drawings';
 import type { ChartDrawingsApi } from '../hooks/use-chart-drawings';
 
@@ -113,11 +116,11 @@ describe('設定對話框：規則 R 與欄位 diff', () => {
         __resetDrawingsForTest();
     });
     afterEach(() => vi.useRealTimers());
-    async function dialog(tool: 'text' | 'trend' = 'text') {
+    async function dialog(tool: 'text' | 'trend' = 'text', writer = createDrawingWriter()) {
         const anchors = [{ time: 1000, price: 25000 }, { time: 2000, price: 25100 }];
         const d = addDrawing('TXF', tool, tool === 'text' ? anchors.slice(0, 1) : anchors, DEFAULT_DRAWING_STYLE, { text: '原文' })!;
         flushDrawingWrites();
-        const api = { symbolKey: 'TXF', themeMode: 'dark', onInteraction: vi.fn(), rename: vi.fn(), setText: vi.fn(), setAnchor: vi.fn(), setFib: vi.fn(), applyStyle: vi.fn(), formatPrice: String } as unknown as ChartDrawingsApi;
+        const api = { symbolKey: 'TXF', writer, themeMode: 'dark', onInteraction: vi.fn(), rename: vi.fn(), setText: vi.fn(), setAnchor: vi.fn(), setFib: vi.fn(), applyStyle: vi.fn(), formatPrice: String } as unknown as ChartDrawingsApi;
         const onClose = vi.fn();
         await act(async () => { view = create(createElement(DrawingSettingsDialog, { drawing: d, api, onClose })); });
         return { d, api, onClose };
@@ -163,6 +166,19 @@ describe('設定對話框：規則 R 與欄位 diff', () => {
         const time = view.root.findAllByType('input').find((n) => n.props.type === 'datetime-local')!;
         await act(async () => time.props.onBlur({ target: { value: time.props.defaultValue } }));
         for (const fn of [api.setText, api.rename, api.setAnchor, api.applyStyle]) expect(fn).not.toHaveBeenCalled();
+    });
+
+    it('這張圖自己的寫入不關閉視窗；同視窗另一張圖改同一物件才關閉', async () => {
+        const writer = createDrawingWriter();
+        const { d, onClose } = await dialog('trend', writer);
+        for (const width of [2, 3]) {
+            await act(async () => withDrawingWriter(writer, () => updateDrawing('TXF', d.id, { style: { ...d.style, width } })));
+            await act(async () => flushDrawingWrites());
+        }
+        expect(onClose).not.toHaveBeenCalled();
+        expect(takeDrawingNotices()).toEqual([]);
+        await act(async () => withDrawingWriter(createDrawingWriter(), () => updateDrawing('TXF', d.id, { style: { ...d.style, width: 4 } })));
+        expect(onClose).toHaveBeenCalledTimes(1);
     });
 
     it('遠端修改別的物件，不中止目前物件的設定編輯', async () => {

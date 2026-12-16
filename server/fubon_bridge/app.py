@@ -505,8 +505,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
             raise HTTPException(409, '此啟動方式不支援介面切換，請使用 pnpm start')
         if body.instance_id != broker.instance_id:
             raise HTTPException(409, '服務已更新，請重新開啟設定並確認目前模式')
-        body = body.model_copy(update={'session': body.session or cfg.session})
-        if body.mode == cfg.mode and body.live_enabled == cfg.live_enabled and body.session == cfg.session:
+        if body.mode == cfg.mode and body.live_enabled == cfg.live_enabled:
             return dict(restarting=False)
         expected = '確認啟用正式下單' if body.mode == 'live' else '確認切換交易環境'
         if body.acknowledgement != expected:

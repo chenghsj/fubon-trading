@@ -54,7 +54,9 @@ class Config:
         return cls(
             mode=mode,
             live_enabled=os.getenv("FUBON_ENABLE_LIVE_TRADING", "false").lower() == "true",
-            session=os.getenv("FUBON_SESSION", "auto"),
+            # Day/night follows each product's trading hours. An old
+            # FUBON_SESSION value is ignored: there is no UI left to undo it.
+            session="auto",
             max_quantity=int(os.getenv("FUBON_MAX_ORDER_QUANTITY", "10")),
             port=int(os.getenv("FUBON_PORT", "21323")),
             test_id=os.getenv("FUBON_TEST_ID", ""),

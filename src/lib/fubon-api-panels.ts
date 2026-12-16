@@ -20,7 +20,7 @@ function meta(type: FubonApiPanelType) {
         pinnable: false, singleton: false, defaultSize: { w: 9, h: 16, minW: 5, minH: 10 } };
 }
 export const FUBON_API_BLOCK_META = {
-    fuboncredit: meta('fuboncredit'), fubonaccount: meta('fubonaccount'),
+    fuboncredit: meta('fuboncredit'), fubonaccount: { ...meta('fubonaccount'), retired: true as const },
     fuboncondition: meta('fuboncondition'), fubonownership: meta('fubonownership'),
     fuboncorporate: meta('fuboncorporate'), fubontechnical: meta('fubontechnical'),
     fubonhistory: meta('fubonhistory'), fubonindices: meta('fubonindices'),

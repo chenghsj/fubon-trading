@@ -65,14 +65,23 @@ export interface FibOptions {
     showTrend: boolean; // 起點到終點的斜虛線
 }
 
-export const DEFAULT_FIB_VALUES = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-const DEFAULT_TOKENS: FibColorToken[] = ['grey', 'red', 'orange', 'green', 'teal', 'blue', 'grey'];
+// 0–1 之外的延伸比例列在預設裡但不勾選，要用時勾起來即可
+export const DEFAULT_FIB_VALUES = [-0.618, -0.272, 0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.272, 1.618, 2.618, 4.236];
+const DEFAULT_TOKENS: FibColorToken[] = [
+    'teal', 'orange',
+    'grey', 'red', 'orange', 'green', 'teal', 'blue', 'grey',
+    'orange', 'blue', 'red', 'green',
+];
 
 export const FIB_FONT_SIZES = [10, 11, 12, 14];
 export const MAX_FIB_LEVELS = 16;
 
 export function defaultFibLevels(): FibLevel[] {
-    return DEFAULT_FIB_VALUES.map((value, i) => ({ value, visible: true, token: DEFAULT_TOKENS[i]! }));
+    return DEFAULT_FIB_VALUES.map((value, i) => ({
+        value,
+        visible: value >= 0 && value <= 1,
+        token: DEFAULT_TOKENS[i]!,
+    }));
 }
 
 export function defaultFibOptions(): FibOptions {

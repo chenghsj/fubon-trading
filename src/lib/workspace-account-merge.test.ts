@@ -1,0 +1,35 @@
+import { expect, it } from 'vitest';
+import { BLOCK_META, LAYOUT_PRESETS, sanitizeWorkspace, type Workspace } from './workspace';
+
+const ws = (...types: string[]) => ({
+    blocks: types.map(type => ({ id: type, type, pin: null })),
+    layout: types.map((type, x) => ({ i: type, x, y: 0, w: 1, h: 1 })),
+}) as unknown as Workspace;
+const types = (w: Workspace) => w.blocks.map(b => b.type);
+
+it('已有帳務面板時，移除被併入的損益分析與券商交割面板及其格子', () => {
+    const out = sanitizeWorkspace(ws('chart', 'dock', 'pnl', 'fubonaccount'));
+    expect(types(out)).toEqual(['chart', 'dock']);
+    expect(out.layout.map(l => l.i)).toEqual(['chart', 'dock']);
+});
+
+it.each(['pnl', 'fubonaccount'])('沒有帳務面板時，%s 原地換成帳務面板', (type) => {
+    const out = sanitizeWorkspace(ws('chart', type));
+    expect(out.blocks).toEqual([expect.objectContaining({ type: 'chart' }), expect.objectContaining({ id: type, type: 'dock' })]);
+    expect(out.layout.find(l => l.i === type)?.x).toBe(1);
+});
+
+it('兩個都有但沒有帳務面板時只留一個', () => {
+    expect(types(sanitizeWorkspace(ws('pnl', 'fubonaccount')))).toEqual(['dock']);
+});
+
+it('沒有舊面板的版面原物件不動', () => {
+    const w = ws('chart', 'dock');
+    expect(sanitizeWorkspace(w)).toBe(w);
+});
+
+it('內建版面不再放已併入的面板', () => {
+    for (const preset of LAYOUT_PRESETS) {
+        expect(preset.workspace.blocks.filter(b => BLOCK_META[b.type].retired), preset.name).toEqual([]);
+    }
+});

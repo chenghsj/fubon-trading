@@ -894,7 +894,7 @@ export function DrawingSettingsDialog({
         invalidated.current = true;
         noteDrawingHistoryConflict();
         closeRef.current();
-    }), [sourceApi.symbolKey, drawing.id]);
+    }, sourceApi.writer), [sourceApi.symbolKey, sourceApi.writer, drawing.id]);
     const api: ChartDrawingsApi = {
         ...sourceApi,
         applyStyle: (patch) => {

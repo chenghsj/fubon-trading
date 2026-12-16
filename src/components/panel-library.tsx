@@ -117,7 +117,7 @@ const PANEL_ICONS: Record<BlockType, LucideIcon> = {
     assistant: Bot,
 };
 
-const ALL_TYPES = Object.keys(BLOCK_META) as BlockType[];
+const ALL_TYPES = (Object.keys(BLOCK_META) as BlockType[]).filter((type) => !BLOCK_META[type].retired);
 
 function loadRecents(): BlockType[] {
     try {

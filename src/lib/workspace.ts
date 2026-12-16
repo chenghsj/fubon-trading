@@ -348,6 +348,8 @@ export const BLOCK_META: Record<
         category: PanelCategory;
         pinnable: boolean;
         singleton: boolean;
+        /** 已併入其他面板：不列在面板庫，讀入版面時遷移 */
+        retired?: boolean;
         defaultSize: { w: number; h: number; minW: number; minH: number };
     }
 > = {
@@ -443,6 +445,8 @@ export const BLOCK_META: Record<
     pnl: {
         label: '損益分析',
         description: '已實現與未實現損益',
+        // 已併入「持倉/委託/帳務」的損益分頁
+        retired: true,
         category: 'account',
         pinnable: false,
         singleton: true,
@@ -948,20 +952,20 @@ const RAW_LAYOUT_PRESETS: { name: string; desc: string; workspace: Workspace }[]
     },
     {
         name: '分析研究',
-        desc: 'K線+分價量+籌碼+損益+回放',
+        desc: 'K線+分價量+籌碼+帳務損益+回放',
         workspace: {
             blocks: [
                 { id: 'chart-an', type: 'chart', pin: null },
                 { id: 'vol-an', type: 'volprofile', pin: null },
                 { id: 'chips-an', type: 'chips', pin: null },
-                { id: 'pnl-an', type: 'pnl', pin: null },
+                { id: 'dock-an', type: 'dock', pin: null },
                 { id: 'replay-an', type: 'replay', pin: null },
             ],
             layout: [
                 { i: 'chart-an', x: 0, y: 0, w: 12, h: 13, minW: 6, minH: 7 },
                 { i: 'vol-an', x: 12, y: 0, w: 6, h: 13, minW: 4, minH: 6 },
                 { i: 'chips-an', x: 18, y: 0, w: 6, h: 13, minW: 4, minH: 5 },
-                { i: 'pnl-an', x: 0, y: 13, w: 12, h: 11, minW: 6, minH: 6 },
+                { i: 'dock-an', x: 0, y: 13, w: 12, h: 11, minW: 6, minH: 6 },
                 { i: 'replay-an', x: 12, y: 13, w: 12, h: 11, minW: 6, minH: 6 },
             ],
         },
@@ -1231,6 +1235,23 @@ export function isKnownBlockType(value: unknown): value is BlockType {
     );
 }
 
+/** 已併入帳務面板的舊面板：有帳務面板就移除，沒有就把第一個原地換成帳務面板。 */
+function mergeRetiredAccountPanels(w: Workspace): Workspace {
+    const merged = (b: Block) => b.type === 'pnl' || b.type === 'fubonaccount';
+    if (!w.blocks.some(merged)) return w;
+    let hasDock = w.blocks.some((b) => b.type === 'dock');
+    const blocks: Block[] = [];
+    for (const b of w.blocks) {
+        if (!merged(b)) blocks.push(b);
+        else if (!hasDock) {
+            hasDock = true;
+            blocks.push({ ...b, type: 'dock' });
+        }
+    }
+    const ids = new Set(blocks.map((b) => b.id));
+    return { ...w, blocks, layout: w.layout.filter((l) => ids.has(l.i)) };
+}
+
 /**
  * 讀入邊界的唯一關卡：較新版本存的版面可能含這版不認得的面板類型
  * （BLOCK_META 查不到 → 渲染時整個 App 崩潰）。未知類型的面板連同
@@ -1238,7 +1259,8 @@ export function isKnownBlockType(value: unknown): value is BlockType {
  * 剩下的面板若一個都不剩就用預設版面（仍帶著 unsupported）。
  * 已知類型完全不動；沒有未知面板時回傳原物件。
  */
-export function sanitizeWorkspace(w: Workspace): Workspace {
+export function sanitizeWorkspace(input: Workspace): Workspace {
+    const w = mergeRetiredAccountPanels(input);
     const carried = w.unsupported;
     const unknownIds = new Set(
         w.blocks.filter((b) => !isKnownBlockType(b.type)).map((b) => b.id),
