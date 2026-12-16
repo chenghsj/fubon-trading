@@ -171,8 +171,7 @@ def test_paper_quote_session_and_order_expiry_follow_the_same_resolved_window(ma
     assert trade['status']['status'] == 'Submitted'
     assert trade['contract']['market_session'] == 'afterhours'
     assert trade['paper']['expiresAt'] == instant('2026-11-18T05:00:00').timestamp()
-    # One day-session read for the night baseline; prices come from the night quote.
-    assert [c.kwargs for c in quote.call_args_list] == [dict(symbol='TMFL6'), dict(symbol='TMFL6', session='afterhours')]
+    quote.assert_called_once_with(symbol='TMFL6', session='afterhours')
 
 
 @pytest.mark.parametrize('time,expected', [('2026-11-17T13:00:00', 'Future'), ('2026-11-17T15:00:00', 'FutureNight')])
@@ -453,7 +452,7 @@ def test_day_snapshot_is_not_the_baseline_of_a_contract_first_subscribed_at_nigh
 
 # The quote's previousClose is the baseline the day session was compared with.
 # At night it must give way to the day session that has just ended.
-def night_market(market, *, ticker_reference, regular=None):
+def night_market(market, *, ticker_reference, regular=None, prime=True):
     market.rows['TMFL6']['regular']['referencePrice'] = 36000
     market.rows['TMFL6']['afterhours']['referencePrice'] = ticker_reference
     day = dict(date='2026-11-17', previousClose=36000, closePrice=36824,
@@ -468,6 +467,8 @@ def night_market(market, *, ticker_reference, regular=None):
     market.broker.subscribe(dict(code='TMFL6', security_type='FUT'), 'Tick')
     market.clock[0] = instant('2026-11-17T15:00:00')
     market.broker.refresh_market_sessions()
+    if prime:
+        market.broker.prime_night_reference(dict(code='TMFL6', security_type='FUT'))
     return market
 
 
@@ -497,3 +498,46 @@ def test_day_session_keeps_the_previous_close(market):
         lastTrade=dict(time=int(market.clock[0].timestamp() * 1e6))))
     quote = market.broker.quote(dict(code='TMFL6', security_type='FUT'))
     assert (quote['reference'], quote['change_price']) == (36000, 824)
+
+
+def test_stale_night_ticker_is_recognised_when_the_day_quote_rolled_first(market):
+    night_market(market, ticker_reference=36000, regular=dict(previousClose=36830))
+    assert market.broker.quote(dict(code='TMFL6', security_type='FUT'))['reference'] == 36824
+
+
+def test_contract_resolution_used_by_orders_never_reads_the_day_quote(market):
+    night_market(market, ticker_reference=36000, prime=False)
+    quote = market.broker.sdk.marketdata.rest_client.futopt.intraday.quote
+    quote.reset_mock()
+    market.broker.market_contract(dict(code='TMFL6', security_type='FUT'))
+    market.broker.refresh_market_sessions(wait=False)
+    quote.assert_not_called()
+
+
+def test_night_baseline_is_fetched_without_holding_the_broker_lock(market):
+    night_market(market, ticker_reference=36000, prime=False)
+    quote = market.broker.sdk.marketdata.rest_client.futopt.intraday.quote
+    respond, held = quote.side_effect, []
+    def observed(**kwargs):
+        held.append(market.broker.lock._is_owned())
+        return respond(**kwargs)
+    quote.side_effect = observed
+    market.broker.prime_night_reference(dict(code='TMFL6', security_type='FUT'))
+    assert held == [False]
+
+
+def test_listing_reload_does_not_drop_the_night_baseline(market):
+    night_market(market, ticker_reference=36000)
+    market.broker.catalog['TMFL6'] = contract_from_ticker(market.rows['TMFL6']['regular'], 'FUT')
+    # A listing row has no session identity: frames wait for the next resolution.
+    assert night_trades(market, [36914]) == []
+    market.broker.market_contract(dict(code='TMFL6', security_type='FUT'))
+    ticks = night_trades(market, [36914])
+    assert [float(t['price_chg']) for t in ticks] == [90]
+
+
+@pytest.mark.parametrize('ticker_reference,stale', [(36000, True), (36830, False)])
+def test_price_limits_are_flagged_while_the_night_ticker_is_stale(market, ticker_reference, stale):
+    night_market(market, ticker_reference=ticker_reference)
+    contract = market.broker.market_contract(dict(code='TMFL6', security_type='FUT'))
+    assert contract.get('limits_stale', False) is stale

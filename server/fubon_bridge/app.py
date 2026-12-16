@@ -575,7 +575,9 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     @app.get("/api/v1/data/contracts/{code}/info")
     @app.get("/api/v1/data/contracts/{code}")
     def contract(code: str, security_type: str | None = None):
-        return broker.contract_info(ContractKey(code=code, security_type=security_type).model_dump())
+        key = ContractKey(code=code, security_type=security_type).model_dump()
+        broker.prime_night_reference(key)
+        return broker.contract_info(key)
 
     @app.get('/api/v1/native/accounts')
     def native_accounts():
@@ -625,7 +627,10 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         keys = body.get("contracts", [])
         if not isinstance(keys, list) or len(keys) > 100:
             raise ValueError("單次快照上限 100 筆")
-        return [broker.quote(broker.contract(ContractKey.model_validate(key).model_dump())) for key in keys]
+        keys = [ContractKey.model_validate(key).model_dump() for key in keys]
+        for key in keys:
+            broker.prime_night_reference(key)
+        return [broker.quote(broker.contract(key)) for key in keys]
 
     @app.post("/api/v1/data/kbars")
     def kbars(body: dict = Body(...)):

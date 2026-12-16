@@ -38,6 +38,8 @@ export interface ContractInfo extends Contract {
     limit_up: number;
     limit_down: number;
     reference: number;
+    // 期貨夜盤參考價改用日盤收盤價時為 true：漲跌停還是前一交易日的
+    limits_stale?: boolean;
     day_trade: DayTrade;
     update_date: string;
     category: string;

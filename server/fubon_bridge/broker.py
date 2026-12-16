@@ -31,7 +31,7 @@ class Broker:
         self.lock = threading.RLock()
         self.accounts_raw = {}
         self.catalog = {}
-        self.night_day_quotes = {}
+        self.night_baselines = {}
         self.catalog_loaded = set()
         self.catalog_full = set()
         self.future_product_catalog = None
@@ -183,32 +183,43 @@ class Broker:
             return {"session": "AFTERHOURS" if session == "afterhours" else "REGULAR"}
         return {"session": "afterhours"} if session == "afterhours" else {}
 
-    def _night_reference(self, info, row):
-        """Baseline for a futures night session: the day session that just ended.
+    def prime_night_reference(self, key):
+        """Read the day session behind a futures night baseline.
 
-        A night quote's previousClose (and, until Fubon rolls it, the night
-        ticker's referencePrice) is still the baseline of that day session.
+        Market-data reads call this before they take the broker lock. Order
+        placement never does: it only sees what has already been cached.
         """
-        if info['security_type'] != 'FUT' or row['market_session'] != 'afterhours':
-            return None
-        key = (info['code'], row['market_open'])
-        retry_at, day = self.night_day_quotes.get(key, (0, None))
-        if time.monotonic() >= retry_at:
-            # Also re-read after a success: the night ticker can roll late.
-            self.night_day_quotes[key] = (time.monotonic() + 30, day)
-            try:
-                quote = self._client('FUT').intraday.quote(symbol=info['code'])
-                close, previous = number(quote.get('closePrice')), number(quote.get('previousClose'))
-                if quote.get('date') == stamp(row['market_open']).date().isoformat() and close > 0 and previous > 0:
-                    day = (close, previous)
-                    self.night_day_quotes[key] = (time.monotonic() + 30, day)
-            except Exception:
-                pass  # keep the last good read; without one the quote's own baseline stands
-        if not day:
-            return None
-        close, previous = day
-        official = info['reference']
-        return official if official > 0 and official != previous else close
+        if self.config.session != 'auto' or self.config.mode == 'demo':
+            return
+        try:
+            with self.lock:
+                contract = self.market_contract(key)
+                if contract['security_type'] != 'FUT' or contract.get('market_session') != 'afterhours':
+                    return
+                code = contract.get('target_code') or contract['code']
+                cache_key = (code, contract['market_open'])
+                entry = self.night_baselines.setdefault(cache_key, dict(retry_at=0, close=0, stale=set()))
+                if time.monotonic() < entry['retry_at']:
+                    return
+                entry['retry_at'] = time.monotonic() + 30
+                client = self._client('FUT').intraday
+            quote = client.quote(symbol=code)
+            ticker = client.ticker(symbol=code)
+            close, previous = number(quote.get('closePrice')), number(quote.get('previousClose'))
+            day = stamp(cache_key[1]).date().isoformat()
+            if quote.get('date') != day or close <= 0 or previous <= 0:
+                return
+            with self.lock:
+                entry['close'] = close
+                # Fubon can roll the day quote and the day ticker at different times.
+                entry['stale'] |= {previous, number(ticker.get('referencePrice'))} - {0}
+                self.market_contract(key)
+        except Exception:
+            pass  # keep the last good read; without one the quote's own baseline stands
+
+    def _night_entry(self, contract):
+        code = contract.get('target_code') or contract['code']
+        return self.night_baselines.get((code, contract.get('market_open')), {})
 
     def market_contract(self, key):
         with self.lock:
@@ -219,9 +230,13 @@ class Broker:
             row = self.market_sessions.resolve(symbol_alias(code))
             info = contract_from_ticker(row, contract['security_type'])
             info.update({k: row[k] for k in ('market_session', 'market_open', 'market_close')})
-            reference = self._night_reference(info, row)
-            if reference:
-                info['reference'] = info['session_reference'] = reference
+            entry = self._night_entry(info)
+            if entry.get('close'):
+                stale = info['reference'] <= 0 or info['reference'] in entry['stale']
+                if stale:
+                    # Price limits come from the same ticker row as the stale reference.
+                    info['reference'], info['limits_stale'] = entry['close'], True
+                entry['reference'] = info['reference']
             if row.get('settleDate'):
                 info['delivery_month'] = row['settleDate'].replace('-', '')
             if info['security_type'] == 'OPT':
@@ -384,7 +399,7 @@ class Broker:
             row = self._client(contract["security_type"]).intraday.quote(
                 symbol=contract.get("target_code") or contract["code"], **self._session_args(contract["security_type"], contract=contract))
             result = snapshot(row, contract["code"])
-            reference = contract.get("session_reference")
+            reference = self._night_entry(contract).get("reference")
             if reference:
                 result["reference"] = reference
                 if result["close"] > 0:
@@ -923,7 +938,7 @@ class Broker:
                     # first trade with zero fields: take the baseline from the session's contract.
                     previous = {k: v for k, v in quote.items() if k not in {"open", "high", "low"} or number(v)}
                     previous.pop("reference", None)
-                    reference = (self.catalog.get(contract["code"], contract).get("session_reference")
+                    reference = (self._night_entry(contract).get("reference")
                                  or number(quote.get("reference")) or contract["reference"])
                     if reference:
                         previous["reference"] = reference
