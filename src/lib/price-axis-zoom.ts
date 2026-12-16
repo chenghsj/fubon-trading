@@ -32,7 +32,37 @@ export function zoomPriceRange(range: PriceRange, anchor: number | null, factor:
     if (!Number.isFinite(span) || span <= 0 || !Number.isFinite(factor) || factor <= 0) return null;
     const center = anchor !== null && Number.isFinite(anchor) && anchor >= lo && anchor <= hi ? anchor : (lo + hi) / 2;
     let f = factor;
-    if (minSpan > 0 && span * f < minSpan) f = minSpan / span;
+    if (minSpan > 0 && span * f < minSpan) {
+        // 已經比最小寬度還窄時，拉近不得反向撐開區間
+        if (f < 1 && span <= minSpan) return null;
+        f = minSpan / span;
+    }
     if (f === 1) return null;
     return { from: center - (center - lo) * f, to: center + (hi - center) * f };
+}
+
+export interface WheelLike {
+    clientX: number; clientY: number; deltaY: number;
+    altKey: boolean; ctrlKey: boolean; metaKey: boolean;
+}
+export interface RectLike { left: number; top: number; right: number; bottom: number }
+
+/**
+ * 這一下滾輪是否該拿來垂直縮放主圖：游標在主圖窗格內，且在右側價格軸上
+ * 或按著 Alt（⌥）。ctrl／meta＋滾輪（觸控板捏合）與純水平滾動不攔。
+ */
+export function isPriceZoomWheel(e: WheelLike, pane: RectLike, axisWidth: number): boolean {
+    if (e.ctrlKey || e.metaKey || !e.deltaY) return false;
+    if (e.clientY < pane.top || e.clientY > pane.bottom || e.clientX < pane.left || e.clientX > pane.right) return false;
+    return e.altKey || e.clientX >= pane.right - axisWidth;
+}
+
+/**
+ * 圖表目前是否允許滾輪縮放。拖曳委託線／畫圖物件時會關掉 handleScale，
+ * 此時價格軸也不得被滾輪改動（否則拖曳中的像素對應價格會跳）。
+ * lightweight-charts 會把 boolean 正規化成物件，兩種形狀都接受。
+ */
+export function wheelScaleEnabled(handleScale: boolean | { mouseWheel?: boolean } | undefined): boolean {
+    if (typeof handleScale === 'boolean') return handleScale;
+    return handleScale?.mouseWheel !== false;
 }

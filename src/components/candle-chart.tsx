@@ -193,7 +193,7 @@ import {
     wallClockToUtc
 } from '../lib/utils/kbars';
 import { roundToTick, tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
-import { wheelDeltaPx, wheelZoomFactor, zoomPriceRange } from '../lib/price-axis-zoom';
+import { isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomPriceRange } from '../lib/price-axis-zoom';
 import { createOhlcStore } from '../lib/ohlc-legend';
 import { HighLowLayer, type HighLowStyle } from '../lib/chart-highlow';
 import type { ChartColors } from '../lib/theme-store';
@@ -943,12 +943,12 @@ export function CandleChart({
         syncPriceAutoRef.current = syncAuto;
         const onWheel = (e: WheelEvent) => {
             if (e.ctrlKey || e.metaKey || !e.deltaY) return;
+            // 拖曳委託線／畫圖物件中（handleScale 已關）：不得改動價格軸
+            if (!wheelScaleEnabled(chart.options().handleScale)) return;
             const pane = chart.panes()[0]?.getHTMLElement();
             if (!pane) return;
             const rect = pane.getBoundingClientRect();
-            if (e.clientY < rect.top || e.clientY > rect.bottom || e.clientX < rect.left || e.clientX > rect.right) return;
-            const onAxis = e.clientX >= rect.right - chart.priceScale('right').width();
-            if (!onAxis && !e.altKey) return;
+            if (!isPriceZoomWheel(e, rect, chart.priceScale('right').width())) return;
             const scale = candles.priceScale();
             const range = scale.getVisibleRange();
             if (!range) return;
@@ -964,15 +964,16 @@ export function CandleChart({
             scale.setVisibleRange(next);
             syncAuto();
         };
-        // 拖曳價格軸／雙擊價格軸復原由圖表本身處理，事後讀回狀態
+        // 拖曳價格軸／雙擊價格軸復原由圖表本身處理，事後讀回狀態。
+        // 放開可能在圖表外（拖出視窗上緣等），所以 pointerup 掛在 window。
         const syncSoon = () => requestAnimationFrame(syncAuto);
         host.addEventListener('wheel', onWheel, { capture: true, passive: false });
-        host.addEventListener('pointerup', syncSoon, true);
+        window.addEventListener('pointerup', syncSoon, true);
         host.addEventListener('dblclick', syncSoon, true);
 
         return () => {
             host.removeEventListener('wheel', onWheel, true);
-            host.removeEventListener('pointerup', syncSoon, true);
+            window.removeEventListener('pointerup', syncSoon, true);
             host.removeEventListener('dblclick', syncSoon, true);
             syncPriceAutoRef.current = () => {};
             chart.remove();
@@ -2797,14 +2798,13 @@ export function CandleChart({
                     {mainLegendInsts.filter(inst => inst.type !== 'sma').map(renderLegendRow)}
                 </div>}
             <div ref={hostRef} className={styles.chartHost} data-chart-canvas="true">
-                <button type="button"
+                {/* data-drawing-overlay：host 上的畫圖與委託線 capture handler 都會略過這一下 */}
+                <button type="button" data-drawing-overlay
                     className={priceAutoScale ? styles.priceAutoBtn.auto : styles.priceAutoBtn.manual}
                     aria-pressed={priceAutoScale}
                     title={priceAutoScale
                         ? '價格軸自動縮放中｜價格軸上滾輪或 Alt（⌥）＋滾輪：垂直縮放'
                         : '價格軸已手動縮放，點此恢復自動（或雙擊價格軸）'}
-                    onPointerDown={e => e.stopPropagation()}
-                    onMouseDown={e => e.stopPropagation()}
                     onClick={restorePriceAutoScale}>
                     自動
                 </button>
