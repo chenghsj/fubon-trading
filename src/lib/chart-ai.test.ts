@@ -27,11 +27,14 @@ describe('chart-ai helpers & record API client', () => {
             analysis: '',
             summary: {
                 bias: 'neutral',
+                answer: '尚待確認\n收盤站上 100 才算',
                 direction: '先觀望\n- 均線糾結',
                 short_plan: '- 觀望：量能不足\n- 再評估：收破 100',
                 long_plan: '',
             },
         } as unknown as Parameters<typeof formatAnalysisForCopy>[0]);
+        expect(text).toContain('- 回答：尚待確認\n  收盤站上 100 才算');
+        expect(text.indexOf('- 回答：')).toBeLessThan(text.indexOf('- 方向：'));
         expect(text).toContain('- 方向：先觀望\n  - 均線糾結');
         expect(text).toContain('- 做空：- 觀望：量能不足\n  - 再評估：收破 100');
     });
@@ -101,6 +104,7 @@ describe('chart-ai helpers & record API client', () => {
             custom_prompt: '回測可進場嗎？',
             summary: {
                 bias: 'bullish',
+                answer: '可以，但要先收回 **25,100** 上方。',
                 direction: '守穩 **25,080** 偏多',
                 short_plan: '跌破 **25,050** 轉弱',
                 long_plan: '回測 **25,100** 偏多，停損 **25,060**',
@@ -122,6 +126,7 @@ describe('chart-ai helpers & record API client', () => {
         expect(md).toContain('- 時間：2026/12/14 15:30');
         expect(md).toContain('- 當時報價：25,120 (+0.85%)');
         expect(md).toContain('- 提問：回測可進場嗎？');
+        expect(md).toContain('## 提問回答\n\n可以，但要先收回 **25,100** 上方。\n\n## 判讀重點');
         expect(md.indexOf('- 做多：')).toBeLessThan(md.indexOf('- 做空：'));
         expect(md).toContain('0.382 25,123.6 · 0.5 25,100 · 0.618 25,076.4');
         expect(md).toContain('## 詳細分析\n\n補充：量能溫和放大。');

@@ -2085,3 +2085,33 @@ def test_monthly_interval_is_not_intraday():
     req = ChartAnalysisRequest(symbol="2330", interval="1M", candles=candles)
     _, prompt = build_chart_prompt(req, now=0)
     assert "尚未收完，現價為暫時值" not in prompt
+
+
+def test_custom_prompt_requests_a_separate_answer_field():
+    with_question = ChartAnalysisRequest(**_sample_payload(provider="codex", custom_prompt="這波突破有效嗎？"))
+    _, user_prompt = build_chart_prompt(with_question)
+    assert '"answer"' in user_prompt
+    assert "answer 欄位直接回答" in user_prompt
+    assert "濃縮融入" not in user_prompt
+
+    without_question = ChartAnalysisRequest(**_sample_payload(provider="codex"))
+    _, plain_prompt = build_chart_prompt(without_question)
+    assert '"answer"' not in plain_prompt
+
+
+def test_summary_keeps_a_bounded_answer(tmp_path):
+    raw = dict(
+        bias="bullish", direction="偏多", long_plan="守 **100**", short_plan="觀望",
+        answer="尚待確認：收盤站上 **101** 才算突破。" + "x" * 1000,
+    )
+    summary, _ = extract_structured_summary(json.dumps(raw))
+    assert summary["answer"].startswith("尚待確認")
+    assert len(summary["answer"]) == 400
+
+    blank, _ = extract_structured_summary(json.dumps(dict(raw, answer="  ")))
+    assert "answer" not in blank
+
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "answer.db"))
+    req = ChartAnalysisRequest(**_sample_payload(provider="codex"))
+    record = store.save_from_exchange(req, dict(provider="codex", summary=summary))
+    assert store.get(record["id"])["summary"]["answer"] == summary["answer"]

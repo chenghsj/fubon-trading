@@ -264,6 +264,14 @@ export function ChartAiSummaryView({
 
     return (
         <>
+            {summary.answer && (
+                <div className={styles.fibCard} data-testid="chart-ai-answer">
+                    <div className={styles.fibCardTitle}>提問回答</div>
+                    <div className={styles.briefContent}>
+                        <Markdown remarkPlugins={[remarkGfm]} disallowedElements={MARKDOWN_DISALLOWED} components={MARKDOWN_COMPONENTS}>{summary.answer}</Markdown>
+                    </div>
+                </div>
+            )}
             {summary.levels !== undefined || summary.long_target || summary.short_target ? (
                 <>
                     <div className={styles.fibCard} data-testid="chart-ai-summary">

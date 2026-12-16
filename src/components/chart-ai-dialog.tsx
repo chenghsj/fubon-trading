@@ -200,11 +200,11 @@ export function ChartAiWorkspace({
     const resultRef = useRef(result);
     resultRef.current = result;
 
-    const applyFibProposal = useCallback((fib: ChartAiFibProposal) => {
+    const applyFibProposal = useCallback((fib: ChartAiFibProposal, appliedNote = '') => {
         const ok = onApplyFibRef.current?.(fib) ?? false;
         setFibStatus(
             ok
-                ? { kind: 'applied', text: '已於圖表畫出 AI 費波那契（已自動鎖定，可解鎖微調或按 Cmd/Ctrl+Z 復原）' }
+                ? { kind: 'applied', text: `已於圖表畫出 AI 費波那契（已自動鎖定，可解鎖微調或按 Cmd/Ctrl+Z 復原）${appliedNote}` }
                 : { kind: 'warn', text: '畫圖物件已達上限，請先刪除部分畫線後再套用。' },
         );
     }, []);
@@ -469,6 +469,19 @@ export function ChartAiWorkspace({
             }
         }
     }, [applyFibProposal, contextKey, customPrompt, hasBars, prefs, providersResp]);
+
+    // Every analysis already proposes a Fibonacci swing: draw that one instead of paying for
+    // another AI call, unless the user typed a new question that the current result never saw.
+    const handleAiFib = () => {
+        const typed = customPrompt.trim();
+        const askedBefore = (liveMetaRef.current?.custom_prompt ?? '').trim();
+        const fib = result?.fib_retracement;
+        if (fib && (!typed || typed === askedBefore)) {
+            applyFibProposal(fib, '。沿用目前的分析結果，要依最新 K 線重新判斷請按「開始分析」。');
+            return;
+        }
+        void runAnalysis(undefined, undefined, { applyFibOnSuccess: true });
+    };
 
     const runAnalysisRef = useRef(runAnalysis);
     runAnalysisRef.current = runAnalysis;
@@ -921,18 +934,7 @@ export function ChartAiWorkspace({
                                 className={styles.fibActionBtn}
                                 disabled={!hasBars || analyzing}
                                 title="請 AI 辨識目前畫面波段並自動畫出費波那契回撤"
-                                onClick={() => {
-                                    void runAnalysis(
-                                        {
-                                            focus: 'structure',
-                                            customPrompt:
-                                                customPrompt.trim()
-                                                || '請針對目前畫面最具代表性的波段，標示費波那契回撤起訖點。',
-                                        },
-                                        undefined,
-                                        { applyFibOnSuccess: true },
-                                    );
-                                }}
+                                onClick={handleAiFib}
                             >
                                 <ChartNoAxesGantt size={12} aria-hidden />
                                 AI 畫費波那契

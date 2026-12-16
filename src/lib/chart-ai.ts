@@ -119,6 +119,8 @@ export interface ChartAnalysisRequest {
 const indentLines = (text: string) => text.replace(/\n/g, '\n  ');
 
 export interface ChartAiSummary {
+    /** Direct reply to the user's optional question; absent when none was asked. */
+    answer?: string;
     levels?: ChartLevel[];
     long_target?: string;
     short_target?: string;
@@ -349,6 +351,7 @@ export function formatAnalysisForCopy(result: ChartAnalysisResponse): string {
     const lines: string[] = [];
     const s = result.summary;
     if (s) {
+        if (s.answer) lines.push(`- 回答：${indentLines(s.answer)}`);
         lines.push(`- 方向：${indentLines(s.direction)}`);
         if (s.bias === 'bearish') {
             if (s.short_plan) lines.push(`- 做空：${indentLines(s.short_plan)}`);
@@ -469,6 +472,9 @@ export function formatAnalysisRecordMarkdown(args: FormatAnalysisRecordMarkdownA
     }
 
     if (args.summary) {
+        if (args.summary.answer) {
+            lines.push('', '## 提問回答', '', args.summary.answer);
+        }
         lines.push('', '## 判讀重點', `- 方向：${indentLines(args.summary.direction)}`);
         if (args.summary.bias === 'bearish') {
             if (args.summary.short_plan) lines.push(`- 做空：${indentLines(args.summary.short_plan)}`);
