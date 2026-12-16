@@ -1486,6 +1486,11 @@ export function ChartObjectList({ api }: { api: ChartDrawingsApi }) {
                             onClick={() => api.setAiGroupFlag('locked', !locked)}>
                             {locked ? <Lock size={12} /> : <LockOpen size={12} />}
                         </Button>
+                        <Button size="compact-icon" variant="ghost" className={styles.iconBtn}
+                            aria-label="刪除整組 AI 價位" title="刪除整組 AI 價位（可復原）"
+                            onClick={() => api.setAiLevels(null)}>
+                            <Trash2 size={12} />
+                        </Button>
                     </div>
                 )}
                 {ordered.length === 0 && <div className={styles.empty}>這個商品還沒有畫圖物件。從左側工具列選一個工具開始畫。</div>}
@@ -1596,8 +1601,8 @@ export function ChartObjectList({ api }: { api: ChartDrawingsApi }) {
                             <Button size="compact-icon" variant="ghost"
                                 className={styles.iconBtn}
                                 aria-label={`刪除 ${drawingLabel(d)}`}
-                                disabled={d.locked}
-                                style={d.locked ? { opacity: 0.35 } : undefined}
+                                disabled={d.locked && !d.aiLevel}
+                                style={d.locked && !d.aiLevel ? { opacity: 0.35 } : undefined}
                                 onClick={(e) => {
                                     e.stopPropagation();
                                     api.removeOne(d.id);

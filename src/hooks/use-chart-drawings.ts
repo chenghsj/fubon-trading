@@ -1692,8 +1692,10 @@ export function useChartDrawings(opts: {
     const removeOne = useCallback(
         (id: string) => {
             const { symbolKey: key, drawings: list } = stateRef.current;
-            if (list.find((d) => d.id === id)?.locked) return;
-            tx(() => removeDrawings(key, [id]));
+            // AI 價位預設鎖定是為了防止誤拖，物件列表的刪除仍要能用；其他鎖定物件不放行。
+            const target = list.find((d) => d.id === id);
+            if (target?.locked && !target.aiLevel) return;
+            tx(() => removeDrawings(key, [id], { includeLocked: target?.aiLevel }));
             setSelectedIds((cur) => cur.filter((x) => x !== id));
         },
         [tx],
