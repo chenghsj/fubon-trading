@@ -17,6 +17,7 @@
 
 import { CASH_CREDIT, normalizeFlashCredit, type FlashCredit } from './flash-account';
 import { creditLabel, ODD_LOT_MAX_SHARES } from './odd-lot';
+import { isFubonBroker } from './fubon-support';
 import { FUTURES_OCTYPES, octypeLabel, ORDER_TYPES } from './order-conditions';
 import type { FuturesOCType, OrderType } from './types/order';
 
@@ -135,6 +136,7 @@ function lotText(s: ChartOrderSettings, market: ChartOrderMarket): string {
 
 /** 停損停利觸發後怎麼送（沿用觸價引擎的既有行為）。 */
 export function chartExitText(s: ChartOrderSettings, market: ChartOrderMarket): string {
+    if (isFubonBroker()) return '建立富邦券商條件單，點價後在確認視窗選擇送法';
     if (market === 'S' && s.lot === 'IntradayOdd') return '觸發後以漲跌停價送零股限價 ROD';
     if (market === 'F') return `觸發後以市價送出${s.octype === 'Auto' ? '' : `（${octypeLabel(s.octype)}）`}`;
     if (chartExitBlocked(s, market)) return '停用：觸發後只能以現股送出，信用條件不是現股';

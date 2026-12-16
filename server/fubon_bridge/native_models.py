@@ -75,7 +75,7 @@ class NativeTrigger(BaseModel):
 
 class NativeAction(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
-    operation: Literal['condition_create','condition_tpsl','trail_create','condition_cancel','batch_place','dualleg_place']
+    operation: Literal['condition_create','condition_exit','condition_tpsl','trail_create','condition_cancel','batch_place','dualleg_place']
     account: NativeAccount
     instance_id: str = Field(min_length=1, max_length=64)
     request_id: str = Field(min_length=16, max_length=64, pattern=r'^[A-Za-z0-9_-]+$')
@@ -83,6 +83,8 @@ class NativeAction(BaseModel):
     side: Literal['Buy','Sell'] = 'Buy'
     quantity: StrictInt = Field(default=1, ge=1, le=10_000_000)
     price: float = 0
+    # Market is accepted only by condition_exit; other operations stay limit-only.
+    price_type: Literal['Limit','Market'] = 'Limit'
     time_in_force: Literal['ROD','IOC','FOK'] = 'ROD'
     order_type: Literal['New','Close'] = 'New'
     session: Literal['regular','afterhours'] = 'regular'
@@ -100,6 +102,8 @@ class NativeAction(BaseModel):
 
     @model_validator(mode='after')
     def combinations(self):
+        if self.price_type != 'Limit' and self.operation != 'condition_exit':
+            raise ValueError('此操作僅支援限價')
         if self.operation == 'condition_cancel':
             if not self.guid:
                 raise ValueError('請指定條件單號')
@@ -118,6 +122,9 @@ class NativeAction(BaseModel):
             raise ValueError('請填寫商品與正確有效日期')
         if (self.end-self.start).days > 89:
             raise ValueError('條件單有效期間不可超過90日')
+        if self.operation == 'condition_exit':
+            self._validate_exit()
+            return self
         if self.price <= 0:
             raise ValueError('委託限價須大於零')
         if self.operation.startswith('condition_') and not self.triggers:
@@ -130,6 +137,28 @@ class NativeAction(BaseModel):
             if self.account.account_type == 'F' and (self.session != 'regular' or self.trail_ticks is None):
                 raise ValueError('期貨移動鎖利僅支援日盤，須填寫追蹤檔數')
         return self
+
+    def _validate_exit(self):
+        """Stop-loss / take-profit for a position that already exists."""
+        if len(self.triggers) != 1 or self.triggers[0].trigger != 'MatchedPrice' \
+                or self.triggers[0].comparison not in {'GreaterThanOrEqual','LessThanOrEqual'}:
+            raise ValueError('停損停利須為單一成交價條件（≥ 或 ≤）')
+        if self.price_type == 'Market' and self.price != 0:
+            raise ValueError('市價出場不可填委託價格')
+        if self.price_type == 'Limit' and self.price <= 0:
+            raise ValueError('委託限價須大於零')
+        if self.stop_loss is not None or self.take_profit is not None:
+            raise ValueError('停損停利觸發價請填在觸發條件')
+        if self.account.account_type == 'F':
+            if self.order_type != 'Close':
+                raise ValueError('期貨停損停利僅能以平倉送出')
+            if self.time_in_force != ('IOC' if self.price_type == 'Market' else 'ROD'):
+                raise ValueError('期貨停損停利：範圍市價須為 IOC，限價須為 ROD')
+        else:
+            if self.side != 'Sell':
+                raise ValueError('股票停損停利僅支援賣出現股庫存')
+            if self.session != 'regular' or self.time_in_force != 'ROD':
+                raise ValueError('股票停損停利僅支援日盤 ROD')
 
 
 class IndexLease(BaseModel):

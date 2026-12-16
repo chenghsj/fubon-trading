@@ -65,6 +65,8 @@ import { todayStr } from './utils/date';
 
 export interface ServerInfo {
     native_panel_api?: number;
+    /** 富邦 bridge 支援 K 線圖券商停損停利（condition_exit） */
+    native_condition_exit?: number;
     broker?: string;
     mode?: 'demo' | 'paper' | 'sandbox' | 'live';
     connected?: boolean;

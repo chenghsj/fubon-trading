@@ -1,3 +1,5 @@
+import { isFubonBroker } from '../lib/fubon-support';
+import { setExitNoConfirm, useExitNoConfirm } from '../lib/broker-exit-prefs';
 import { Button } from '@/components/ui/button';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
 import { Input } from '@/components/ui/input';
@@ -71,6 +73,8 @@ export interface OrderSettingsLayout {
     };
     /** read-only 停損停利 behaviour row */
     exitText?: string;
+    /** 富邦券商停損停利：點價後是否略過確認視窗（所有圖表共用） */
+    exitNoConfirm?: { on: boolean; onToggle: (on: boolean) => void };
     /** tooltip of 設為預設 */
     defaultNote: string;
     /** accessible name prefix of the quantity input */
@@ -244,6 +248,7 @@ export function ChartOrderButton({
 }) {
     const rows = chartOrderRows(market, settings.lot);
     const label = chartOrderChipLabel(settings, market);
+    const exitNoConfirm = useExitNoConfirm();
     return (
         <OrderSettingsButton
             market={market}
@@ -262,6 +267,7 @@ export function ChartOrderButton({
                 orderType: rows.orderType,
                 octype: rows.octype,
                 exitText: chartExitText(settings, market),
+                ...(isFubonBroker() ? { exitNoConfirm: { on: exitNoConfirm, onToggle: setExitNoConfirm } } : {}),
                 ...(credit ? { credit } : {}),
                 defaultNote: `新開的${market === 'F' ? '期貨' : '股票'}圖表使用這組設定（不含帳號）`,
                 qtyLabel: '圖表下單數量',
@@ -436,6 +442,22 @@ export function OrderSettingsPanel({
                 <div className={styles.row}>
                     <span className={styles.label}>停損停利</span>
                     <span className={styles.info}>{layout.exitText}</span>
+                </div>
+            )}
+            {layout.exitNoConfirm && (
+                <div className={styles.row}>
+                    <span className={styles.label}>免確認</span>
+                    <div className={styles.seg} role='group' aria-label='停損停利免確認'
+                        title='開啟後，Sandbox 與正式模式點價即送出市價條件單（7 天）。所有圖表共用；取消請到「富邦智慧條件單」面板'>
+                        {([[true, '開'], [false, '關']] as const).map(([on, text]) => (
+                            <Button size="compact" variant="outline" key={text} type='button' className={styles.segBtn[layout.exitNoConfirm!.on === on ? 'on' : 'off']}
+                                aria-pressed={layout.exitNoConfirm!.on === on}
+                                onClick={() => { if (layout.exitNoConfirm!.on !== on) layout.exitNoConfirm!.onToggle(on); }}>
+                                {text}
+                            </Button>
+                        ))}
+                    </div>
+                    <span className={styles.rowNote}>{layout.exitNoConfirm.on ? '點價即送出，含正式模式' : '點價後先確認'}</span>
                 </div>
             )}
             <div className={styles.summary} data-testid='order-settings-summary'>{summary}</div>

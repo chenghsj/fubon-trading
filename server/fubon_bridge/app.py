@@ -286,7 +286,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
 
     @app.get("/api/v1/info")
     def info():
-        return dict(name="Fubon Trading", version="0.1.0", broker="fubon", sdk_version="2.5.0", native_panel_api=1,
+        return dict(name="Fubon Trading", version="0.1.0", broker="fubon", sdk_version="2.5.0", native_panel_api=1, native_condition_exit=1,
             description="Independent fork of Shioaji Pro; Fubon Neo local adapter",
             protocols=["http", "sse"], simulation=cfg.mode != "live", mode=cfg.mode,
             instance_id=broker.instance_id, connected=cfg.mode == "demo" or bool(broker.sdk and not broker.error),

@@ -41,7 +41,7 @@ export async function submitNativeAction(body:Record<string,unknown>,mode:string
     const riskCheck=()=>{
         if(body.operation==='condition_cancel')return;
         const quantities=body.operation==='batch_place'?(body.legs as {quantity:number}[]).map(row=>row.quantity):[Number(body.quantity??0)];
-        for(const quantity of quantities){const reason=checkOrderAllowed(account.account_type==='S'?quantity/1000:quantity);if(reason)throw Object.assign(new Error(reason),{nativeNotDispatched:true});}
+        for(const quantity of quantities){const reason=checkOrderAllowed(account.account_type==='S'?quantity/1000:quantity,undefined,{exit:body.operation==='condition_exit'});if(reason)throw Object.assign(new Error(reason),{nativeNotDispatched:true});}
     };
     return navigator.locks.request(`native-broker:${key}`,{ifAvailable:true},async lock=>{
         if(!lock)throw new Error('另一個視窗正在送出此帳戶的請求，請等待券商回覆');
