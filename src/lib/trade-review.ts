@@ -266,6 +266,8 @@ export interface DailyTradeSummaryRequestPayload {
     include_market_context: boolean;
     refresh?: boolean;
     fee_per_lot?: number;
+    fee_micro_per_lot?: number;
+    fee_stock_per_lot?: number;
     tax_rate_pct?: number;
 }
 
@@ -281,6 +283,8 @@ export interface TradeReviewRequestPayload {
     effort: ChartAiEffort;
     save: boolean;
     fee_per_lot?: number;
+    fee_micro_per_lot?: number;
+    fee_stock_per_lot?: number;
     tax_rate_pct?: number;
 }
 

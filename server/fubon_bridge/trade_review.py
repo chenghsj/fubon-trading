@@ -10,7 +10,7 @@ import math
 import re
 import threading
 import time
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, NamedTuple
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -102,7 +102,10 @@ class DailyTradeSummaryRequest(BaseModel):
     include_market_context: bool = True
     refresh: bool = False
     # 期貨費稅估算設定：每口來回手續費（元）與單邊期交稅率（%）；不帶時沿用平倉紀錄加總
+    # 微台與股期可各自指定手續費，未指定或其他商品用 fee_per_lot
     fee_per_lot: float | None = Field(default=None, ge=0, le=100_000)
+    fee_micro_per_lot: float | None = Field(default=None, ge=0, le=100_000)
+    fee_stock_per_lot: float | None = Field(default=None, ge=0, le=100_000)
     tax_rate_pct: float | None = Field(default=None, ge=0, le=1)
 
 
@@ -120,7 +123,10 @@ class TradeReviewRequest(BaseModel):
     effort: Literal["low", "medium", "high", "xhigh"] = "low"
     save: bool = True
     # 期貨費稅估算設定：每口來回手續費（元）與單邊期交稅率（%）；不帶時沿用平倉紀錄加總
+    # 微台與股期可各自指定手續費，未指定或其他商品用 fee_per_lot
     fee_per_lot: float | None = Field(default=None, ge=0, le=100_000)
+    fee_micro_per_lot: float | None = Field(default=None, ge=0, le=100_000)
+    fee_stock_per_lot: float | None = Field(default=None, ge=0, le=100_000)
     tax_rate_pct: float | None = Field(default=None, ge=0, le=1)
 
     @field_validator("model")
@@ -367,6 +373,21 @@ def _infer_multiplier(
     return None
 
 
+def _futures_fee_class(
+    code: str, catalog: dict[str, Any], future_products: dict[str, Any] | None
+) -> Literal["micro", "stock", "other"]:
+    roots = _candidate_fut_roots(code)
+    if "TMF" in roots:
+        return "micro"
+    kind = catalog.get(code, {}).get("underlying_kind")
+    for root in roots:
+        product = (future_products or {}).get(root)
+        if isinstance(product, dict) and product.get("contractType"):
+            kind = product["contractType"]
+            break
+    return "stock" if kind == "S" else "other"
+
+
 def _session_bucket(fill: dict[str, Any]) -> int:
     """Order fills within a calendar date: afterhours early morning <13:00 (0) -> regular (1) -> afterhours evening >=13:00 (2)."""
     time_str = str(fill.get("time") or "")
@@ -396,6 +417,18 @@ def _multi_day_sort_key(fill: dict[str, Any]) -> tuple[str, int, str, str]:
         str(fill.get("time") or ""),
         str(fill.get("id", "")),
     )
+
+
+def _fubon_fill_day(fill: dict[str, Any]) -> str:
+    """The date Fubon files a fill under: a night session belongs to the day it opened."""
+    value = str(fill.get("date") or "")
+    if fill.get("session") == "afterhours" and _session_bucket(fill) == 0:
+        try:
+            day = Date.fromisoformat(value)
+        except ValueError:
+            return value
+        return (day - timedelta(days=1)).isoformat()
+    return value
 
 
 def _format_fill_at(fill: dict[str, Any]) -> str:
@@ -469,8 +502,13 @@ def _match_fifo_round_trips(
     sort_key: Callable[[dict[str, Any]], Any] = _session_sort_key,
     skip_unmatched_close: bool = False,
     unmatched_closes: list[tuple[dict[str, Any], float]] | None = None,
+    same_day_first: bool = False,
 ) -> tuple[list[dict[str, Any]], int, float, float]:
-    """Match opposing fills per (account_key, code) using FIFO."""
+    """Match opposing fills per (account_key, code) using FIFO.
+
+    With ``same_day_first`` a fill closes the oldest position opened on its own Fubon
+    day before any older one, so a stale open from an earlier day cannot shift the pairs.
+    """
     queues: dict[tuple[str, str, int], deque[dict[str, Any]]] = defaultdict(deque)
     round_trips: list[dict[str, Any]] = []
     unmatched_close_lots = 0.0
@@ -490,7 +528,11 @@ def _match_fifo_round_trips(
         q = queues[(*key, -sign)]
 
         while remaining > 1e-9 and q and not (skip_unmatched_close and octype == "New"):
-            head = q[0]
+            head_index = 0
+            if same_day_first:
+                fill_day = _fubon_fill_day(fill)
+                head_index = next((i for i, lot in enumerate(q) if _fubon_fill_day(lot["fill"]) == fill_day), 0)
+            head = q[head_index]
             matched = min(remaining, head["remaining"])
             direction = "long" if head["sign"] > 0 else "short"
             entry_price = head["price"]
@@ -540,6 +582,7 @@ def _match_fifo_round_trips(
                     "entry_price": entry_price,
                     "exit_price": exit_price,
                     "multiplier": mult,
+                    "fee_class": _futures_fee_class(key[1], catalog, future_products),
                     "points": round(points, 4),
                     "holding_minutes": holding_min,
                     "estimated_gross_pnl": round(gross, 2) if gross is not None else None,
@@ -554,7 +597,7 @@ def _match_fifo_round_trips(
             remaining -= matched
             head["remaining"] -= matched
             if head["remaining"] <= 1e-9:
-                q.popleft()
+                del q[head_index]
 
         if remaining > 1e-9:
             if skip_unmatched_close and octype in {"Close", "Cover"}:
@@ -597,12 +640,25 @@ def _compute_round_trips(
     return round_trips, unmatched_count
 
 
-def _futopt_cost(fee_per_lot: float | None, tax_rate_pct: float | None) -> tuple[float, float] | None:
-    return (fee_per_lot, tax_rate_pct) if fee_per_lot is not None and tax_rate_pct is not None else None
+class _FutoptCost(NamedTuple):
+    fee_per_lot: float
+    tax_rate_pct: float
+    fee_micro_per_lot: float | None = None
+    fee_stock_per_lot: float | None = None
+
+    def fee_for(self, fee_class: str | None) -> float:
+        specific = {"micro": self.fee_micro_per_lot, "stock": self.fee_stock_per_lot}.get(fee_class or "")
+        return self.fee_per_lot if specific is None else specific
+
+
+def _futopt_cost(req: Any) -> _FutoptCost | None:
+    if req.fee_per_lot is None or req.tax_rate_pct is None:
+        return None
+    return _FutoptCost(req.fee_per_lot, req.tax_rate_pct, req.fee_micro_per_lot, req.fee_stock_per_lot)
 
 
 def _apply_futopt_cost(
-    round_trips: list[dict[str, Any]], cost: tuple[float, float]
+    round_trips: list[dict[str, Any]], cost: _FutoptCost
 ) -> tuple[float | None, float | None]:
     """Set fee/tax on futures round trips and return the totals.
 
@@ -610,7 +666,6 @@ def _apply_futopt_cost(
     rounded per lot. Any segment that cannot be costed (options, unknown multiplier)
     leaves both totals unknown.
     """
-    fee_per_lot, tax_rate_pct = cost
     complete = bool(round_trips)
     for rt in round_trips:
         mult = rt.get("multiplier")
@@ -619,9 +674,9 @@ def _apply_futopt_cost(
             complete = False
             continue
         per_lot_tax = sum(
-            math.floor(price * mult * tax_rate_pct / 100.0 + 0.5) for price in (rt["entry_price"], rt["exit_price"])
+            math.floor(price * mult * cost.tax_rate_pct / 100.0 + 0.5) for price in (rt["entry_price"], rt["exit_price"])
         )
-        rt["fee"] = round(fee_per_lot * rt["quantity"], 2)
+        rt["fee"] = round(cost.fee_for(rt.get("fee_class")) * rt["quantity"], 2)
         rt["tax"] = round(per_lot_tax * rt["quantity"], 2)
     if not complete:
         return None, None
@@ -634,7 +689,7 @@ def match_futopt_range_pnl(
     catalog: dict[str, Any],
     future_products: dict[str, Any] | None = None,
     unmatched_lookback: list[dict[str, Any]] | None = None,
-    cost: tuple[float, float] | None = None,
+    cost: _FutoptCost | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Compute multi-day FIFO round-trip P&L and aggregate close-record fees/taxes for futopt.
 
@@ -651,6 +706,7 @@ def match_futopt_range_pnl(
         sort_key=_multi_day_sort_key,
         skip_unmatched_close=True,
         unmatched_closes=unmatched_closes,
+        same_day_first=True,
     )
     round_trips = [rt for rt in round_trips if not rt["exit_lookback"]]
     if unmatched_lookback is not None:
@@ -739,7 +795,7 @@ def _build_metrics(
     positions: list[dict[str, Any]],
     equities: list[dict[str, Any]],
     paper_overviews: list[dict[str, Any]],
-    cost: tuple[float, float] | None = None,
+    cost: _FutoptCost | None = None,
 ) -> dict[str, Any]:
     order_count = len(orders)
     filled_order_count = sum(1 for o in orders if o.get("status") == "Filled")
@@ -2340,8 +2396,7 @@ class TradeReviewService:
             target_date.isoformat(),
             acct_key_filter,
             req.include_market_context,
-            req.fee_per_lot,
-            req.tax_rate_pct,
+            _futopt_cost(req),
         )
         if not req.refresh:
             with self._cache_lock:
@@ -2385,7 +2440,7 @@ class TradeReviewService:
             positions=raw_data["positions"],
             equities=raw_data["equities"],
             paper_overviews=raw_data.get("paper_overviews", []),
-            cost=_futopt_cost(req.fee_per_lot, req.tax_rate_pct) if req.source == "broker" else None,
+            cost=_futopt_cost(req) if req.source == "broker" else None,
         )
 
         warnings = list(raw_data["warnings"])
@@ -2446,6 +2501,8 @@ class TradeReviewService:
             include_market_context=req.include_market_context,
             refresh=False,
             fee_per_lot=req.fee_per_lot,
+            fee_micro_per_lot=req.fee_micro_per_lot,
+            fee_stock_per_lot=req.fee_stock_per_lot,
             tax_rate_pct=req.tax_rate_pct,
         )
         snapshot = await asyncio.to_thread(self.daily_summary, summary_req)

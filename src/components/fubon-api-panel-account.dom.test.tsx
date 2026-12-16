@@ -92,10 +92,10 @@ it('配對損益帶入費稅設定，改手續費後自動重查', async () => {
     queryNative.mockReset().mockResolvedValue(result);
     render(<FubonAccountQuery tab={4} />);
     await waitFor(() => expect(queryNative).toHaveBeenCalledTimes(1), { timeout: 2000 });
-    expect(queryNative.mock.calls[0]![0]).toMatchObject({ fee_per_lot: 28, tax_rate_pct: 0.002 });
-    const fee = screen.getByLabelText('手續費（元／口，來回）');
-    fireEvent.change(fee, { target: { value: '40' } });
+    expect(queryNative.mock.calls[0]![0]).toMatchObject({ fee_micro_per_lot: 28, fee_stock_per_lot: 40, fee_per_lot: 28, tax_rate_pct: 0.002 });
+    const fee = screen.getByLabelText('股期手續費（元／口，來回）');
+    fireEvent.change(fee, { target: { value: '36' } });
     fireEvent.blur(fee);
     await waitFor(() => expect(queryNative).toHaveBeenCalledTimes(2), { timeout: 2000 });
-    expect(queryNative.mock.calls[1]![0]).toMatchObject({ fee_per_lot: 40, tax_rate_pct: 0.002 });
+    expect(queryNative.mock.calls[1]![0]).toMatchObject({ fee_micro_per_lot: 28, fee_stock_per_lot: 36, fee_per_lot: 28, tax_rate_pct: 0.002 });
 });

@@ -3,7 +3,9 @@ import { DEFAULT_FUTURES_COST, setFuturesCost, useFuturesCost, type FuturesCost 
 import * as s from './fubon-api-panel.css';
 
 const fields: { key: keyof FuturesCost; label: string }[] = [
-    { key: 'fee_per_lot', label: '手續費（元／口，來回）' },
+    { key: 'fee_micro_per_lot', label: '微台手續費（元／口，來回）' },
+    { key: 'fee_stock_per_lot', label: '股期手續費（元／口，來回）' },
+    { key: 'fee_per_lot', label: '其他期貨手續費（元／口，來回）' },
     { key: 'tax_rate_pct', label: '期交稅率（%，單邊）' },
 ];
 

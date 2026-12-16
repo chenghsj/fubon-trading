@@ -785,7 +785,7 @@ class NativePanels:
         with self.broker.lock:
             catalog = deepcopy(self.broker.catalog)
         unmatched_lookback: list[dict[str, Any]] = []
-        cost = _futopt_cost(q.fee_per_lot, q.tax_rate_pct)
+        cost = _futopt_cost(q)
         summary, rows = match_futopt_range_pnl(list(deduped.values()), close_records, catalog,
                                                future_products=future_products, unmatched_lookback=unmatched_lookback,
                                                cost=cost)
@@ -797,11 +797,11 @@ class NativePanels:
         source_parts.append(f'平倉紀錄 {len(close_records)} 筆')
         night_tag = f'（已納入進行中夜盤帳務日 {effective_end.isoformat()}）' if include_active_night else ''
         fee_note = (
-            f'費稅依設定估算：手續費每口來回 {cost[0]:g} 元、期交稅單邊 {cost[1]:g}%，只計已配對的期貨段。'
+            f'費稅依設定估算：手續費每口來回微台 {cost.fee_for("micro"):g} 元、股期 {cost.fee_for("stock"):g} 元、其他期貨 {cost.fee_for("other"):g} 元，期交稅單邊 {cost.tax_rate_pct:g}%，只計已配對的期貨段。'
             if cost else '費稅取自平倉紀錄（通常僅含平倉單邊費稅）。'
         )
         note = (
-            '富邦期權 API 未提供歷史區間逐筆已實現損益；此表以區間內成交明細 FIFO 配對與官方契約乘數估算毛利，'
+            '富邦期權 API 未提供歷史區間逐筆已實現損益；此表以成交明細配對（平倉先配當日開倉、不足再依序配先前留倉）與官方契約乘數估算毛利，'
             f'{fee_note}夜盤跨午夜成交（00:00～05:00）已自動換算為實際台北日期（開盤日 +1 日）並依實際時間配對與排序{night_tag}。'
             f'來源：{"、".join(source_parts)}。今日官方正確總損益請查「期權當日損益／權益」。'
         )
