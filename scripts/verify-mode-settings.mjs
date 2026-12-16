@@ -300,7 +300,7 @@ entry.main()
     } else await unlock(true);
     const initial = await settings(); expect(initial.mode).toBe('paper'); expect(initial.live_enabled).toBe(false);
     await page.evaluate(() => {
-        localStorage.setItem('fubon.costs.v1', JSON.stringify({ fees: { TMF: { statement: { perSide: 12, updatedAt: '2026-11-16T00:00:00Z' } } } }));
+        localStorage.setItem('fubon.costs.v2', JSON.stringify({ fees: { TMF: { statement: { perSide: 12, updatedAt: '2026-11-16T00:00:00Z' } } } }));
         localStorage.setItem('sj-pro-risk', JSON.stringify({ enabled: false, locked: false, confirmManualOrders: false }));
     });
     const seeded = await qa({ seed: true }); expect(seeded.ledger.orders).toHaveLength(2); expect(seeded.ledger.positions).toEqual([]);
@@ -349,7 +349,7 @@ entry.main()
     await switchMode('展示模式', 'demo'); await switchMode('Paper 模擬交易', 'paper');
     const restored = await qa(); expect(restored.ledger.orders).toHaveLength(5); expect(restored.ledger.positions).toEqual([]);
     expect(restored.evidence).toBe('preserve research');
-    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('fubon.costs.v1')).fees.TMF.statement.perSide)).toBe(12);
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('fubon.costs.v2')).fees.TMF.statement.perSide)).toBe(12);
     scenarios.push('real CLI restarts paper/demo/paper; instance changes, old session 401, re-unlock required; paper book/research/fee preserved');
     await switchMode('富邦 Sandbox', 'sandbox'); await qa({ sandboxXpc: true });
     await open(); await select('Paper 模擬交易');

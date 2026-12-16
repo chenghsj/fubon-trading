@@ -317,7 +317,7 @@ uvicorn.run(app, host='127.0.0.1', port=int(os.environ['RESEARCH_API_PORT']), ac
     await panel().getByRole('button', { name: '依對帳單保存費率', exact: true }).click();
     await expect(panel().getByText(/TMF 個人費率：每口單邊 \$12/)).toBeVisible();
     expect(apiWrites.slice(writesBeforeFee)).toEqual([]);
-    const feeProfile = await page.evaluate(() => JSON.parse(localStorage.getItem('fubon.costs.v1')).fees);
+    const feeProfile = await page.evaluate(() => JSON.parse(localStorage.getItem('fubon.costs.v2')).fees);
     expect(feeProfile.TMF.statement).toMatchObject({ perSide: 12 });
     expect(Object.keys(feeProfile)).toEqual(['TMF']);
     await productChoice.click(); await page.getByRole('option', { name: '小台 MXF · 每點 $50', exact: true }).click();

@@ -70,10 +70,35 @@ describe('cost settings store', () => {
         const costs = await import('./costs');
         expect(costs.planFee('MXF')).toEqual({ perSide: 16, source: 'statement' });
         expect(saved.get('fubon.contract-fees.v1')).toBe(legacy);
-        expect(JSON.parse(saved.get('fubon.costs.v1')!).fees.MXF.statement.perSide).toBe(16);
+        expect(JSON.parse(saved.get('fubon.costs.v2')!).fees.MXF.statement.perSide).toBe(16);
         saved.set('fubon.contract-fees.v1', '{}');
         vi.resetModules();
         expect((await import('./costs')).planFee('MXF').perSide).toBe(16);
+    });
+    it('recovers settings saved in the single-slot v1 format of #58, filling gaps from the legacy keys', async () => {
+        const v1 = JSON.stringify({ fees: {
+            TMF: { perSide: 12, source: 'statement', updatedAt: '2026-12-16T12:00:00Z' },
+            MXF: { perSide: 13, source: 'manual', updatedAt: '2026-12-16T12:00:00Z' },
+            TXF: { perSide: 2000, source: 'statement', updatedAt: 'x' },
+        }, taxRate: 0.00003 });
+        saved.set('fubon.costs.v1', v1);
+        // v1 曾以對帳單值蓋掉微台手動值；手動值由舊鍵補回
+        saved.set('fubon.futuresCost.v1', JSON.stringify({ fee_micro_per_lot: 30, fee_stock_per_lot: 40, fee_per_lot: 28, tax_rate_pct: 0.002 }));
+        const costs = await import('./costs');
+        expect(costs.planFee('TMF')).toEqual({ perSide: 12, source: 'statement' });
+        expect(costs.reviewFee('TMF')).toEqual({ perSide: 15, source: 'manual' });
+        expect(costs.reviewFee('MXF')).toEqual({ perSide: 13, source: 'manual' });
+        expect(costs.planFee('MXF')).toEqual({ perSide: 14, source: 'default' });
+        expect(costs.planFee('TXF')).toEqual({ perSide: 14, source: 'default' });
+        expect(costs.reviewTaxRate()).toBe(0.00003);
+        expect(saved.get('fubon.costs.v1')).toBe(v1);
+        expect(JSON.parse(saved.get('fubon.costs.v2')!).fees.TMF).toMatchObject({ statement: { perSide: 12 }, manual: { perSide: 15 } });
+    });
+    it('still migrates the legacy keys when v1 holds nothing usable', async () => {
+        saved.set('fubon.costs.v1', JSON.stringify({ fees: { TMF: { perSide: 'x', source: 'statement' } } }));
+        saved.set('fubon.contract-fees.v1', JSON.stringify({ TMF: { product: 'TMF', feePerSide: 11, source: 'statement', updatedAt: '2026-11-15' } }));
+        const costs = await import('./costs');
+        expect(costs.planFee('TMF')).toEqual({ perSide: 11, source: 'statement' });
     });
     it('keeps statement and trade review fees separate', async () => {
         const costs = await import('./costs');

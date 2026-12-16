@@ -21,7 +21,7 @@ function CostInput({ label, value, onCommit }: { label: string; value: number; o
     const commit = () => {
         if (draft !== null) {
             const next = draft.trim() === '' ? null : Number(draft);
-            // 未改值不寫入，避免把對帳單核對的費率改標成手動
+            // 未改值不寫入，避免把預設值保存成手動費率
             if (next !== value) {
                 // 無效值或無法保存：還原顯示原設定並說明原因
                 try { onCommit(next); setError(''); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }

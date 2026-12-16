@@ -42,8 +42,9 @@ export type CostSettings = {
     reviewTaxRate?: number;
 };
 
-const KEY = 'fubon.costs.v1';
-// 舊版設定（遷移後保留原值，不刪除）
+const KEY = 'fubon.costs.v2';
+// 舊版設定（遷移後保留原值，不刪除）。v1 是 #58 的單一來源格式：{ fees: { TMF: { perSide, source, updatedAt } }, taxRate }
+const V1 = 'fubon.costs.v1';
 const LEGACY_CONTRACT_FEES = 'fubon.contract-fees.v1';
 const LEGACY_FUTURES_COST = 'fubon.futuresCost.v1';
 const LEGACY_ROUND_TRIP_DEFAULT = 28, LEGACY_STOCK_ROUND_TRIP_DEFAULT = 40, LEGACY_TAX_PCT_DEFAULT = 0.002;
@@ -109,13 +110,32 @@ export function migrateLegacyCosts(contractFees: unknown, futuresCost: unknown, 
     return result;
 }
 
+/**
+ * 把 #58 的 v1 設定疊在舊鍵遷移結果上（v1 較新，同欄位以 v1 為準）：
+ * source statement → statement、manual → manual、taxRate → reviewTaxRate。
+ * v1 只有一格，曾讓對帳單值蓋掉手動值；疊加後被蓋掉的手動值可由舊鍵補回。
+ */
+export function overlayV1Costs(base: CostSettings, v1: unknown): CostSettings {
+    if (!v1 || typeof v1 !== 'object') return base;
+    const { fees, taxRate } = v1 as { fees?: unknown; taxRate?: unknown };
+    const result: CostSettings = { ...base, fees: { ...base.fees } };
+    if (fees && typeof fees === 'object') for (const key of FEE_KEYS) {
+        const entry = (fees as Record<string, { perSide?: unknown; source?: unknown; updatedAt?: unknown } | null | undefined>)[key];
+        if (entry?.source !== 'statement' && entry?.source !== 'manual') continue;
+        const saved = parseSaved(entry, entry.source === 'statement' ? MAX_FEE_PER_SIDE : MAX_MANUAL_FEE_PER_SIDE);
+        if (saved) result.fees[key] = { ...result.fees[key], [entry.source]: saved };
+    }
+    if (validTaxRate(taxRate)) result.reviewTaxRate = taxRate;
+    return result;
+}
+
 const listeners = new Set<() => void>();
 let cache: CostSettings | undefined;
 
 function load(): CostSettings {
     const saved = parseSettings(readJson(KEY));
     if (saved) return saved;
-    const migrated = migrateLegacyCosts(readJson(LEGACY_CONTRACT_FEES), readJson(LEGACY_FUTURES_COST));
+    const migrated = overlayV1Costs(migrateLegacyCosts(readJson(LEGACY_CONTRACT_FEES), readJson(LEGACY_FUTURES_COST)), readJson(V1));
     try { localStorage.setItem(KEY, JSON.stringify(migrated)); } catch { /* 下次載入再遷移 */ }
     return migrated;
 }
