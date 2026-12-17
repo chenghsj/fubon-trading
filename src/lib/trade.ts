@@ -658,10 +658,12 @@ export async function placeStockExitByShares(
             if (out.length > 0) {
                 const msg = e instanceof Error ? e.message : String(e);
                 // 只有確定沒送出（mutationNotStarted）才說未送出；否則結果未知
-                throw new Error(orderNotSent(e)
+                // 整張已送出：整筆一律是「結果不確定」，明確標記，不讓訊息裡夾帶的
+                // 原始錯誤文字（例如 NotConnected）被誤判成確定沒送出
+                throw Object.assign(new Error(orderNotSent(e)
                     // mutationNotStarted 也包含券商立即回 Failed（已送達但未成立）
                     ? `整張分單已送出，零股分單未成立（未送出或被券商拒絕）：${msg}`
-                    : `整張分單已送出，零股分單結果未知，請核對委託，勿直接重送：${msg}`);
+                    : `整張分單已送出，零股分單結果未知，請核對委託，勿直接重送：${msg}`), { mutationOutcomeUnknown: true as const });
             }
             throw e;
         }
