@@ -155,3 +155,36 @@ def test_direct_broker_stock_mkp_is_rejected_before_local_or_sdk_execution(mode)
                      dict(account_type='S', broker_id='LOCAL', account_id='PAPER-S'))
     broker.paper.place.assert_not_called()
     broker.sdk.stock.place_order.assert_not_called()
+
+
+def test_order_refused_before_the_sdk_says_not_sent_and_broker_rejection_does_not():
+    from fubon_bridge.broker import OrderNotSent
+    broker = Broker(Config(mode='live', live_enabled=True))
+    broker.sdk = NS(stock=NS(place_order=Mock()))
+    broker.contract = lambda _: contract_from_ticker(dict(symbol='2330'), 'STK')
+    order = dict(action='Buy', price=100, quantity=1, price_type='LMT', order_type='ROD')
+    acct = dict(account_type='S', broker_id='LOCAL', account_id='X')
+    # no market socket: refused here, the SDK never called
+    with pytest.raises(OrderNotSent, match='即時行情未連線'):
+        broker.place(dict(code='2330', security_type='STK'), order, acct)
+    broker.sdk.stock.place_order.assert_not_called()
+    # the broker itself refused: reached the SDK, so a plain rejection
+    broker.connected_sockets.add('stock')
+    broker.raw_account = lambda _: object()
+    broker.sdk.stock.place_order.return_value = NS(is_success=False, message='Symbol Name error', data=None)
+    with pytest.raises(ValueError, match='Symbol Name error') as raised:
+        broker.place(dict(code='2330', security_type='STK'), order, acct)
+    assert not isinstance(raised.value, OrderNotSent)
+
+
+def test_http_order_refusal_carries_not_sent_code(tmp_path):
+    app = create_app(Config(mode='paper', max_quantity=2), passkey_store=PasskeyStore(tmp_path / 'passkeys.db'),
+                     research_store=ResearchStore(tmp_path / 'research.db'))
+    with TestClient(app) as client:
+        client.headers['Authorization'] = 'Bearer ' + app.state.session.issue()
+        response = client.post('/api/v1/order/place_order', json=dict(
+            contract=dict(code='2330', security_type='STK'),
+            stock_order=dict(action='Buy', price=100, quantity=3, price_type='LMT', order_type='ROD',
+                             account=dict(account_type='S', broker_id='LOCAL', account_id='PAPER-S'))))
+        assert response.status_code == 400
+        assert response.json() == {'detail': '超過本機單筆數量上限 2', 'error_code': 'OrderNotSent'}

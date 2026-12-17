@@ -27,6 +27,11 @@ _EMPTY_ORDER_REPLIES = frozenset({"查無資料", "無資料", "無此資料", "
 MUTATION_LOG = logging.getLogger("fubon_bridge.mutations")
 
 
+class OrderNotSent(ValueError):
+    """An order this service refused before calling the SDK: it was certainly not sent."""
+
+
+
 def _masked_trade_id(ident):
     """broker:account:date:seq with only the account's last 3 characters kept."""
     parts = str(ident).split(":")
@@ -1260,15 +1265,19 @@ class Broker:
         The front end may show only the HTTP status; this line explains a
         close or an order that never reached the broker.
         """
+        reached = [False]
         try:
-            return self._place(contract_key, order, account, client_tag=client_tag, paper_cost=paper_cost, strategy_day=strategy_day)
+            return self._place(contract_key, order, account, client_tag=client_tag, paper_cost=paper_cost, strategy_day=strategy_day, reached=reached)
         except ValueError as error:
-            if type(error) is ValueError:
-                MUTATION_LOG.warning("place refused code=%s action=%s qty=%s mode=%s: %s", str(contract_key.get("code", ""))[:24],
-                                     order.get("action"), order.get("quantity"), self.config.mode, error)
-            raise
+            if reached[0] or type(error) is not ValueError:
+                raise
+            MUTATION_LOG.warning("place refused code=%s action=%s qty=%s mode=%s: %s", str(contract_key.get("code", ""))[:24],
+                                 order.get("action"), order.get("quantity"), self.config.mode, error)
+            # refused here, before the SDK was called: certainly not sent
+            raise OrderNotSent(str(error)) from error
 
-    def _place(self, contract_key, order, account, *, client_tag=None, paper_cost=None, strategy_day=None):
+    def _place(self, contract_key, order, account, *, client_tag=None, paper_cost=None, strategy_day=None, reached=None):
+        reached = reached if reached is not None else [False]
         with self.lock:
             if self.transitioning:
                 raise ValueError("交易模式正在切換，請重新解鎖後確認帳戶")
@@ -1331,6 +1340,7 @@ class Broker:
                 obj = Order(**shared, quantity=order["quantity"]*(1000 if lot == "Common" else 1),
                     market_type=getattr(MarketType, {"Common": "Common", "IntradayOdd": "IntradayOdd", "Odd": "Odd"}[lot]),
                     price_type=getattr(PriceType, {"LMT": "Limit", "MKT": "Market"}[order["price_type"]]), order_type=OrderType.Stock)
+                reached[0] = True
                 row = unwrap(self.sdk.stock.place_order(self.raw_account(account), obj))
             else:
                 market = "Option" if kind == "OPT" else "Future"
@@ -1339,6 +1349,7 @@ class Broker:
                 obj = FutOptOrder(**shared, lot=order["quantity"], market_type=getattr(FutOptMarketType, market),
                     price_type=getattr(FutOptPriceType, {"LMT": "Limit", "MKT": "Market", "MKP": "RangeMarket"}[order["price_type"]]),
                     order_type=getattr(FutOptOrderType, {"New": "New", "Cover": "Close", "Auto": "Auto", "DayTrade": "FdayTrade"}[order.get("octype", "Auto")]))
+                reached[0] = True
                 row = unwrap(self.sdk.futopt.place_order(self.raw_account(account), obj))
             trade = self._remember(row, contract, account)
             # A marketable order can be filled before this response exists.

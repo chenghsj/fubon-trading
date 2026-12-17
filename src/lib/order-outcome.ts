@@ -20,6 +20,8 @@ export type OrderErrorKind = 'unknown' | 'not-sent' | 'rejected';
 
 export const OUTCOME_UNKNOWN_CODE = 'OrderOutcomeUnknown';
 export const NOT_CONNECTED_CODE = 'NotConnected';
+/** Fubon bridge: refused before the SDK was called */
+export const ORDER_NOT_SENT_CODE = 'OrderNotSent';
 
 /** 下單類 HTTP 回應錯誤要標記哪一種；非下單錯誤回 null（照原樣處理）。 */
 export function classifyHttpOrderError(
@@ -29,6 +31,7 @@ export function classifyHttpOrderError(
 ): 'unknown' | 'not-sent' | null {
     if (errorCode === OUTCOME_UNKNOWN_CODE || message.includes(OUTCOME_UNKNOWN_CODE)) return 'unknown';
     if (errorCode === NOT_CONNECTED_CODE || message.includes(NOT_CONNECTED_CODE)) return 'not-sent';
+    if (errorCode === ORDER_NOT_SENT_CODE) return 'not-sent';
     if (status === 409) return 'unknown';
     if (status === 503) return 'not-sent';
     if (status >= 500) return 'unknown';

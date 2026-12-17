@@ -29,3 +29,14 @@ it('still prefers a shioaji message, and falls back to the status text', async (
     fetchMock.mockResolvedValueOnce(json(400, {}));
     await expect(apiPost('/api/v1/data/x', {})).rejects.toThrow('400 Bad Request');
 });
+
+it('a bridge refusal marked OrderNotSent is certainly not sent; a plain 400 is not', async () => {
+    const { orderNotSent } = await import('./order-outcome');
+    fetchMock.mockResolvedValueOnce(json(400, { detail: '此商品目前不在交易時段', error_code: 'OrderNotSent' }));
+    const refused = await apiPost('/api/v1/order/place_order', {}).catch((e: unknown) => e);
+    expect((refused as Error).message).toBe('400 此商品目前不在交易時段');
+    expect(orderNotSent(refused)).toBe(true);
+    fetchMock.mockResolvedValueOnce(json(400, { detail: 'Symbol Name error' }));
+    const rejected = await apiPost('/api/v1/order/place_order', {}).catch((e: unknown) => e);
+    expect(orderNotSent(rejected)).toBe(false);
+});

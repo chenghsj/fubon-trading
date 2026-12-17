@@ -223,9 +223,11 @@ async function throwApiError(res: Response, path?: string): Promise<never> {
         const data = (await res.json()) as {
             message?: string;
             details?: unknown;
-            /** the Fubon bridge (FastAPI): {"detail": "..."} */
+            /** the Fubon bridge (FastAPI): {"detail": "...", "error_code"?: "..."} */
             detail?: unknown;
+            error_code?: unknown;
         };
+        if (typeof data.error_code === 'string') errorCode = data.error_code;
         detail =
             data.message ??
             ((typeof data.details === 'string' ? data.details : '')

@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from .broker import MUTATION_LOG, Broker
+from .broker import MUTATION_LOG, Broker, OrderNotSent
 from .config import Config, ROOT
 from .data_dir import data_paths
 from .mapping import now
@@ -267,6 +267,11 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     @app.exception_handler(ValueError)
     async def invalid(_, error):
         return JSONResponse({"detail": str(error)}, status_code=400)
+
+    @app.exception_handler(OrderNotSent)
+    async def not_sent(_, error):
+        # the front end reads error_code: refused before the SDK, certainly not sent
+        return JSONResponse({"detail": str(error), "error_code": "OrderNotSent"}, status_code=400)
 
     @app.exception_handler(FeatureUnavailable)
     async def unsupported_feature(_, error):
@@ -853,7 +858,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         if order.quantity > cfg.max_quantity:
             MUTATION_LOG.warning("place refused code=%s qty=%s mode=%s: over local max %s",
                                  body.contract.code[:24], order.quantity, cfg.mode, cfg.max_quantity)
-            raise ValueError(f"超過本機單筆數量上限 {cfg.max_quantity}")
+            raise OrderNotSent(f"超過本機單筆數量上限 {cfg.max_quantity}")
         account = broker.account(order.account)
         cost=body.paper_cost.model_dump() if body.paper_cost else None
         return broker.place(body.contract.model_dump(),order.model_dump(exclude={"account"}),account,paper_cost=cost)
