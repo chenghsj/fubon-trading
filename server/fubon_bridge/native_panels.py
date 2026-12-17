@@ -20,6 +20,8 @@ from typing import Any
 import httpx
 from fastapi import HTTPException
 
+from .account_rate import ACCOUNT_READS
+from .history_cache import cached_read
 from .feature_errors import FeatureUnavailable
 from .mapping import field, now, unwrap
 from .native_models import NativeQuery
@@ -188,6 +190,11 @@ def result_view(payload, operation, *, note='', source_date=None):
         metadata=meta, note=note)
 
 
+# Fubon documents no row cap for filled_history. Live checks on 2026-12-17 returned
+# 495 and 638 rows in one call, equal to the sum of the bisected halves, so 200 was
+# not a cap. Keep bisection only as a guard for unusually large batches.
+FILLS_BISECT_THRESHOLD = 1000
+
 class NativePanels:
     def __init__(self, broker, attempts=None):
         self.broker = broker
@@ -204,6 +211,7 @@ class NativePanels:
         self.broker.extra_socket_requirements = set()
         self.dto_loader = None  # Injection seam for offline tests; never a request argument.
         self.attempts = attempts
+        # >0 paces account reads through the shared Fubon quota (ACCOUNT_READS); tests set 0.
         self._pacing_seconds = 0.25
 
     def _environment(self):
@@ -407,7 +415,13 @@ class NativePanels:
         return result_view(payload, op, note=note)
 
     def _call_sdk_optional(self, fn, *args, deadline: float | None = None):
+        # Finished days cannot change; skip spending the shared quota on them again.
+        return cached_read(self.broker, fn, args, lambda: self._call_sdk_optional_uncached(fn, *args, deadline=deadline))
+
+    def _call_sdk_optional_uncached(self, fn, *args, deadline: float | None = None):
         for attempt in range(2):
+            if self._pacing_seconds > 0:
+                ACCOUNT_READS.wait()
             with self.broker.lock:
                 result = fn(*args)
             if field(result, 'is_success', False):
@@ -445,7 +459,7 @@ class NativePanels:
         end_d: date,
         *,
         budget: dict[str, Any],
-        bisect_threshold: int = 200,
+        bisect_threshold: int | None = None,
     ) -> tuple[list[Any], bool]:
         deadline = budget.get('deadline')
         raw_data = self._call_sdk_optional(
@@ -457,6 +471,8 @@ class NativePanels:
             deadline=deadline,
         )
         raw = raw_data if isinstance(raw_data, list) else []
+        if bisect_threshold is None:
+            bisect_threshold = FILLS_BISECT_THRESHOLD
         if len(raw) < bisect_threshold:
             return raw, False
         if start_d >= end_d:
@@ -465,13 +481,9 @@ class NativePanels:
             return raw, True
         mid = start_d + timedelta(days=(end_d - start_d).days // 2)
         budget['extra_calls'] = int(budget['extra_calls']) - 2
-        if self._pacing_seconds > 0:
-            time.sleep(self._pacing_seconds)
         left, left_warn = self._fetch_futopt_fills_complete(
             sdk, account, mkt, start_d, mid, budget=budget, bisect_threshold=bisect_threshold
         )
-        if self._pacing_seconds > 0:
-            time.sleep(self._pacing_seconds)
         right, right_warn = self._fetch_futopt_fills_complete(
             sdk, account, mkt, mid + timedelta(days=1), end_d, budget=budget, bisect_threshold=bisect_threshold
         )
@@ -532,15 +544,11 @@ class NativePanels:
             effective_end = q.end
             include_active_night = False
 
-        if self._pacing_seconds > 0:
-            time.sleep(self._pacing_seconds)
         day_raw, day_warn = self._fetch_futopt_fills_complete(
             sdk, account, day_mkt, q.start, q.end, budget=budget
         )
         incomplete_warning = incomplete_warning or day_warn
 
-        if self._pacing_seconds > 0:
-            time.sleep(self._pacing_seconds)
         if include_active_night:
             try:
                 night_raw, night_warn = self._fetch_futopt_fills_complete(
@@ -568,14 +576,10 @@ class NativePanels:
         if has_opt:
             opt_day_mkt = self._constant('FutOptMarketType', 'Option')
             opt_night_mkt = self._constant('FutOptMarketType', 'OptionNight')
-            if self._pacing_seconds > 0:
-                time.sleep(self._pacing_seconds)
             opt_day_raw, opt_day_warn = self._fetch_futopt_fills_complete(
                 sdk, account, opt_day_mkt, q.start, q.end, budget=budget
             )
             incomplete_warning = incomplete_warning or opt_day_warn
-            if self._pacing_seconds > 0:
-                time.sleep(self._pacing_seconds)
             if include_active_night:
                 try:
                     opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
@@ -618,8 +622,6 @@ class NativePanels:
                     if budget['extra_calls'] == 0 or time.monotonic() >= budget['deadline']:
                         break
                     budget['extra_calls'] -= 1
-                    if self._pacing_seconds > 0:
-                        time.sleep(self._pacing_seconds)
                     try:
                         extra, capped = self._fetch_futopt_fills_complete(
                             sdk, account, market, missing_day, missing_day, budget=budget
@@ -663,8 +665,6 @@ class NativePanels:
             if has_opt:
                 markets += [('regular', opt_day_mkt), ('afterhours', opt_night_mkt)]
             for session_name, market in markets:
-                if self._pacing_seconds > 0:
-                    time.sleep(self._pacing_seconds)
                 try:
                     earlier, capped = self._fetch_futopt_fills_complete(
                         sdk, account, market, lookback_start, lookback_end, budget=lookback_budget
