@@ -20,7 +20,9 @@ vi.mock('../account-store', () => ({ getAccountState: () => ({ accounts: [F, S] 
 vi.mock('../account-tradable', () => ({ canTrade: () => true }));
 vi.mock('../account-query', () => ({ createAccountQuery: () => ({ read: (_t: string, a: Account, f: (a: Account) => unknown) => f(a) }) }));
 vi.mock('../contracts-cache', () => ({ ensureContract: async (code: string) => code === '2330'
-    ? { code, security_type: 'STK', limit_up: 1100, limit_down: 900 } : { code, security_type: 'FUT', target_code: code } }));
+    ? { code, security_type: 'STK', limit_up: 1100, limit_down: 900 }
+    : code === '030001' || code === '03001F' ? { code, security_type: 'WRT', limit_up: 2, limit_down: 1 }
+    : { code, security_type: 'FUT', target_code: code } }));
 vi.mock('../shioaji', () => ({
     fetchTrades: (t: string, a: Account) => { m.order.push(`trades:${a.account_id}`); return m.trades(a); },
     fetchPositions: (t: string, a: Account) => { m.order.push(`positions:${a.account_id}`); return m.positions(a); },
@@ -224,6 +226,28 @@ describe('read-back after sending (2330 QA 10/12)', () => {
         expect(r.sent).toMatchObject([{ code: '2330', quantity: 8000 }]);
         expect(r.notSent.join()).toContain('2330');
         expect(r.remaining).toMatchObject([{ code: '2330', quantity: 6 }]);
+    });
+
+    it('warrant with a remainder under one lot: nothing goes out (no partial close), reported not sent (review)', async () => {
+        m.positions.mockImplementation(async (a: Account) => a === S ? [{ id: 1, code: '030001', direction: 'Buy', quantity: 1500, cond: 'Cash' }] : []);
+        const r = await executeFlatten({ type: 'account', account: { account_type: 'S', broker_id: 'bs', account_id: 's1' } }, { sleep: noWait, stopConditional });
+        expect(m.place).not.toHaveBeenCalled();
+        expect(r.sent).toEqual([]);
+        expect(r.notSent.join()).toContain('030001：未送出');
+        expect(r.notSent.join()).toContain('權證沒有零股');
+    });
+
+    it('foreign-underlying warrant (no market orders): nothing goes out, refused before sending', async () => {
+        m.positions.mockImplementation(async (a: Account) => a === S ? [{ id: 1, code: '03001F', direction: 'Buy', quantity: 2000, cond: 'Cash' }] : []);
+        const r = await executeFlatten({ type: 'account', account: { account_type: 'S', broker_id: 'bs', account_id: 's1' } }, { sleep: noWait, stopConditional });
+        expect(m.place).not.toHaveBeenCalled();
+        expect(r.notSent.join()).toContain('03001F：未送出');
+    });
+
+    it('warrant in whole lots still closes at market', async () => {
+        m.positions.mockImplementation(async (a: Account) => a === S ? [{ id: 1, code: '030001', direction: 'Buy', quantity: 2000, cond: 'Cash' }] : []);
+        await executeFlatten({ type: 'account', account: { account_type: 'S', broker_id: 'bs', account_id: 's1' } }, { sleep: noWait, stopConditional });
+        expect(m.place.mock.calls.map(c => [c[1], c[2], c[3]])).toEqual([['Sell', null, 2]]);
     });
 
     it('wording: 張＋股 and 整股市價、零股限價', () => {

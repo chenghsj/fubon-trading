@@ -21,6 +21,7 @@ import { placeQuickOrder } from '../trade';
 import type { AccountedPosition, Account } from '../types/portfolio';
 import type { Trade } from '../types/order';
 import { remainingWorkingOrderQuantity } from '../working-order-quantity';
+import { warrantExitBySharesProblem } from '../warrant-rules';
 
 export { closeHowText, quantityText } from './flatten-text';
 
@@ -318,7 +319,11 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
     // stocks (現股): whole lots at market, the odd remainder at the price limit
     const legs = stockExitLegs(contract, o.action, o.quantity);
     if ('problem' in legs) throw Object.assign(new Error(`${legs.problem}，未送出`), { mutationNotStarted: true });
-    // 全平並取消: the whole lots go out even when the odd leg cannot (a panic close closes what it can)
+    // 權證沒有零股、外國標的不收市價：任一腳送不出去就整筆不送（與平倉模組一致），
+    // 不先送出整張再在零股那腳失敗，留下只平一半的部位
+    const warrantProblem = warrantExitBySharesProblem(contract, o.quantity);
+    if (warrantProblem) throw Object.assign(new Error(`${warrantProblem}，未送出`), { mutationNotStarted: true });
+    // 全平並取消 (股票): the whole lots go out even when the odd leg cannot (a panic close closes what it can)
     const { lots, odd, oddLimit: limit } = legs;
     if (lots > 0) await placeQuickOrder(contract, o.action, null, lots, { source: 'system', bypassRisk: true, account, serverMode });
     if (odd > 0) {

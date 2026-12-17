@@ -1,6 +1,6 @@
-import { contractMarket, isWarrantContract } from './contract-market';
+import { contractMarket } from './contract-market';
 import { stockExitLegs } from './stock-exit-legs';
-import { warrantExitBySharesProblem, warrantMarketOrderBlock, warrantOrderProblem } from './warrant-rules';
+import { warrantExitBySharesProblem, warrantOrderProblem } from './warrant-rules';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
