@@ -2224,8 +2224,8 @@ export function CandleChart({
 
         const hover = (e: MouseEvent) => {
             if (dragging || onOverlay(e)) return;
-            // 防拖中不找線，下面一併清掉改價游標
-            const near = getRiskSettings().orderLineLock ? null : findNear(yOf(e));
+            // 防拖中、點價武裝中委託線都不能拖：不找線，下面一併清掉改價游標
+            const near = getRiskSettings().orderLineLock || modeRef.current !== 'observe' ? null : findNear(yOf(e));
             // 武裝畫圖工具、或這個位置歸畫圖物件時委託線不接手，游標交給畫圖
             if (!near || !mayTake(e)) {
                 if (host.style.cursor === 'ns-resize') host.style.cursor = '';
@@ -2235,16 +2235,19 @@ export function CandleChart({
         };
 
         const down = (e: MouseEvent) => {
-            if (getRiskSettings().orderLineLock && modeRef.current === 'observe') return;
+            const locked = getRiskSettings().orderLineLock;
+            const armed = modeRef.current !== 'observe';
+            if (locked && !armed) return;
             if (e.button !== 0 || onOverlay(e)) return;
             // 「委託線優先」只在瀏覽模式：武裝畫圖工具時這一下屬於畫圖，
             // 在委託價附近畫線不能變成改價；別的 handler 已經接手的一下
             // 也不能同時拖畫圖又送出改價
-            const locked = getRiskSettings().orderLineLock;
-            const hit = findNear(yOf(e), locked);
+            const hit = findNear(yOf(e), locked || armed);
             if (!hit || !mayTake(e)) return;
-            if (locked) {
-                // 已武裝時仍吃掉委託線點擊，避免穿透成新委託。
+            if (locked || armed) {
+                // 防拖或點價武裝中（CONTEXT.md「點價武裝」）：委託線不能拖，
+                // 按在線上也不穿透成新委託；武裝維持有效（不經 prepareOrderDrag，
+                // 不使武裝作廢）
                 e.preventDefault();
                 e.stopPropagation();
                 return;
@@ -2354,7 +2357,16 @@ export function CandleChart({
         seriesRef: candleSeriesRef,
         getTimes: () => barTimesRef.current,
         tradeArmed: mode !== 'observe',
-        onInvalidateInteraction: () => cancelOrderDragRef.current(),
+        onInvalidateInteraction: () => {
+            // 畫圖互動使點價武裝作廢時，畫面同時解除武裝（不留下「看起來武裝、
+            // 點了沒反應」）；不使序號前進的取消（例如武裝時收起畫圖）不影響武裝
+            if (modeRef.current !== 'observe' && armedDrawingSequenceRef.current !== drawingsRef.current?.interactionSequence()) {
+                modeRef.current = 'observe';
+                armedDrawingSequenceRef.current = null;
+                setMode('observe');
+            }
+            return cancelOrderDragRef.current();
+        },
         onEnterDrawingMode: () => {
             modeRef.current = 'observe';
             setMode('observe');

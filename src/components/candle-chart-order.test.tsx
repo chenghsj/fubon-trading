@@ -554,16 +554,41 @@ describe('chart order settings button', () => {
         expect(miss.defaultPrevented).toBe(false);
     });
 
+    it.each([100, 790])('未鎖但武裝買時 x=%s 委託線不能拖：吃掉按下、不改價，武裝仍有效', async x => {
+        const drag = await orderDrag();
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        const sequence = drawingApi().interactionSequence();
+        const down = drag.mouse('mousedown', 100, x);
+        await act(async () => { m.dragHost!.dispatchEvent(down); });
+        expect(down.defaultPrevented).toBe(true);
+        expect(down.cancelBubble).toBe(true);
+        // 不經 prepareOrderDrag：畫圖序號不前進，這次武裝沒有作廢
+        expect(drawingApi().interactionSequence()).toBe(sequence);
+        await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mousemove', 105, x)); });
+        await drag.release();
+        expect(m.updatePrice).not.toHaveBeenCalled();
+        expect(drag.line.options().price).toBe(100);
+        expect(modeHint()).toBeDefined();
+        // 武裝中滑過委託線不顯示改價游標
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousemove', 100, x)); });
+        expect(m.hostNode!.style.cursor).not.toBe('ns-resize');
+        const miss = drag.mouse('mousedown', 150, x);
+        await act(async () => { m.dragHost!.dispatchEvent(miss); });
+        expect(miss.defaultPrevented).toBe(false);
+        await clickChart();
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
     it('委託線鎖住且武裝買時，點在零股委託線（不能改價）上也吃掉，不穿透成新委託', async () => {
         const drag = await orderDrag(() => [{ contract: stk, order: { id: 'odd-order', action: 'Sell', price: 120, quantity: 5, order_lot: 'IntradayOdd' },
             status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0, modified_price: 0 } }]);
         const oddY = m.lines.find(l => l.options().price === 120)!;
         expect(oddY).toBeDefined();
         await act(async () => { button(view.root, '點價買').props.onClick(); });
-        // 未鎖：零股線不可拖，點下去放行（照舊點價）
+        // 未鎖時武裝也吃掉：武裝中按在任何委託線上都不下單
         const open = drag.mouse('mousedown', 120);
         await act(async () => { m.dragHost!.dispatchEvent(open); });
-        expect(open.cancelBubble).toBe(false);
+        expect(open.cancelBubble).toBe(true);
         act(() => setRiskSettings({ orderLineLock: true }));
         const down = drag.mouse('mousedown', 120);
         await act(async () => { m.dragHost!.dispatchEvent(down); });
@@ -893,6 +918,19 @@ describe('chart order settings button', () => {
             drawingApi().setHidden(id, true);
             m.click.at(-1)!({ point: { x: 10, y: 10 } });
         });
+        await clickChart();
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('畫圖互動使武裝作廢時畫面同時解除武裝（模式解除遺漏=%s）', async (skipDisarm) => {
+        await mount({ contract: stk });
+        let id!: string;
+        await act(async () => { id = addDrawing('2330', 'horizontal', [{ time: 1, price: 100 }], DEFAULT_DRAWING_STYLE)!.id; });
+        await act(async () => button(view.root, '點價買').props.onClick());
+        expect(modeHint()).toBeDefined();
+        m.skipDisarm = skipDisarm;
+        await act(async () => drawingApi().setHidden(id, true));
+        expect(modeHint()).toBeUndefined();
         await clickChart();
         expect(m.place).not.toHaveBeenCalled();
     });
