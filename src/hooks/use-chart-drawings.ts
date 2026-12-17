@@ -17,7 +17,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { CrosshairMode, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import {
     addDrawing,
-    applyDrawingHistory,
     anchorCount,
     clampObjectListWidth,
     defaultStyleFor,
@@ -25,12 +24,13 @@ import {
     duplicateDrawing,
     getDrawings,
     getDrawingHistoryStart,
+    applyDrawingHistory,
     cancelDrawingChanges,
     captureDrawingWrites,
-    createDrawingWriter,
     withDrawingWriter,
     subscribeDrawingRemoteChanges,
     noteDrawingHistoryConflict,
+    createDrawingWriter,
     MAX_DRAWINGS_PER_SYMBOL,
     MAX_NAME_LENGTH,
     MAX_TEXT_LENGTH,
@@ -75,7 +75,7 @@ import {
     type Point,
     type Projector,
 } from '../lib/chart-drawing-geometry';
-import { DrawingHistory, type HistoryStep } from '../lib/chart-drawing-history';
+import { createDrawingSession, type DrawingStorePort } from '../lib/drawing-session';
 import { AI_FIB_NAME_PREFIX, defaultFibOptions, isAiFibDrawing, sanitizeFibOptions, type FibOptions } from '../lib/chart-drawing-fib';
 import { aiMayReplace, userMay } from '../lib/chart-drawing-policy';
 import { DrawingLayer, type DrawingDraft, type MeasureOverlay } from '../lib/chart-drawing-layer';
@@ -268,6 +268,20 @@ function handlesVisible(selectedIds: readonly string[], d: Drawing): boolean {
     return selectedIds.includes(d.id) && (selectedIds.length > 1 || userMay('move', d));
 }
 
+// 畫圖 session 的正式儲存層：chart-drawings。
+const chartDrawingStore: DrawingStorePort = {
+    getDrawings,
+    withWriter: withDrawingWriter,
+    captureWrites: captureDrawingWrites,
+    historyStart: getDrawingHistoryStart,
+    applyHistory: applyDrawingHistory,
+    cancelChanges: cancelDrawingChanges,
+    subscribeRemote: subscribeDrawingRemoteChanges,
+    noteConflict: noteDrawingHistoryConflict,
+};
+
+type TextTx = { id: string; key: string; context: string; before: Drawing[]; created: boolean; value?: string; invalidated?: boolean };
+
 export function useChartDrawings(opts: {
     contract: ContractBase;
     // 週期／交易時段等會替換投影資料的 context。
@@ -310,10 +324,15 @@ export function useChartDrawings(opts: {
     const [hostSize, setHostSize] = useState({ width: 0, height: 0 });
     const [, setHistoryVer] = useState(0);
     const [token] = useState(() => ({}));
-    const [writer] = useState(createDrawingWriter);
+    const [session] = useState(() => createDrawingSession({
+        store: chartDrawingStore,
+        writer: createDrawingWriter(),
+        currentKey: () => stateRef.current.symbolKey,
+        onChange: () => setHistoryVer((v) => v + 1),
+    }));
+    const writer = session.writer;
     // 這張圖目前是否握有鍵盤（最後被點的圖）— 握有時才掛 keydown listener
     const [isOwner, setIsOwner] = useState(false);
-    const historyRef = useRef(new DrawingHistory());
 
     // 高頻狀態（繪製中的點、量測跟著游標跑）走 ref 直接推給 layer，
     // 不經過 React state — 每次 mousemove 重繪整棵樹太貴
@@ -323,15 +342,14 @@ export function useChartDrawings(opts: {
     const measureDoneRef = useRef(false); // 量測第二點已定（再點一下清除）
     const layerRef = useRef<DrawingLayer | null>(null);
     // 文字編輯開始前的清單；新建的文字取消＝整筆不留、也不進復原
-    const textTxRef = useRef<{ id: string; key: string; context: string; before: Drawing[]; created: boolean; value?: string; invalidated?: boolean } | null>(null);
+    const textTxRef = useRef<TextTx | null>(null);
     const cancelDragRef = useRef<((remoteIds?: ReadonlySet<string>) => void) | null>(null);
-    const dragIdsRef = useRef<readonly string[]>([]);
+    // 進行中拖曳在 session 的登記（結束登記的函式）
+    const dragTrackRef = useRef<(() => void) | null>(null);
+    const textTrackRef = useRef<(() => void) | null>(null);
     const finishTextRef = useRef<() => void>(() => {});
     const cancelTextRef = useRef<(remoteIds?: ReadonlySet<string>) => void>(() => {});
     const cancelInteractionsRef = useRef<(submitText?: boolean, invalidate?: boolean) => void>(() => {});
-    const historyBusyRef = useRef(false);
-    const operationSequenceRef = useRef(0);
-    const pendingHistoryRef = useRef<{ sequence: number; step: HistoryStep } | null>(null);
 
     // 事件處理器裡要讀的最新值
     const live = {
@@ -379,36 +397,20 @@ export function useChartDrawings(opts: {
     }, [enterDrawingMode]);
 
     // ── 復原 ─────────────────────────────────────────────────────────
-    const bumpHistory = useCallback(() => setHistoryVer((v) => v + 1), []);
-    const beginOperation = useCallback(() => {
-        // 待套用步驟已移入另一個 stack；新操作接手時移除這一步。
-        const pending = pendingHistoryRef.current;
-        if (pending?.sequence === operationSequenceRef.current) {
-            historyRef.current.discard(pending.step);
-            bumpHistory();
+    const beginOperation = useCallback(() => session.newOperation(), [session]);
+    // 文字編輯交易：同時登記到 session，遠端改到同一物件時取消
+    const setTextTx = useCallback((info: TextTx | null) => {
+        textTrackRef.current?.();
+        textTrackRef.current = null;
+        textTxRef.current = info;
+        if (info) {
+            textTrackRef.current = session.track({
+                key: info.key, ids: [info.id], noteConflict: true,
+                cancel: (ids) => cancelTextRef.current(ids),
+            });
         }
-        operationSequenceRef.current++;
-    }, [bumpHistory]);
-    useEffect(() => subscribeDrawingRemoteChanges((key, ids) => {
-        if (key === stateRef.current.symbolKey) operationSequenceRef.current++;
-        const changed = historyRef.current.clear(key);
-        const info = textTxRef.current;
-        if (key === info?.key && ids.has(info.id)) {
-            cancelTextRef.current(ids);
-            noteDrawingHistoryConflict();
-        }
-        if (key === stateRef.current.symbolKey && dragIdsRef.current.some((id) => ids.has(id))) {
-            cancelDragRef.current?.(ids);
-        }
-        // 未受影響的互動繼續；完成後的新一步以已觀察遠端改動為歷史起點。
-        if (key === stateRef.current.symbolKey && (cancelDragRef.current || textTxRef.current)) {
-            historyRef.current.begin(key, getDrawingHistoryStart());
-        }
-        if (changed) {
-            noteDrawingHistoryConflict();
-            bumpHistory();
-        }
-    }, writer), [bumpHistory, writer]);
+    }, [session]);
+    useEffect(() => session.connect(), [session]);
     // 包一次操作：只記這個 writer 實際寫入的物件。
     const tx = useCallback(
         (fn: () => void, tag?: string) => {
@@ -416,52 +418,29 @@ export function useChartDrawings(opts: {
             beginOperation();
             // 物件列表／樣式／刪除等操作接手時，先撤回尚未結束的拖曳。
             cancelDragRef.current?.();
-            const key = stateRef.current.symbolKey;
-            const { before, after, ids, conflicted } = withDrawingWriter(writer, () => captureDrawingWrites(key, fn));
-            // 同步回呼中的遠端取消已被觀察；新歷史從這個起點開始。
-            historyRef.current.begin(key, getDrawingHistoryStart());
-            // 同步期間才發現同物件的遠端版本，仍不能建立跨越該版本的歷史。
-            if (ids.size && !conflicted) {
-                historyRef.current.push(key, before, after, tag, undefined, ids, true);
-                bumpHistory();
-            }
+            session.tx(stateRef.current.symbolKey, fn, tag);
         },
-        [beginOperation, bumpHistory, writer, enterDrawingMode],
+        [beginOperation, session, enterDrawingMode],
     );
 
-    const applyHistory = useCallback(
-        (step: HistoryStep | null) => {
-            if (!step) return;
-            // 鎖內檢查整個商品與操作序號；保留等待期間新建的歷史。
-            historyBusyRef.current = true;
-            const sequence = operationSequenceRef.current;
-            pendingHistoryRef.current = { sequence, step };
-            withDrawingWriter(writer, () => applyDrawingHistory(step, (success) => {
-                if (!success && sequence === operationSequenceRef.current) historyRef.current.clear(step.key);
-                // 選取裡已經不存在的物件拿掉
-                const ids = new Set(getDrawings(step.key).map((d) => d.id));
-                setSelectedIds((cur) =>
-                    cur.every((id) => ids.has(id)) ? cur : cur.filter((id) => ids.has(id)),
-                );
-                bumpHistory();
-                historyBusyRef.current = false;
-                pendingHistoryRef.current = null;
-            }, () => sequence === operationSequenceRef.current));
-        },
-        [bumpHistory, writer],
-    );
+    // 套用結束：選取裡已經不存在的物件拿掉
+    const historyApplied = useCallback((ids: ReadonlySet<string>) => {
+        setSelectedIds((cur) =>
+            cur.every((id) => ids.has(id)) ? cur : cur.filter((id) => ids.has(id)),
+        );
+    }, []);
     const undo = useCallback(() => {
-        if (historyBusyRef.current) return;
+        if (session.busy) return;
         enterDrawingMode();
         cancelInteractionsRef.current(true);
-        applyHistory(historyRef.current.undo());
-    }, [applyHistory, enterDrawingMode]);
+        session.undo(historyApplied);
+    }, [session, historyApplied, enterDrawingMode]);
     const redo = useCallback(() => {
-        if (historyBusyRef.current) return;
+        if (session.busy) return;
         enterDrawingMode();
         cancelInteractionsRef.current(true);
-        applyHistory(historyRef.current.redo());
-    }, [applyHistory, enterDrawingMode]);
+        session.redo(historyApplied);
+    }, [session, historyApplied, enterDrawingMode]);
 
     // ── layer 掛載 ───────────────────────────────────────────────────
     // 注意：這個 effect 必須在 candle-chart 建立圖表的 effect 之後註冊
@@ -506,7 +485,7 @@ export function useChartDrawings(opts: {
             (!!s.tool ||
                 !!draftRef.current ||
                 (!!measureRef.current && !measureDoneRef.current) ||
-                dragIdsRef.current.length > 0);
+                !!dragTrackRef.current);
         try {
             if (active && !crosshairSavedRef.current) {
                 crosshairSavedRef.current = { chart, mode: chart.options().crosshair.mode };
@@ -629,24 +608,20 @@ export function useChartDrawings(opts: {
 
     const cancelText = useCallback((remoteIds?: ReadonlySet<string>) => {
         const info = textTxRef.current;
-        textTxRef.current = null;
+        setTextTx(null);
         stateRef.current.editingTextId = null;
         setEditingTextId(null);
         if (!info || info.invalidated) return;
         beginOperation();
-        withDrawingWriter(writer, () => {
-            if (remoteIds?.has(info.id)) {
-                const original = info.before.find((d) => d.id === info.id) ?? getDrawings(info.key).find((d) => d.id === info.id);
-                if (original) cancelDrawingChanges(info.key, [original], remoteIds);
-            } else if (info.created) removeDrawings(info.key, [info.id]);
-            else {
-                const original = info.before.find((d) => d.id === info.id);
-                if (!original) return;
-                const restored = cancelDrawingChanges(info.key, [original]).find((d) => d.id === info.id);
-                if (restored) historyRef.current.rebase(info.key, original, restored);
-            }
-        });
-    }, [beginOperation, writer]);
+        if (remoteIds?.has(info.id)) {
+            const original = info.before.find((d) => d.id === info.id) ?? getDrawings(info.key).find((d) => d.id === info.id);
+            if (original) session.write(() => cancelDrawingChanges(info.key, [original], remoteIds));
+        } else if (info.created) session.write(() => removeDrawings(info.key, [info.id]));
+        else {
+            const original = info.before.find((d) => d.id === info.id);
+            if (original) session.revert(info.key, [original]);
+        }
+    }, [beginOperation, session, setTextTx]);
     cancelTextRef.current = cancelText;
 
     const cancelInteractions = useCallback((submitText = false, invalidate = true) => {
@@ -676,10 +651,9 @@ export function useChartDrawings(opts: {
     // 再觸發上面的重繪 effect
     useLayoutEffect(() => {
         cancelInteractionsRef.current();
-        historyRef.current.clear();
-        bumpHistory();
+        session.clear();
         return () => cancelInteractionsRef.current();
-    }, [contextKey, bumpHistory]);
+    }, [contextKey, session]);
 
     useEffect(() => {
         const cancel = () => cancelInteractionsRef.current(true);
@@ -885,7 +859,7 @@ export function useChartDrawings(opts: {
                 }
                 changed.set(item.id, anchors);
             }
-            withDrawingWriter(writer, () => replaceDrawings(
+            session.write(() => replaceDrawings(
                 key,
                 getDrawings(key).map((d) =>
                     changed.has(d.id) ? { ...d, anchors: changed.get(d.id)! } : d,
@@ -903,13 +877,12 @@ export function useChartDrawings(opts: {
             stateRef.current.selectedIds = [created.id];
             if (created.tool === 'text') {
                 // 文字：先開輸入框，確定後才算一步（取消＝整筆不留）
-                textTxRef.current = { id: created.id, key: stateRef.current.symbolKey, context: stateRef.current.contextKey, before, created: true };
+                setTextTx({ id: created.id, key: stateRef.current.symbolKey, context: stateRef.current.contextKey, before, created: true });
                 setEditingTextId(created.id);
                 return;
             }
             const key = stateRef.current.symbolKey;
-            historyRef.current.push(key, before, getDrawings(key), undefined, undefined, [created.id]);
-            bumpHistory();
+            session.record(key, before, getDrawings(key), [created.id]);
         };
 
         const down = (e: MouseEvent, owner: PointerOwner) => {
@@ -972,9 +945,9 @@ export function useChartDrawings(opts: {
                 );
                 const need = anchorCount(armed);
                 const before = getDrawings(key);
-                historyRef.current.begin(key, getDrawingHistoryStart());
+                session.startStep(key);
                 if (need === 1) {
-                    finishCreate(withDrawingWriter(writer, () => addDrawing(key, armed, [anchor], style)), before);
+                    finishCreate(session.write(() => addDrawing(key, armed, [anchor], style)), before);
                     return;
                 }
                 if (!draft) {
@@ -994,7 +967,7 @@ export function useChartDrawings(opts: {
                     return;
                 }
                 lastHoverPt = null;
-                finishCreate(withDrawingWriter(writer, () => addDrawing(key, draft.tool, fixed, draft.style, { fib: draft.fib })), before);
+                finishCreate(session.write(() => addDrawing(key, draft.tool, fixed, draft.style, { fib: draft.fib })), before);
                 return;
             }
 
@@ -1058,10 +1031,13 @@ export function useChartDrawings(opts: {
                 });
             }
             const key = stateRef.current.symbolKey;
-            historyRef.current.begin(key, getDrawingHistoryStart());
+            session.startStep(key);
             drag = { items, before: getDrawings(key), key, context: stateRef.current.contextKey, startAt: pt, moved: false };
             lastDragPt = pt;
-            dragIdsRef.current = items.map((item) => item.id);
+            dragTrackRef.current = session.track({
+                key, ids: items.map((item) => item.id),
+                cancel: (ids) => cancelDragRef.current?.(ids),
+            });
             syncCrosshairMode();
 
             const move = (ev: MouseEvent) => {
@@ -1095,19 +1071,12 @@ export function useChartDrawings(opts: {
                     const after = getDrawings(drag.key);
                     if (after !== drag.before) {
                         // 只記拖到的物件：拖曳期間別的視窗的改動不算這一步
-                        historyRef.current.push(
-                            drag.key,
-                            drag.before,
-                            after,
-                            undefined,
-                            undefined,
-                            drag.items.map((it) => it.id),
-                        );
-                        bumpHistory();
+                        session.record(drag.key, drag.before, after, drag.items.map((it) => it.id));
                     }
                 }
                 drag = null;
-                dragIdsRef.current = [];
+                dragTrackRef.current?.();
+                dragTrackRef.current = null;
                 lastDragPt = null;
                 pendingShift = false;
                 cancelDragRef.current = null;
@@ -1119,9 +1088,10 @@ export function useChartDrawings(opts: {
             activeMove = move;
             activeUp = up;
             cancelDragRef.current = (remoteIds) => {
-                const session = drag;
+                const ended = drag;
                 drag = null;
-                dragIdsRef.current = [];
+                dragTrackRef.current?.();
+                dragTrackRef.current = null;
                 lastDragPt = null;
                 pendingShift = false;
                 cancelDragRef.current = null;
@@ -1132,15 +1102,9 @@ export function useChartDrawings(opts: {
                 if (frame !== null) cancelRaf(frame);
                 frame = null;
                 pendingPt = null;
-                if (session) {
-                    const originals = session.before.filter((d) => session.items.some((item) => item.id === d.id));
-                    if (originals.length) {
-                        const restored = withDrawingWriter(writer, () => cancelDrawingChanges(session.key, originals, remoteIds));
-                        for (const original of originals) {
-                            const d = restored.find((x) => x.id === original.id);
-                            if (d) historyRef.current.rebase(session.key, original, d);
-                        }
-                    }
+                if (ended) {
+                    const originals = ended.before.filter((d) => ended.items.some((item) => item.id === d.id));
+                    if (originals.length) session.revert(ended.key, originals, remoteIds);
                 }
                 setChartInteractive(true);
                 syncCrosshairMode();
@@ -1160,9 +1124,9 @@ export function useChartDrawings(opts: {
             beginOperation();
             e.preventDefault();
             e.stopPropagation();
-            historyRef.current.begin(stateRef.current.symbolKey, getDrawingHistoryStart());
+            session.startStep(stateRef.current.symbolKey);
             cancelInteractionsRef.current(true);
-            textTxRef.current = { id: picked.drawing.id, key: stateRef.current.symbolKey, context: stateRef.current.contextKey, before: getDrawings(stateRef.current.symbolKey), created: false };
+            setTextTx({ id: picked.drawing.id, key: stateRef.current.symbolKey, context: stateRef.current.contextKey, before: getDrawings(stateRef.current.symbolKey), created: false });
             setSelectedIds([picked.drawing.id]);
             stateRef.current.selectedIds = [picked.drawing.id];
             setEditingTextId(picked.drawing.id);
@@ -1345,6 +1309,8 @@ export function useChartDrawings(opts: {
         return () => {
             cancelInteractionsRef.current();
             cancelDragRef.current = null;
+            dragTrackRef.current?.();
+            dragTrackRef.current = null;
             lastDragPt = null;
             lastHoverPt = null;
             pendingShift = false;
@@ -1360,7 +1326,7 @@ export function useChartDrawings(opts: {
             if (frame !== null) cancelRaf(frame);
             if (drag) setChartInteractive(true); // 拖曳中被卸載 — 別讓圖表卡住
         };
-    }, [hostRef, chartRef, seriesRef, pushState, token, clearMeasure, beginOperation, bumpHistory, writer, cancelText, enterDrawingMode, syncCrosshairMode]);
+    }, [hostRef, chartRef, seriesRef, pushState, token, clearMeasure, beginOperation, session, setTextTx, cancelText, enterDrawingMode, syncCrosshairMode]);
 
     // 交易模式武裝時收起畫圖工具、量測並取消選取：兩者不會同時吃同一下
     // 點擊，武裝點價買賣時按 Delete 也不會刪到剛才選著的畫圖物件
@@ -1858,8 +1824,8 @@ export function useChartDrawings(opts: {
         if (!d || !userMay('editText', d)) return;
         enterDrawingMode();
         cancelInteractionsRef.current(true);
-        historyRef.current.begin(stateRef.current.symbolKey, getDrawingHistoryStart());
-        textTxRef.current = { id, key: stateRef.current.symbolKey, context: stateRef.current.contextKey, before: getDrawings(stateRef.current.symbolKey), created: false };
+        session.startStep(stateRef.current.symbolKey);
+        setTextTx({ id, key: stateRef.current.symbolKey, context: stateRef.current.contextKey, before: getDrawings(stateRef.current.symbolKey), created: false });
         setSelectedIds([id]);
         stateRef.current.selectedIds = [id];
         setEditingTextId(id);
@@ -1873,7 +1839,7 @@ export function useChartDrawings(opts: {
                 editingTextId !== stateRef.current.editingTextId) return;
             const { editingTextId: id, symbolKey: key } = stateRef.current;
             const info = textTxRef.current;
-            textTxRef.current = null;
+            setTextTx(null);
             stateRef.current.editingTextId = null;
             setEditingTextId(null);
             if (!id) return;
@@ -1882,31 +1848,27 @@ export function useChartDrawings(opts: {
             const value = text === null ? null : text.slice(0, MAX_TEXT_LENGTH).replace(/\s+$/, '');
             if (info?.created && !value) {
                 // 新建後沒打字（或取消）：不留下空的文字框，也不進復原
-                withDrawingWriter(writer, () => removeDrawings(key, [id]));
+                session.write(() => removeDrawings(key, [id]));
                 setSelectedIds([]);
                 return;
             }
             if (text === null) {
                 const original = info?.before.find((d) => d.id === id);
-                if (original) {
-                    const restored = withDrawingWriter(writer, () => cancelDrawingChanges(key, [original])).find((d) => d.id === id);
-                    if (restored) historyRef.current.rebase(key, original, restored);
-                }
+                if (original) session.revert(key, [original]);
                 return;
             }
-            if (value) withDrawingWriter(writer, () => updateDrawing(key, id, { text: value }));
+            if (value) session.write(() => updateDrawing(key, id, { text: value }));
             if (info) {
                 const after = getDrawings(key);
                 if (after !== info.before) {
                     // 只記這個文字物件：編輯期間別處的改動不算這一步
-                    historyRef.current.push(key, info.before, after, undefined, undefined, [id]);
-                    bumpHistory();
+                    session.record(key, info.before, after, [id]);
                 }
             }
             const host = hostRef.current;
             if (host && typeof host.focus === 'function') host.focus({ preventScroll: true });
         },
-        [beginOperation, bumpHistory, hostRef, writer, symbolKey, contextKey, editingTextId],
+        [beginOperation, session, setTextTx, hostRef, symbolKey, contextKey, editingTextId],
     );
 
     const updateTextDraft = useCallback((text: string) => {
@@ -2074,8 +2036,8 @@ export function useChartDrawings(opts: {
         setText,
         undo,
         redo,
-        canUndo: historyRef.current.canUndo,
-        canRedo: historyRef.current.canRedo,
+        canUndo: session.canUndo,
+        canRedo: session.canRedo,
         magnet: settings.magnet,
         setMagnet,
         favorites: settings.favorites,
