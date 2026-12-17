@@ -1,7 +1,8 @@
 import { contractMarket } from './contract-market';
 import { stockExitLegs } from './stock-exit-legs';
-import { warrantExitBySharesProblem, warrantOrderProblem } from './warrant-rules';
+import { warrantExitBySharesProblem } from './warrant-rules';
 import { canTrade } from './account-tradable';
+import { checkOrder } from './order-rules';
 import { createAccountQuery } from './account-query';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { getApiBase } from './runtime';
@@ -11,8 +12,8 @@ import { cancellationSummary } from './trade-mutations';
 import { getAccountState } from './account-store';
 import { trackActivity } from './activity';
 import { accountConfirmLabel, requestOrderConfirm } from './order-confirm';
-import { creditLabel, isOddLot, lotLabel, ODD_LOT_TEXT, orderQtyUnit, stockOrderProblem, type CreditLabel } from './odd-lot';
-import { defaultOrderTypeFor, futuresOrderProblem, quickOrderNote } from './order-conditions';
+import { creditLabel, isOddLot, lotLabel, orderQtyUnit, type CreditLabel } from './odd-lot';
+import { defaultOrderTypeFor, quickOrderNote } from './order-conditions';
 import { classifyOrderError, type OrderErrorKind } from './order-outcome';
 import { fmtPrice } from './utils/format';
 import { checkOrderAllowed, getRiskSettings } from './risk';
@@ -25,7 +26,7 @@ import {
 } from './shioaji';
 import { getStreamStatus } from './stream';
 import { getTradingMirrorFresh } from './trading-mirror-lease';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from './server-info-store';
+import { captureServerMode, knownServerInfo, SERVER_MODE_CHANGED_MESSAGE, type ServerModeGuard } from './server-info-store';
 import type { ContractBase, ContractInfo } from './types/contract';
 import type { Account } from './types/portfolio';
 import {
@@ -325,9 +326,6 @@ async function runSubmission(
     const futures = isFuturesContract(contract);
     const selected = futures ? getAccountState().selectedFutures : getAccountState().selectedStock;
     assertTradingLive();
-    if (contract.security_type === 'IND') {
-        throw mutationNotStartedError('指數商品僅提供行情，不可下單');
-    }
     const expectedAccountType = futures ? 'F' : 'S';
     const odd = !futures && isOddLot(opts.orderLot);
     // 信用條件：照下單面板現行規則在確認前就檢查，送單時 placeStockOrder 會再檢查一次
@@ -335,49 +333,35 @@ async function runSubmission(
     const daytradeShort = opts.daytradeShort === true && action === 'Sell';
     const explicit = opts.priceType;
     const prepared: PreparedLeg[] = legs.map((leg, index) => {
-        const account = leg.account ?? opts.account ?? selected ?? undefined;
-        if (!account || !canTrade(account) || account.account_type !== expectedAccountType || !accountUsable(account)) {
-            throw mutationNotStartedError('缺少有效且符合商品市場的下單帳戶，請重新選擇帳戶');
-        }
         let priceType: FuturesPriceType;
         let orderType: OrderType;
         if (explicit) {
             priceType = explicit;
             orderType = opts.orderType ?? defaultOrderTypeFor(explicit);
-            if (explicit === 'LMT' && (leg.price === null || !Number.isFinite(leg.price) || leg.price <= 0)) {
-                throw mutationNotStartedError('限價單需要有效價格');
-            }
         } else {
             // 零股沒有市價單（#204）；需要立即成交的呼叫端自行帶漲跌停限價
-            if (odd && leg.price === null) throw mutationNotStartedError(ODD_LOT_TEXT.priceType);
             priceType = leg.price === null
                 ? (futures && opts.futuresPriceType === 'MKP' ? 'MKP' : 'MKT')
                 : 'LMT';
             orderType = leg.price === null ? 'IOC' : (opts.orderType ?? 'ROD');
         }
-        // 委託條件（效期、價別、期貨倉別）同樣在確認前用下單面板的同一套規則檢查
-        if (futures) {
-            if (orderCond || opts.daytradeShort) throw mutationNotStartedError('信用條件（融資、融券、當沖先賣）只適用股票');
-            const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype: opts.ocType ?? 'Auto' });
-            if (problem) throw mutationNotStartedError(problem);
-        } else {
-            if (priceType === 'MKP' || opts.futuresPriceType === 'MKP') throw mutationNotStartedError('範圍市價（MKP）只適用期貨');
-            const problem = warrantOrderProblem(contract, {
-                price_type: priceType,
-                order_lot: opts.orderLot ?? 'Common',
-                order_cond: orderCond,
-                daytrade_short: daytradeShort,
-            }) ?? stockOrderProblem({
-                quantity: leg.quantity,
-                price_type: priceType,
-                order_type: orderType,
-                order_lot: opts.orderLot ?? 'Common',
-                order_cond: orderCond,
-                daytrade_short: daytradeShort,
-                action,
-                day_trade: (contract as Partial<ContractInfo>).day_trade,
-            });
-            if (problem) throw mutationNotStartedError(problem);
+        // 下單規則（CONTEXT.md「下單規則」）：確認前就擋，送到券商前 placeStockOrder／
+        // placeFuturesOrder 會再以同一套規則檢查一次
+        const problem = checkOrder(contract, {
+            action,
+            priceType: !futures && opts.futuresPriceType === 'MKP' ? 'MKP' : priceType,
+            price: priceType === 'LMT' ? leg.price : null,
+            quantity: leg.quantity,
+            orderType,
+            ...(futures ? { ocType: opts.ocType ?? 'Auto' } : { orderLot: opts.orderLot ?? 'Common' }),
+            ...(opts.orderCond ? { orderCond: opts.orderCond } : {}),
+            // 買單帶當沖先賣是呼叫端的錯：交給規則拒絕，不默默拿掉
+            daytradeShort: opts.daytradeShort === true,
+        }, knownServerInfo());
+        if (problem) throw mutationNotStartedError(problem.message);
+        const account = leg.account ?? opts.account ?? selected ?? undefined;
+        if (!account || !canTrade(account) || account.account_type !== expectedAccountType || !accountUsable(account)) {
+            throw mutationNotStartedError('缺少有效且符合商品市場的下單帳戶，請重新選擇帳戶');
         }
         return { index, leg, account, priceType, orderType };
     });

@@ -176,15 +176,16 @@ export function chartModeHint(mode: 'buy' | 'sell' | 'stop' | 'take' | 'alert', 
     return '點擊價位設定到價警示（只通知不下單）';
 }
 
-/** 點價買賣：placeQuickOrder 的選項（帳戶另外帶）；只帶實際套用的條件。 */
-export function chartPlaceOptions(s: ChartOrderSettings, market: ChartOrderMarket) {
+/** 點價買賣：placeQuickOrder 的選項（帳戶另外帶）；只帶實際套用的條件。
+ *  現沖的買進是現股回補：當沖先賣只帶在賣出那一邊。 */
+export function chartPlaceOptions(s: ChartOrderSettings, market: ChartOrderMarket, action: 'Buy' | 'Sell') {
     const eff = chartEffective(s, market);
     return {
         ...(market === 'S' && s.lot === 'IntradayOdd' ? { orderLot: 'IntradayOdd' as const } : {}),
         ...(eff.orderType !== 'ROD' ? { orderType: eff.orderType } : {}),
         ...(eff.octype && eff.octype !== 'Auto' ? { ocType: eff.octype } : {}),
         ...(eff.credit.cond !== 'Cash' ? { orderCond: eff.credit.cond } : {}),
-        ...(eff.credit.daytradeShort ? { daytradeShort: true } : {}),
+        ...(eff.credit.daytradeShort && action === 'Sell' ? { daytradeShort: true } : {}),
     };
 }
 

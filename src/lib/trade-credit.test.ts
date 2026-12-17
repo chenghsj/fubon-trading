@@ -50,9 +50,9 @@ it('sends 現股當沖先賣 only on the sell side of a day-trade stock', async 
     await placeQuickOrder(stock, 'Sell', 100, 1, { account, daytradeShort: true });
     expect(m.stock.mock.calls[0]![1]).toMatchObject({ daytrade_short: true });
     expect(m.stock.mock.calls[0]![1]).not.toHaveProperty('order_cond');
-    // the buy side of a 現沖 panel is a plain cash buy (回補)
-    await placeQuickOrder(stock, 'Buy', 100, 1, { account, daytradeShort: true });
-    expect(m.stock.mock.calls[1]![1]).not.toHaveProperty('daytrade_short');
+    // 買單帶當沖先賣是呼叫端的錯：拒絕，不默默拿掉（下單規則）
+    await expect(placeQuickOrder(stock, 'Buy', 100, 1, { account, daytradeShort: true })).rejects.toMatchObject({ mutationNotStarted: true });
+    expect(m.stock).toHaveBeenCalledOnce();
 });
 
 it.each([

@@ -5,6 +5,8 @@
 // 任何路徑都不會把交易所必定退回的委託送出。
 
 import { isForeignUnderlyingWarrant, isWarrantContract } from './contract-market';
+import type { ContractBase } from './types/contract';
+import { isOnTick, tickSizeFor, WARRANT_TICK_TABLE } from './utils/ticksize';
 import { isOddLot } from './odd-lot';
 import type { SecurityType } from './types/contract';
 
@@ -63,20 +65,13 @@ export function warrantOrderProblem(contract: WarrantLike, o: WarrantOrderShape)
 
 /** 權證升降單位表（權證買賣辦法第 6 條；櫃買級距相同），給背景執行引擎計算限價用。 */
 export function warrantTickTable(): { min: number; max: number | null; tick: number }[] {
-    return [
-        { min: 0, max: 5, tick: 0.01 }, { min: 5, max: 10, tick: 0.05 }, { min: 10, max: 50, tick: 0.1 },
-        { min: 50, max: 100, tick: 0.5 }, { min: 100, max: 500, tick: 1 }, { min: 500, max: null, tick: 5 },
-    ];
+    return WARRANT_TICK_TABLE.map(b => ({ ...b }));
 }
 
 /** 價格是否落在權證升降單位上（以 1/10000 定點比較，與背景執行引擎相同）。 */
 export function isWarrantPriceOnTick(price: number): boolean {
     if (!Number.isFinite(price) || price <= 0) return false;
-    const fx = (v: number) => Math.round(v * 10_000);
-    const p = fx(price);
-    if (p <= 0) return false;
-    const band = warrantTickTable().find(b => p >= fx(b.min) && (b.max === null || p < fx(b.max)));
-    return !!band && (p - fx(band.min)) % fx(band.tick) === 0;
+    return isOnTick(price, tickSizeFor({ code: '', security_type: 'WRT' } as ContractBase, price));
 }
 
 /**

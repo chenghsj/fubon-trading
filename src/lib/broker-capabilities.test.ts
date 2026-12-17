@@ -17,6 +17,7 @@ const table: Row[] = [
         accountLedger: 'broker-api', tradingConnected: true, unsignedAccountsTradable: false,
         simulatedYdUnitUnverified: false, warrantCatalog: true, continuousAliases: true, serverMonitor: true,
         nativeMarketData: false, serverKeyStore: false,
+        creditOrders: true, daytradeShortOrders: true, marketRodOrders: true, optionOrders: true, stockQtyChange: true,
     }],
     ['Shioaji 模擬', { simulation: true }, {
         mode: undefined, automationBlock: null, brokerExits: false, nativePanels: false, brokerWrites: false,
@@ -24,6 +25,7 @@ const table: Row[] = [
         accountLedger: 'broker-api', tradingConnected: true, unsignedAccountsTradable: true,
         simulatedYdUnitUnverified: true, warrantCatalog: true, continuousAliases: true, serverMonitor: true,
         nativeMarketData: false, serverKeyStore: false,
+        creditOrders: true, daytradeShortOrders: true, marketRodOrders: true, optionOrders: true, stockQtyChange: true,
     }],
     ['Shioaji 正式', { simulation: false }, {
         automationBlock: null, manualConfirmForced: false, clickNoConfirm: false, accountLedger: 'broker-api',
@@ -35,6 +37,7 @@ const table: Row[] = [
         manualConfirmForced: false, clickNoConfirm: false, localPaperCosts: true, accountLedger: 'local-sim',
         tradingConnected: true, unsignedAccountsTradable: false, simulatedYdUnitUnverified: false,
         warrantCatalog: false, continuousAliases: false, serverMonitor: false, nativeMarketData: true, serverKeyStore: true,
+        creditOrders: false, daytradeShortOrders: false, marketRodOrders: false, optionOrders: false, stockQtyChange: false,
     }],
     ['富邦 demo', { ...FUBON, mode: 'demo', connected: true }, {
         ...NO_AUTOMATION, mode: 'demo', brokerWrites: false, syntheticData: true, manualConfirmForced: false,

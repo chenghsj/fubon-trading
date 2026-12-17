@@ -26,14 +26,19 @@ function stockTick(price: number): number {
 
 // 權證有自己的升降單位，不是股票的表（docs/qa/warrant-rules.md）：
 // TWSE《認購（售）權證買賣辦法》第 6 條；櫃買「上櫃有價證券交易系統簡介」
-// 權證升降單位表級距相同。例如 5–10 元股票 0.01、權證 0.05
+// 權證升降單位表級距相同。例如 5–10 元股票 0.01、權證 0.05。
+// 唯一一份：背景執行引擎經 warrantTickTable 取用同一張表
+export const WARRANT_TICK_TABLE: readonly { min: number; max: number | null; tick: number }[] = [
+    { min: 0, max: 5, tick: 0.01 }, { min: 5, max: 10, tick: 0.05 }, { min: 10, max: 50, tick: 0.1 },
+    { min: 50, max: 100, tick: 0.5 }, { min: 100, max: 500, tick: 1 }, { min: 500, max: null, tick: 5 },
+];
+
+// 以 1/10000 定點比較，避免浮點誤差（與背景執行引擎相同）
+const fx = (v: number) => Math.round(v * 10_000);
+
 function warrantTick(price: number): number {
-    if (price < 5) return 0.01;
-    if (price < 10) return 0.05;
-    if (price < 50) return 0.1;
-    if (price < 100) return 0.5;
-    if (price < 500) return 1;
-    return 5;
+    const p = fx(price);
+    return WARRANT_TICK_TABLE.find(b => p >= fx(b.min) && (b.max === null || p < fx(b.max)))?.tick ?? 5;
 }
 
 // ETFs (codes starting with 00)
@@ -63,6 +68,36 @@ export function tickSizeFor(contract: TickContract, price: number): number {
     if (isWarrantContract(contract)) return warrantTick(price);
     if (contract.code.startsWith('00')) return etfTick(price);
     return stockTick(price);
+}
+
+/**
+ * 確定知道的跳動單位：現貨（一般股票、ETF、權證）用本地交易所表；期權只在
+ * server 級距表已載入、或沒有級距規則而有固定 tick 時才算確定。不確定回
+ * undefined — 下單規則不拿猜測的單位去擋真實委託。
+ */
+export function knownTickFor(contract: TickContract, price: number): number | undefined {
+    const st = contract.security_type;
+    if (st === 'FUT' || st === 'OPT') {
+        if (contract.tick_rule) {
+            prefetchTickBands(contract.tick_rule, st);
+            return bandTickFor(contract.tick_rule, price);
+        }
+        const t = Number(contract.tick);
+        return Number.isFinite(t) && t > 0 ? t : undefined;
+    }
+    if (st === 'IND') return undefined;
+    // 只認得一般股票（4 碼）、ETF（00 開頭）與權證；ETN、TDR、特別股等
+    // 其他代號的級距本地表不一定對，不拿來擋
+    if (!isWarrantContract(contract) && !/^\d{4}$/.test(contract.code) && !contract.code.startsWith('00')) return undefined;
+    return tickSizeFor(contract, price);
+}
+
+/** 價格是否落在跳動單位上（1/10000 定點比較；各級距的下緣都是該級距單位的倍數） */
+export function isOnTick(price: number, tick: number): boolean {
+    if (!Number.isFinite(price) || price <= 0 || !(tick > 0)) return false;
+    const t = fx(tick);
+    const p = fx(price);
+    return t > 0 && p > 0 && p % t === 0;
 }
 
 export function roundToTick(contract: TickContract, price: number): number {
