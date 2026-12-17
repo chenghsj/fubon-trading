@@ -1,3 +1,4 @@
+import { orderNotSent } from './order-outcome';
 import { knownServerInfo } from './server-info-store';
 import { brokerCapabilities } from './broker-capabilities';
 // src/lib/bracket.ts — bracket orders (括號單): after an entry order fills,
@@ -745,7 +746,7 @@ async function cancelEntry(id: string): Promise<'cancelled' | 'unconfirmed'> {
         }
         return final ? 'cancelled' : 'unconfirmed';
     } catch (error) {
-        if ((error as { mutationNotStarted?: boolean })?.mutationNotStarted) {
+        if (orderNotSent(error)) {
             update(id, p => ({ ...p, entryCancel: undefined, updatedAt: Date.now() }));
             throw error;
         }

@@ -194,6 +194,14 @@ it('a split exit approved once stops before the odd-lot leg if the server mode c
     expect((err as { mutationNotStarted?: boolean }).mutationNotStarted).toBeUndefined();
     expect(String(err.message)).toContain('零股分單未送出');
 });
+it('整張已送出、零股那一腳 503 NotConnected：整筆仍是結果不確定，不會因訊息被判成沒送出', async () => {
+    const { orderNotSent } = await import('./order-outcome');
+    m.stock.mockResolvedValueOnce({}).mockRejectedValueOnce(Object.assign(new Error('503 NotConnected: gateway'), { mutationNotStarted: true }));
+    const err = await placeStockExitByShares(contract, 'Sell', 1500, account).catch(e => e);
+    expect(String(err.message)).toContain('NotConnected');
+    expect((err as { mutationOutcomeUnknown?: boolean }).mutationOutcomeUnknown).toBe(true);
+    expect(orderNotSent(err)).toBe(false);
+});
 it('an odd leg that fails after dispatch is reported as unknown, not as unsent', async () => {
     m.stock.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('連線中斷'));
     const err = await placeStockExitByShares(contract, 'Sell', 1500, account).catch(e => e);

@@ -1,3 +1,4 @@
+import { orderNotSent } from '../lib/order-outcome';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 // src/components/grid-ticket.tsx — 鋪單 (order grid): lay N limit orders
@@ -472,7 +473,7 @@ export function GridTicket({
                         await cancelOrder(t.order.id, { beforeSend: beforeDispatch }).catch((error: unknown) => {
                             // A refusal before sending may be retried next
                             // cycle; anything else may have reached the broker.
-                            if ((error as { mutationNotStarted?: unknown } | null)?.mutationNotStarted === true) return;
+                            if (orderNotSent(error)) return;
                             unresolvedCancels.current.add(t.order.id);
                             notify({
                                 kind: 'err',

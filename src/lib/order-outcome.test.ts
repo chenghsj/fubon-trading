@@ -4,7 +4,7 @@ const refresh = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('./trading-state', () => ({ reconcileOrdersOnce: refresh }));
 
 import { apiPost } from './api';
-import { classifyHttpOrderError, classifyOrderError, orderErrorNotice, reportOrderError } from './order-outcome';
+import { classifyHttpOrderError, classifyOrderError, orderErrorNotice, orderNotSent, reportOrderError } from './order-outcome';
 
 afterEach(() => { vi.unstubAllGlobals(); refresh.mockClear(); });
 
@@ -125,5 +125,19 @@ describe('orderErrorNotice / reportOrderError (#249)', () => {
         expect(notify.mock.calls.map(c => c[0].title)).toEqual(['下單未送出', '下單失敗']);
         await Promise.resolve();
         expect(refresh).not.toHaveBeenCalled();
+    });
+});
+
+describe('orderNotSent：各處判斷「確定沒送出」用同一個規則', () => {
+    it('只有送出前擋下、NotConnected 算沒送出；結果不確定、券商拒單、沒有標記的錯誤都不算', () => {
+        expect(orderNotSent(Object.assign(new Error('x'), { mutationNotStarted: true }))).toBe(true);
+        expect(orderNotSent(new Error('NotConnected: gateway down'))).toBe(true);
+        expect(orderNotSent(Object.assign(new Error('x'), { mutationOutcomeUnknown: true }))).toBe(false);
+        expect(orderNotSent(new Error('OrderOutcomeUnknown: ...'))).toBe(false);
+        expect(orderNotSent(new Error('券商拒單'))).toBe(false);
+        expect(orderNotSent(new TypeError('Failed to fetch'))).toBe(false);
+        // 標記必須是 true：只有欄位存在不算
+        expect(orderNotSent({ mutationNotStarted: false })).toBe(false);
+        expect(orderNotSent(null)).toBe(false);
     });
 });

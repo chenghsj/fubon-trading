@@ -17,6 +17,7 @@
 // 彈出視窗沒有這個服務：關掉視窗就無法追蹤第二腳，所以彈出視窗停用兩腳送單
 // （面板顯示原因）；點價單筆下單不受影響。
 
+import { orderNotSent } from './order-outcome';
 import { useMemo, useSyncExternalStore } from 'react';
 import { displayBook } from './display-book';
 import { accountMatches, flashAccountKey } from './flash-account';
@@ -366,7 +367,7 @@ function run(rec: SpreadExecRecord, c: ReturnType<typeof execReduce>['commands']
             update(rec.id, { type: 'report', key: c.key, ...tradeReport(trade) });
             void reconcile();
         } catch (error) {
-            const notStarted = !!(error && typeof error === 'object' && 'mutationNotStarted' in error);
+            const notStarted = orderNotSent(error);
             const msg = error instanceof Error ? error.message : String(error);
             if (notStarted) failPlace(msg);
             else {
