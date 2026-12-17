@@ -45,6 +45,7 @@ import {
     ArrowUp,
     Bell,
     ArrowUpDown,
+    ChartBarBig,
     ChartCandlestick,
     Copy,
     Crosshair,
@@ -199,6 +200,15 @@ import {
 } from '../lib/price-axis-zoom';
 import { createOhlcStore } from '../lib/ohlc-legend';
 import { HighLowLayer, type HighLowStyle } from '../lib/chart-highlow';
+import {
+    nextVolProfileDensity,
+    volumeAtTime,
+    VOL_PROFILE_DENSITY_LABEL,
+    VOL_PROFILE_ROWS,
+    VolProfileLayer,
+    type VolProfileStyle,
+} from '../lib/chart-vol-profile';
+import { setVolProfileDensity, useVolProfileDensity } from '../lib/chart-vol-profile-prefs';
 import type { ChartColors } from '../lib/theme-store';
 import { OhlcLegend } from './ohlc-legend';
 import { MaLegend } from './ma-legend';
@@ -268,6 +278,8 @@ export function CandleChart({
     onShowOhlcChange,
     showHighLow: showHighLowProp,
     onShowHighLowChange,
+    showVolProfile: showVolProfileProp,
+    onShowVolProfileChange,
 }: {
     panelId?: string;
     contract: ContractBase;
@@ -293,6 +305,9 @@ export function CandleChart({
     // 可見範圍最高／最低標記（#240）：存法同 K 棒讀值。缺省 = 顯示
     showHighLow?: boolean;
     onShowHighLowChange?: (show: boolean) => void;
+    // 可見範圍分價量疊圖：存法同 K 棒讀值。缺省 = 隱藏
+    showVolProfile?: boolean;
+    onShowVolProfileChange?: (show: boolean) => void;
 }) {
     const hostRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
@@ -334,6 +349,13 @@ export function CandleChart({
         setLocalShowHighLow(!showHighLow);
         onShowHighLowChange?.(!showHighLow);
     };
+    const [localShowVolProfile, setLocalShowVolProfile] = useState(showVolProfileProp ?? false);
+    const showVolProfile = onShowVolProfileChange ? showVolProfileProp === true : localShowVolProfile;
+    const toggleVolProfile = () => {
+        setLocalShowVolProfile(!showVolProfile);
+        onShowVolProfileChange?.(!showVolProfile);
+    };
+    const volProfileDensity = useVolProfileDensity();
     // A view choice, like a manual price-axis zoom: keep it local to this chart.
     // Far-away overlays stay outside the candle-focused view until requested.
     const [includeIndicatorsInScale, setIncludeIndicatorsInScale] = useState(false);
@@ -349,6 +371,7 @@ export function CandleChart({
         restorePriceAutoScale();
     };
     const highLowRef = useRef<HighLowLayer | null>(null);
+    const volProfileRef = useRef<VolProfileLayer | null>(null);
     // 讀值列自己訂閱這個 store：讀值變動只重繪讀值列
     const ohlcStore = useMemo(createOhlcStore, []);
     const [hostWidth, setHostWidth] = useState(0);
@@ -783,6 +806,13 @@ export function CandleChart({
         const highLow = new HighLowLayer({ ...highLowColors(c), visible: false, format: (p) => String(p) });
         candles.attachPrimitive(highLow);
         highLowRef.current = highLow;
+        // 可見範圍分價量：量從 barsRef 依時間取（K 棒序列本身不帶量）
+        const volProfile = new VolProfileLayer(
+            { ...volProfileColors(c), visible: false, rows: VOL_PROFILE_ROWS.normal, widthRatio: 0.3 },
+            (time) => volumeAtTime(barsRef.current, Number(time)),
+        );
+        candles.attachPrimitive(volProfile);
+        volProfileRef.current = volProfile;
 
         chart.subscribeClick((param) => {
             // 這一下按下時的指標擁有者不是點價下單／圖表（畫圖、委託線、武裝中
@@ -1002,6 +1032,7 @@ export function CandleChart({
             chartRef.current = null;
             candleSeriesRef.current = null;
             highLowRef.current = null;
+            volProfileRef.current = null;
         };
     }, []);
 
@@ -1106,6 +1137,16 @@ export function CandleChart({
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [showHighLow, themeKey, ohlcDecimals]);
+
+    // 分價量疊圖：顯示開關、列數疏密、主題配色
+    useEffect(() => {
+        volProfileRef.current?.setStyle({
+            ...volProfileColors(colors),
+            visible: showVolProfile,
+            rows: VOL_PROFILE_ROWS[volProfileDensity],
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [showVolProfile, volProfileDensity, themeKey]);
 
     // load kbars on symbol/timeframe change; pages of older history are
     // pulled on demand by the visible-range subscription (loadMoreRef)
@@ -1451,6 +1492,7 @@ export function CandleChart({
             // must never take the app down — history reload will resync
         }
         ohlcStore.bump(); // K 棒讀值跟著最新成交
+        volProfileRef.current?.invalidate(); // 同價成交只加量，K 棒不變也要重畫分價量
         // 歷史載入失敗後 live bar 已開始堆 — 圖上有東西就不該再掛
         // 「無 K 線資料」（同值 setState React 會 bail out）
         setEmpty(false);
@@ -2463,6 +2505,19 @@ export function CandleChart({
                     <ArrowUpDown size={12} />
                 </Button>
                 <Button size="compact" variant="ghost"
+                    className={styles.iconBtnToggle[showVolProfile ? 'on' : 'off']}
+                    onClick={toggleVolProfile}
+                    onContextMenu={(e) => {
+                        e.preventDefault();
+                        setVolProfileDensity(nextVolProfileDensity(volProfileDensity));
+                    }}
+                    title={`分價量（目前畫面範圍，依 K 棒漲跌分色，列數${VOL_PROFILE_DENSITY_LABEL[volProfileDensity]}）：${showVolProfile ? '顯示中 — 點擊隱藏' : '已隱藏 — 點擊顯示'}；右鍵切換列數粗／中／細`}
+                    aria-label='分價量'
+                    aria-pressed={showVolProfile}
+                >
+                    <ChartBarBig size={12} style={{ transform: 'scaleX(-1)' }} />
+                </Button>
+                <Button size="compact" variant="ghost"
                     className={styles.iconBtnToggle[gridStyle === 'none' ? 'off' : 'on']}
                     onClick={() => setChartGridStyle(nextChartGridStyle(gridStyle))}
                     title={gridStyle === 'horz'
@@ -2811,6 +2866,11 @@ function drawingPnlPerPoint(
     }
     if (market === 'S') return s.qty * (s.lot === 'IntradayOdd' ? 1 : 1000);
     return null;
+}
+
+// 分價量：上漲 K 棒量用漲色、下跌用跌色，半透明壓在 K 棒底下；POC 線用文字色
+function volProfileColors(c: ChartColors): Pick<VolProfileStyle, 'upColor' | 'downColor' | 'pocColor' | 'opacity'> {
+    return { upColor: c.up, downColor: c.down, pocColor: c.text, opacity: 0.28 };
 }
 
 // 最高標記用漲色、最低用跌色（跟著紅漲綠跌／綠漲紅跌設定）；字樣與底色
