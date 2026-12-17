@@ -425,11 +425,17 @@ export const ohlcLabel = style({
 
 // 價格軸右下角（時間軸右側的空角落）的「自動」縮放鈕：
 // 自動時淡色提示，手動縮放後亮起，點一下恢復自動
-const priceAutoBase = style({
+// 「含指標」排在「自動」左邊，兩顆共用同一個角落容器
+export const priceAxisCorner = style({
     position: 'absolute',
     right: '4px',
     bottom: '5px',
     zIndex: 4,
+    display: 'flex',
+    gap: '3px',
+});
+
+const priceAutoBase = style({
     padding: '1px 5px',
     border: `1px solid ${vars.color.border}`,
     borderRadius: vars.radius.sm,
@@ -450,6 +456,19 @@ export const priceAutoBtn = styleVariants({
     manual: [priceAutoBase, {
         color: vars.color.onAccent,
         background: vars.color.accent,
+        borderColor: vars.color.accent,
+    }],
+});
+
+// 「含指標」：開啟時以強調色外框標示（不填滿，避免和手動縮放亮起的「自動」混淆）
+export const priceScaleOptBtn = styleVariants({
+    off: [priceAutoBase, {
+        color: vars.color.mutedForeground,
+        opacity: 0.55,
+        ':hover': { opacity: 1, color: vars.color.foreground },
+    }],
+    on: [priceAutoBase, {
+        color: vars.color.accent,
         borderColor: vars.color.accent,
     }],
 });
