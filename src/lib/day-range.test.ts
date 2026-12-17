@@ -13,6 +13,9 @@ import {
     railPos,
     railScale,
     railTicks,
+    isPositionHot,
+    positionText,
+    positionTitle,
     railTitle,
     rangePosition,
     withNightSession,
@@ -221,6 +224,24 @@ describe('rangePosition', () => {
         expect(rangePosition({ high: 110, low: 100, close: 112 })).toBe(100);
         expect(rangePosition({ high: 110, low: 100, close: 98 })).toBe(0);
         expect(rangePosition({ high: 100, low: 100, close: 100 })).toBeNull();
+    });
+});
+
+describe('看板位階格', () => {
+    it('超過 70% 才變色（剛好 70% 不算），沒有區間時不變色、顯示空值', () => {
+        expect(isPositionHot(70)).toBe(false);
+        expect(isPositionHot(70.4)).toBe(true);
+        expect(isPositionHot(null)).toBe(false);
+        expect(positionText(83.3)).toBe('83%');
+        expect(positionText(null)).toBe('—');
+    });
+
+    it('提示寫出定義、目前位階與現價對開盤', () => {
+        expect(positionTitle(83.3, 2440, 2430)).toBe(
+            '日內位階：現價在今日最低到最高之間的位置（0% 最低、100% 最高），跟著報價即時更新\n目前 83%，現價高於開盤；超過 70% 變色',
+        );
+        expect(positionTitle(10, 2420, 2430)).toContain('現價低於開盤');
+        expect(positionTitle(null, undefined, undefined)).toContain('還沒有區間');
     });
 });
 

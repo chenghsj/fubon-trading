@@ -12,8 +12,12 @@ import {
     dayRangeOf,
     dirVsOpen,
     INDEX_FUTURE_SCALES,
+    isPositionHot,
     nightSessionOhl,
     nightWindowOf,
+    positionText,
+    positionTitle,
+    rangePosition,
     STOCK_SCALES,
     withNightSession,
     withNightVolume,
@@ -429,6 +433,13 @@ export function QuoteBoard({
               });
     // 指數期（台指期等）：尺從 ±2.5% 起跳，數字列兩端放距低、距高點數；個股期照個股
     const isIndexFuture = contract.security_type === 'FUT' && contract.underlying_kind === 'I';
+    // 日內位階（現價在今日高低之間的位置）：高低與區間軌同一套（期貨全盤含夜盤），每筆報價重算
+    const position =
+        close !== undefined && high !== undefined && low !== undefined && Number.isFinite(close)
+            ? rangePosition({ high, low, close })
+            : null;
+    const positionHot = isPositionHot(position);
+    const positionNote = [positionTitle(position, close, open), sessionNote].filter(Boolean).join('\n');
     const fmtPoints = (v: number) => fmtPrice(v, tickDecimals(tickSizeFor(contract, close ?? v)));
     // 高、低跟開盤價比上色（使用者指定）：軌道數字列和數字欄同一套，縮窄切換時顏色不會變
     const vsOpen = (v: number | undefined) => {
@@ -622,6 +633,25 @@ export function QuoteBoard({
                 </Fragment>
             );
         }
+        if (f === 'position') {
+            return (
+                <Fragment key={f}>
+                    <span
+                        className={`${styles.pairLabel} ${styles.stockPosition} ${rowClass(top)} ${styles.tipLabel} ${styles.tipCell}`}
+                        title={positionNote}
+                    >
+                        位階
+                    </span>
+                    <span
+                        className={`${styles.pairValue} ${styles.stockPosition} ${rowClass(top)} ${styles.tipCell}${positionHot ? ` ${styles.positionHot}` : ''}`}
+                        title={positionNote}
+                        data-hot={positionHot || undefined}
+                    >
+                        {positionText(position)}
+                    </span>
+                </Fragment>
+            );
+        }
         return (
             <Fragment key={f}>
                 <span
@@ -681,6 +711,7 @@ export function QuoteBoard({
     // 價格旁的量（compact、tight）跟著數字欄的開關：量、量比各自關得掉
     const tagVolume = showS('volume') && vol !== undefined;
     const tagRatio = showRatio && showS('ratio');
+    const tagPosition = showS('position');
 
     const dir =
         chg === undefined || chg === 0 ? 'flat' : chg > 0 ? 'up' : 'down';
@@ -787,6 +818,12 @@ export function QuoteBoard({
                                     {tagRatio && (
                                         <span className={tagVolume ? styles.stockVolTagRatio : undefined}>量比 {fmtVolumeRatio(volumeRatio)}</span>
                                     )}
+                                </span>
+                            )}
+                            {/* 位階：compact、tight 統計收起時留在價格旁（數字欄的位階格同時收起） */}
+                            {tagPosition && (
+                                <span className={`${styles.stockPosTag} ${styles.tipCell}${positionHot ? ` ${styles.positionHot}` : ''}`} title={positionNote}>
+                                    位階 {positionText(position)}
                                 </span>
                             )}
                             {statColumns.length > 0 && <div className={styles.stockStats}>{statColumns}</div>}

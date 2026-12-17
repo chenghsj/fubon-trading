@@ -136,9 +136,13 @@ const idx = {
 };
 
 describe('個股自訂欄位', () => {
-    it('關掉開與漲跌停：數字欄不畫，單格欄重排成上排量、下排量比', () => {
+    it('關掉開、位階與漲跌停：數字欄不畫，單格欄重排成上排量、下排量比', () => {
         display = { quote: { tick }, snapshot: { yesterday_volume: 48000 }, book };
-        const root = render(STOCK, undefined, cfg((f) => toggleField(f, 'stock', 'open'), (f) => toggleField(f, 'stock', 'limits'))).root;
+        const root = render(STOCK, undefined, cfg(
+            (f) => toggleField(f, 'stock', 'open'),
+            (f) => toggleField(f, 'stock', 'limits'),
+            (f) => toggleField(f, 'stock', 'position'),
+        )).root;
         expect(root.findAll(hasClass(styles.pairGroup)).map(texts)).toEqual([['高', '2,445', '低', '2,415']]);
         const run = root.find(hasClass(styles.volGroup));
         expect(texts(run)).toEqual(['量', '33,257', '量比', '0.69']);
@@ -153,10 +157,11 @@ describe('個股自訂欄位', () => {
             (f) => moveField(f, 'stock', 'limits', -1),
             (f) => moveField(f, 'stock', 'limits', -1),
             (f) => moveField(f, 'stock', 'limits', -1),
+            (f) => moveField(f, 'stock', 'limits', -1),
             (f) => moveField(f, 'stock', 'volume', -1),
         );
         const stats = render(STOCK, undefined, fields).root.find(hasClass(styles.stockStats));
-        expect(texts(stats)).toEqual(['漲停', '2,680', '跌停', '2,200', '高', '2,445', '低', '2,415', '量', '33,257', '開', '2,430', '量比', '0.69']);
+        expect(texts(stats)).toEqual(['漲停', '2,680', '跌停', '2,200', '高', '2,445', '低', '2,415', '量', '33,257', '開', '2,430', '量比', '0.69', '位階', '17%']);
         // 第一格在上排，其餘在下排
         const run = stats.find(hasClass(styles.volGroup));
         expect(run.findAll(hasClass(styles.rowTop)).map(texts).flat()).toEqual(['量', '33,257']);
@@ -179,6 +184,26 @@ describe('個股自訂欄位', () => {
         expect(allText(noRatio.find(hasClass(styles.stockVolTag)))).toBe('量 33,257');
         const none = render(STOCK, undefined, cfg((f) => toggleField(f, 'stock', 'ratio'), (f) => toggleField(f, 'stock', 'volume'))).root;
         expect(none.findAll(hasClass(styles.stockVolTag))).toHaveLength(0);
+    });
+
+    it('位階：數字欄一格、價格旁一個標籤，跟著開關；關掉後兩處都不畫', () => {
+        display = { quote: { tick }, snapshot: { yesterday_volume: 48000 }, book };
+        const on = render(STOCK).root;
+        expect(allText(on.find(hasClass(styles.stockPosTag)))).toBe('位階 17%');
+        // 17% 沒有超過 70%，不變色
+        expect(on.findAll(hasClass(styles.positionHot))).toHaveLength(0);
+        const off = render(STOCK, undefined, cfg((f) => toggleField(f, 'stock', 'position'))).root;
+        expect(off.findAll(hasClass(styles.stockPosTag))).toHaveLength(0);
+        expect(off.findAll(hasClass(styles.stockPosition))).toHaveLength(0);
+    });
+
+    it('位階超過 70% 時數字欄與價格旁標籤都變色，提示寫出現價高於開盤', () => {
+        // 高 2,445、低 2,415：2,440 是 83%
+        display = { quote: { tick: { ...tick, close: '2440', price_chg: '0' } }, snapshot: { yesterday_volume: 48000 }, book };
+        const root = render(STOCK).root;
+        const hot = root.findAll(hasClass(styles.positionHot));
+        expect(hot.map(allText).sort()).toEqual(['83%', '位階 83%']);
+        expect(hot[0]!.props.title).toContain('目前 83%，現價高於開盤；超過 70% 變色');
     });
 
     it('數字欄整區移到區間軌前面', () => {
