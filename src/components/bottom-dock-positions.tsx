@@ -2,23 +2,17 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
-import { canTrade } from '../lib/account-tradable';
 // src/components/bottom-dock-positions.tsx — 持倉 tab：響應式欄位、
 // 分帳戶區段、批次市價平倉（arm-lock 防誤觸）
 
-import { reconcileAfterUnknownOutcome } from '../lib/order-outcome';
+import { batchCloseNotices, closeNotices, closePosition, type CloseMode, type CloseOutcome } from '../lib/position-close';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
-import { contractMarket } from '../lib/contract-market';
 import { ensureContract } from '../lib/contracts-cache';
-import { maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
+import { maskMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
-import {
-    notify,
-    placeQuickOrder,
-    placeStockExitByShares,
-} from '../lib/trade';
+import { notify } from '../lib/trade';
 import type { AccountedPosition } from '../lib/types/portfolio';
 import {
     fmtInt,
@@ -192,87 +186,45 @@ export function PositionsPane({
     };
 
     // 捕捉列本身的帳戶；不得以目前選取帳戶補猜持倉歸屬。
-    const closeOne = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
-        const account = p.account;
-        if (!account || !canTrade(account) || !account.broker_id || !account.account_id || !['S', 'F'].includes(account.account_type)) {
-            throw new Error('持倉帳戶歸屬不明，未送出委託');
-        }
-        if ((isStockPosition(p) ? 'S' : 'F') !== account.account_type) throw new Error('持倉單位與帳戶市場不符，未送出委託');
-        if (!Number.isInteger(p.quantity) || p.quantity <= 0 || !['Buy', 'Sell'].includes(p.direction)) {
-            throw new Error('持倉數量或方向不明，未送出委託');
-        }
-        if (isStockPosition(p) && (mode2 === 'reverse' || !('cond' in p) || p.cond !== 'Cash')) {
-            throw new Error('股票反手或信用持倉請分開確認交易條件，未送出委託');
-        }
+    // 平／反／批次平倉 all go through the 平倉 module (CONTEXT.md「平倉」):
+    // checks, the cross-window lock, 停損停利 ended first, restore when unfilled
+    const closeOne = async (p: AccountedPosition, mode2: CloseMode): Promise<CloseOutcome> => {
         const contract = await ensureContract(p.code);
-        if (contractMarket(contract.security_type) !== account.account_type) throw new Error('商品與持倉帳戶市場不符，未送出委託');
-        const exit = p.direction === 'Buy' ? 'Sell' : 'Buy';
-        if (isStockPosition(p)) {
-            await placeStockExitByShares(contract, exit, p.quantity, account);
-        } else {
-            await placeQuickOrder(contract, exit, null, mode2 === 'reverse' ? p.quantity * 2 : p.quantity,
-                { source: 'closeout', account, ocType: mode2 === 'reverse' ? 'Auto' : 'Cover' });
-        }
-        return { exit, qty: mode2 === 'reverse' ? p.quantity * 2 : p.quantity };
+        // an unclear direction or a non-positive quantity gives 0: refused as 數量或方向不明
+        const sign = p.direction === 'Buy' ? 1 : p.direction === 'Sell' ? -1 : 0;
+        const net = p.quantity > 0 ? sign * p.quantity : 0;
+        return closePosition({ account: p.account, contract, net, cond: 'cond' in p ? p.cond : null }, mode2);
     };
 
     // 平/反 are one-click market orders on the whole position — locked by
     // default like 閃電下單 (issue #1: 存股族一秒反向很可怕)
-    const act = async (p: AccountedPosition, mode2: 'close' | 'reverse') => {
+    const act = async (p: AccountedPosition, mode2: CloseMode) => {
         if (busyCode || busy) return;
         setBusyCode(p.code);
         try {
-            const { exit, qty } = await closeOne(p, mode2);
-            notify({
-                kind: 'ok',
-                title: mode2 === 'close' ? '⏹ 平倉單已送出' : '🔄 反手單已送出',
-                // 平倉／反手量＝持倉數量：遮金額時不露，之後才開也會重遮（#268）
-                body: `${p.code} 市價${exit === 'Buy' ? '買' : '賣'} ${secretMoney(
-                    isStockPosition(p) ? fmtStockLots(qty) : `${qty} 口`,
-                )}`,
-            });
+            const outcome = await closeOne(p, mode2).catch((e: unknown): CloseOutcome =>
+                ({ kind: 'refused', mode: mode2, code: p.code, reason: `商品資料讀取失敗，未送出委託：${e instanceof Error ? e.message : String(e)}` }));
+            for (const n of closeNotices(outcome)) notify(n);
             onChanged();
-        } catch (e) {
-            // 確定一筆都沒送出（mutationNotStarted）就照實說未送出
-            const notSent = (e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true;
-            notify({
-                kind: 'err',
-                title: mode2 === 'close' ? (notSent ? '平倉未成立（未送出或被券商拒絕）' : '平倉未完整確認') : (notSent ? '反手未成立（未送出或被券商拒絕）' : '反手未完整確認'),
-                body: notSent ? (e instanceof Error ? e.message : String(e)) : `可能已有部分委託送出或結果未知，請手動核對，勿直接重送。${e instanceof Error ? e.message : String(e)}`,
-            });
-            if (!notSent) reconcileAfterUnknownOutcome();
         } finally {
             setBusyCode(null);
         }
     };
 
-    // 批次市價平倉：逐筆送出（避免撞上游帳務 rate limit），完成回報筆數
+    // 批次市價平倉：逐筆送出（避免撞上游帳務 rate limit）；一筆不成不影響下一筆，最後彙總
     const runBatchClose = async () => {
         const targets = rows.filter((p) => selected.has(posKey(p)));
         if (targets.length === 0 || busy || busyCode) return;
         setBusy({ done: 0, total: targets.length });
-        let ok = 0;
-        let firstErr = '';
+        const outcomes: CloseOutcome[] = [];
         for (const p of targets) {
-            try {
-                await closeOne(p, 'close');
-                ok++;
-            } catch (e) {
-                if (!firstErr) {
-                    firstErr = `${p.code}: ${e instanceof Error ? e.message : String(e)}`;
-                }
-            }
+            outcomes.push(await closeOne(p, 'close').catch((e: unknown): CloseOutcome =>
+                ({ kind: 'refused', mode: 'close', code: p.code, reason: `商品資料讀取失敗，未送出委託：${e instanceof Error ? e.message : String(e)}` })));
             setBusy((b) => (b ? { done: b.done + 1, total: b.total } : b));
         }
         setBusy(null);
         setSelected(new Set());
-        const fail = targets.length - ok;
-        notify({
-            kind: fail > 0 ? 'err' : 'ok',
-            title: '批次平倉請核對委託',
-            body: `已送出 ${ok} 筆 / 未完整確認 ${fail} 筆；可能部分送出，勿直接重送${firstErr ? `｜${firstErr}` : ''}`,
-        });
-        if (fail > 0) reconcileAfterUnknownOutcome();
+        for (const n of batchCloseNotices(outcomes)) notify(n);
         onChanged();
     };
 

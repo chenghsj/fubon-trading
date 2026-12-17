@@ -7,6 +7,8 @@ import type { Account, AccountedPosition } from '../lib/types/portfolio';
 const mocks = vi.hoisted(() => ({ place: vi.fn(), stock: vi.fn(), notify: vi.fn(), simulation: undefined as boolean | undefined }));
 vi.mock('../lib/trade', () => ({ placeQuickOrder: mocks.place, placeStockExitByShares: mocks.stock, notify: mocks.notify }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true }));
+// the 平倉 module ends the position's 停損停利 first: none here
+vi.mock('../lib/flash-conditional', () => ({ flashStopProtections: async () => ({ stopped: 0, blocked: [], failed: [], restore: [], env: 'e' }) }));
 vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) => ({ code, name: code, security_type: code === '2330' ? 'STK' : code === '030392' ? 'WRT' : 'FUT' }) }));
 vi.mock('../lib/server-info-store', () => ({ useServerInfo: () => null, yesterdayQuantityNotice: () => null, knownServerInfo: () => ({ simulation: mocks.simulation }) }));
 vi.mock('./bottom-dock-shared', async original => ({ ...await original<object>(), useMeasuredWidth: () => ({ ref: { current: null }, width: 1400 }) }));
@@ -60,7 +62,7 @@ it.each([true, false, undefined])('allows unsigned position exits only when simu
 it('does not infer an unknown owner from the selected account', async () => {
     await mount({ ...position, account: undefined }); await click('平');
     expect(mocks.place).not.toHaveBeenCalled();
-    expect(operationNotice(mocks.notify, '平倉未完整確認').body).toContain('帳戶歸屬不明');
+    expect(operationNotice(mocks.notify, '平倉未送出').body).toContain('帳戶歸屬不明');
 });
 it.each(['Submitted', 'PartFilled', 'timeout'])('submits exactly one owner-scoped Auto reverse order for %s', async status => {
     if (status === 'timeout') mocks.place.mockRejectedValueOnce(new Error('timeout'));

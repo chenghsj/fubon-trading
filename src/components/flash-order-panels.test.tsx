@@ -157,7 +157,7 @@ it('says the order was not sent when the account changes during confirmation', a
     });
 });
 
-it('uses the same not-sent notice when a flatten confirmation sees an account change', async () => {
+it('says the 平倉 was not sent when its confirmation sees an account change', async () => {
     let rejectOrder!: (error: Error) => void;
     mocks.place.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOrder = reject; }));
     await act(async () => { view = create(render()); });
@@ -166,9 +166,10 @@ it('uses the same not-sent notice when a flatten confirmation sees an account ch
     keys = [{ F: 'F:BR:12345B' }, keys[1]];
     await act(async () => { view.update(render()); });
     await act(async () => { rejectOrder(new Error('確認期間帳戶已變更，請重新確認')); });
+    // the 平倉 module's not-sent notice (one wording for every close)
     expect(mocks.notify).toHaveBeenCalledWith({
         kind: 'err',
-        title: '閃電下單未送出',
+        title: '⚡ 平倉未成立（未送出或被券商拒絕）',
         body: '確認期間帳戶已變更，這筆沒有送出，請重新確認',
     });
 });

@@ -1,4 +1,5 @@
 import { contractMarket, isWarrantContract } from './contract-market';
+import { stockExitLegs } from './stock-exit-legs';
 import { warrantExitBySharesProblem, warrantMarketOrderBlock, warrantOrderProblem } from './warrant-rules';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
@@ -588,13 +589,12 @@ export async function placeStockExitByShares(
     assertTradingLive();
     if (!capturedAccount || capturedAccount.account_type !== 'S') throw mutationNotStartedError('缺少股票平倉帳戶');
     if (contractMarket(contract.security_type) !== 'S') throw mutationNotStartedError('股票股數平倉僅支援股票');
-    if (!Number.isSafeInteger(shares) || shares <= 0) throw mutationNotStartedError('平倉股數必須是正整數');
-    const lots = Math.floor(shares / 1000);
-    const odd = shares % 1000;
+    const legs = stockExitLegs(contract, action, shares);
+    if ('problem' in legs) throw mutationNotStartedError(legs.problem);
+    const { lots, odd, oddLimit: limitPrice } = legs;
     const warrantProblem = warrantExitBySharesProblem(contract, shares);
     if (warrantProblem) throw mutationNotStartedError(`${warrantProblem}，尚未送出任何分單`);
-    const limitPrice = action === 'Sell' ? contract.limit_down : contract.limit_up;
-    if (odd && (!Number.isFinite(limitPrice) || !limitPrice || limitPrice <= 0)) throw mutationNotStartedError('零股需要有效漲跌停價，尚未送出任何分單');
+    if (odd && limitPrice === null) throw mutationNotStartedError('零股需要有效漲跌停價，尚未送出任何分單');
     // 拆單前先做一次合併的平倉確認（整張市價＋零股限價兩腳只問一次，
     // 內層兩腳已確認過，以 source:'system' 送出免得連問兩次）
     if (orderNeedsConfirmation('closeout')) {
