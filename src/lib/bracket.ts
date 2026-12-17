@@ -84,6 +84,7 @@ import { stepPrice } from './utils/ticksize';
 import { bandTickFor, prefetchTickBands } from './tick-bands';
 import type { Trade } from './types/order';
 import type { Action, FuturesOCType, StockOrderCond, StockOrderLot, TradeCacheHealth } from './types/order';
+import { markWindowProtectionsRunning } from './window-protections';
 
 export type { BracketPlan } from './bracket-core';
 
@@ -773,6 +774,7 @@ export function useBrackets(): BracketPlan[] {
 
 let started = false;
 export function startBracketRuntime() {
+    markWindowProtectionsRunning();
     if (started || !main) return;
     started = true;
     void claimExecutor(EXECUTOR_LOCK).settled.then(() => {

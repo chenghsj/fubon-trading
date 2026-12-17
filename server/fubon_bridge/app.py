@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from .broker import Broker
+from .broker import MUTATION_LOG, Broker, OrderNotSent
 from .config import Config, ROOT
 from .data_dir import data_paths
 from .mapping import now
@@ -268,6 +268,11 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     async def invalid(_, error):
         return JSONResponse({"detail": str(error)}, status_code=400)
 
+    @app.exception_handler(OrderNotSent)
+    async def not_sent(_, error):
+        # the front end reads error_code: refused before the SDK, certainly not sent
+        return JSONResponse({"detail": str(error), "error_code": "OrderNotSent"}, status_code=400)
+
     @app.exception_handler(FeatureUnavailable)
     async def unsupported_feature(_, error):
         return JSONResponse({'detail': str(error)}, status_code=501)
@@ -287,7 +292,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
 
     @app.get("/api/v1/info")
     def info():
-        return dict(name="Fubon Trading", version="0.1.0", broker="fubon", sdk_version="2.5.0", native_panel_api=1, native_condition_exit=1,
+        return dict(name="Fubon Trading", version="0.1.0", broker="fubon", sdk_version="2.5.0", native_panel_api=1, native_condition_exit=1, max_order_quantity=cfg.max_quantity,
             description="Independent fork of Shioaji Pro; Fubon Neo local adapter",
             protocols=["http", "sse"], simulation=cfg.mode != "live", mode=cfg.mode,
             instance_id=broker.instance_id, connected=cfg.mode == "demo" or bool(broker.sdk and not broker.error),
@@ -851,7 +856,9 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     def place_order(body: PlaceOrder):
         order = body.stock_order or body.futures_order
         if order.quantity > cfg.max_quantity:
-            raise ValueError(f"超過本機單筆數量上限 {cfg.max_quantity}")
+            MUTATION_LOG.warning("place refused code=%s qty=%s mode=%s: over local max %s",
+                                 body.contract.code[:24], order.quantity, cfg.mode, cfg.max_quantity)
+            raise OrderNotSent(f"超過本機單筆數量上限 {cfg.max_quantity}")
         account = broker.account(order.account)
         cost=body.paper_cost.model_dump() if body.paper_cost else None
         return broker.place(body.contract.model_dump(),order.model_dump(exclude={"account"}),account,paper_cost=cost)
@@ -882,6 +889,13 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         if body.quantity is None or body.quantity > cfg.max_quantity:
             raise ValueError("無效修改數量")
         return broker.mutate(body.trade_id, "quantity", body.quantity)
+
+    @app.post("/api/v1/portfolio/exit_conditions")
+    def exit_conditions(body: dict = Body(...)):
+        codes = body.get("codes")
+        if not isinstance(codes, list) or not all(isinstance(c, str) for c in codes) or len(codes) > 8:
+            raise ValueError("商品代碼格式錯誤")
+        return dict(conditions=broker.exit_conditions(broker.account(body), codes))
 
     @app.post("/api/v1/portfolio/position_unit")
     def positions(body: dict = Body(...)):

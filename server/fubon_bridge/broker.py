@@ -27,6 +27,11 @@ _EMPTY_ORDER_REPLIES = frozenset({"查無資料", "無資料", "無此資料", "
 MUTATION_LOG = logging.getLogger("fubon_bridge.mutations")
 
 
+class OrderNotSent(ValueError):
+    """An order this service refused before calling the SDK: it was certainly not sent."""
+
+
+
 def _masked_trade_id(ident):
     """broker:account:date:seq with only the account's last 3 characters kept."""
     parts = str(ident).split(":")
@@ -1273,6 +1278,24 @@ class Broker:
             return [deepcopy(t) for t in self.trades.values() if t["order"]["account"] == account]
 
     def place(self, contract_key, order, account, *, client_tag=None, paper_cost=None, strategy_day=None):
+        """Send one order; a refusal of this service is written to the mutation log.
+
+        The front end may show only the HTTP status; this line explains a
+        close or an order that never reached the broker.
+        """
+        reached = [False]
+        try:
+            return self._place(contract_key, order, account, client_tag=client_tag, paper_cost=paper_cost, strategy_day=strategy_day, reached=reached)
+        except ValueError as error:
+            if reached[0] or type(error) is not ValueError:
+                raise
+            MUTATION_LOG.warning("place refused code=%s action=%s qty=%s mode=%s: %s", str(contract_key.get("code", ""))[:24],
+                                 order.get("action"), order.get("quantity"), self.config.mode, error)
+            # refused here, before the SDK was called: certainly not sent
+            raise OrderNotSent(str(error)) from error
+
+    def _place(self, contract_key, order, account, *, client_tag=None, paper_cost=None, strategy_day=None, reached=None):
+        reached = reached if reached is not None else [False]
         with self.lock:
             if self.transitioning:
                 raise ValueError("交易模式正在切換，請重新解鎖後確認帳戶")
@@ -1326,7 +1349,9 @@ class Broker:
             from fubon_neo.sdk import FutOptOrder, Order
             from fubon_neo.constant import BSAction, TimeInForce, FutOptMarketType, FutOptPriceType, FutOptOrderType, MarketType, PriceType, OrderType
             shared = dict(buy_sell=getattr(BSAction, order["action"]), symbol=contract["code"],
-                          time_in_force=getattr(TimeInForce, order["order_type"]), price=str(order["price"]),
+                          time_in_force=getattr(TimeInForce, order["order_type"]),
+                          # a market order carries no price: the broker answers "Price should be empty"
+                          price=None if order["price_type"] in {"MKT", "MKP"} else str(order["price"]),
                           user_def=client_tag or (("FW" + uuid.uuid4().hex[:8]) if self.config.mode == "sandbox" else "FubonWeb"))
             if kind == "STK":
                 lot = order.get("order_lot", "Common")
@@ -1335,6 +1360,7 @@ class Broker:
                 obj = Order(**shared, quantity=order["quantity"]*(1000 if lot == "Common" else 1),
                     market_type=getattr(MarketType, {"Common": "Common", "IntradayOdd": "IntradayOdd", "Odd": "Odd"}[lot]),
                     price_type=getattr(PriceType, {"LMT": "Limit", "MKT": "Market"}[order["price_type"]]), order_type=OrderType.Stock)
+                reached[0] = True
                 row = unwrap(self.sdk.stock.place_order(self.raw_account(account), obj))
             else:
                 market = "Option" if kind == "OPT" else "Future"
@@ -1343,6 +1369,7 @@ class Broker:
                 obj = FutOptOrder(**shared, lot=order["quantity"], market_type=getattr(FutOptMarketType, market),
                     price_type=getattr(FutOptPriceType, {"LMT": "Limit", "MKT": "Market", "MKP": "RangeMarket"}[order["price_type"]]),
                     order_type=getattr(FutOptOrderType, {"New": "New", "Cover": "Close", "Auto": "Auto", "DayTrade": "FdayTrade"}[order.get("octype", "Auto")]))
+                reached[0] = True
                 row = unwrap(self.sdk.futopt.place_order(self.raw_account(account), obj))
             trade = self._remember(row, contract, account)
             # A marketable order can be filled before this response exists.
@@ -1525,6 +1552,80 @@ class Broker:
             if inventory or any(int(field(row, 'status', -1)) not in {30, 40, 50, 90} for row in orders):
                 raise ValueError("券商帳戶仍有庫存或未完成委託，請先處理並核對後再切換")
         self.ready()
+
+    # Status texts of a broker 條件單 that can no longer fire. Anything else,
+    # including a status this service does not recognise, counts as live.
+    _ENDED_CONDITION_WORDS = ("刪除", "取消", "失效", "失敗", "成交", "過期", "到期", "結束", "完成")
+
+    @staticmethod
+    def _condition_product(symbol, futures):
+        """The product a 條件單 or a position code is on.
+
+        Fubon reports a futures 條件單 as product + delivery month (TMF202612),
+        while positions and aliases use month codes (TMFL6, TXFR1): both are
+        reduced to the product (TMF, TXF). Every month of a product matches,
+        on purpose. Stocks match by their code.
+        """
+        symbol = str(symbol or "").strip().upper()
+        if not futures:
+            return symbol
+        month = re.fullmatch(r"([A-Z0-9]+?)\d{6}(?:\d{2})?", symbol)
+        if month:
+            return month.group(1)
+        coded = re.fullmatch(r"([A-Z0-9]+?)(?:[A-X]\d|R[123])", symbol)
+        return coded.group(1) if coded else symbol
+
+    def exit_conditions(self, account, codes):
+        """Broker 條件單 on these products that may still fire.
+
+        A 平倉／反手 must not go out while one could still close the position
+        again (it would open the other side). Both futures sessions are read;
+        a failed read raises, and the caller then sends nothing. The official
+        sandbox has no night 條件單 service ("期貨WebAPI URL錯誤"): there, and
+        only there, that reply counts as none.
+        """
+        if not self.config.broker_orders:
+            return []
+        futures = account["account_type"] == "F"
+        wanted = {self._condition_product(c, futures) for c in codes if str(c).strip()}
+        if not wanted:
+            raise ValueError("缺少商品代碼，無法確認條件單")
+        with self.lock:
+            self.ready()
+            raw = self.raw_account(account)
+            client = self.sdk.futopt if futures else self.sdk.stock
+            if futures:
+                try:
+                    from fubon_neo.constant import FutOptConditionMarketType
+                    sessions = [{"market_type": FutOptConditionMarketType.Future}, {"market_type": FutOptConditionMarketType.FutureNight}]
+                except ImportError:  # Test doubles without the SDK installed.
+                    sessions = [{"market_type": "Future"}, {"market_type": "FutureNight"}]
+            else:
+                sessions = [{}]
+            rows = []
+            for params in sessions:
+                ACCOUNT_READS.wait()
+                result = client.get_condition_order(raw, **params)
+                reply = str(field(result, "message", "") or "").strip()
+                if not field(result, "is_success", False) and (
+                        reply in _EMPTY_ORDER_REPLIES
+                        or (self.config.mode == "sandbox" and "Night" in str(params.get("market_type")) and reply == "期貨WebAPI URL錯誤")):
+                    continue
+                part = unwrap(result)
+                if part is None:
+                    continue
+                if not isinstance(part, list):
+                    raise ValueError("條件單查詢未回傳完整清單")
+                rows += part
+        live = []
+        for row in rows:
+            if self._condition_product(field(row, "symbol", ""), futures) not in wanted:
+                continue
+            status = str(field(row, "status", "") or "").strip()
+            if status and any(word in status for word in self._ENDED_CONDITION_WORDS):
+                continue
+            live.append(dict(guid=str(field(row, "guid", "") or ""), status=status or "狀態不明"))
+        return live
 
     def positions(self, account):
         with self.lock:

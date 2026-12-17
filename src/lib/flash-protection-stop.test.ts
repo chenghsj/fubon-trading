@@ -5,8 +5,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { protectionTargets, type BackgroundViewLike, type ProtectionScope, type WindowPlanLike } from './flash-trigger';
 
 const m = vi.hoisted(() => ({ display: [] as unknown[], removeTrigger: vi.fn(), group: vi.fn(), triggers: [] as unknown[], plans: [] as unknown[], exits: [] as unknown[], programs: [] as unknown[], views: [] as unknown[],
-    dismiss: vi.fn(), handled: vi.fn(), stale: false, health: { state: 'live' } as unknown, env: 'http://x|simulation' as string | null }));
+    dismiss: vi.fn(), handled: vi.fn(), stale: false, windows: true, health: { state: 'live' } as unknown, env: 'http://x|simulation' as string | null }));
 vi.mock('./bracket', () => ({ getBrackets: () => m.plans, dismissBracket: m.dismiss, bracketSnapshotStale: () => m.stale }));
+vi.mock('./window-protections', () => ({ windowProtectionsRunning: () => m.windows }));
 vi.mock('./protection-env', () => ({ currentProtectionEnv: () => m.env }));
 vi.mock('./bracket-core', () => ({ isLive: (p: { live?: boolean }) => p.live !== false }));
 vi.mock('./trigger-engine', () => ({ getExits: () => m.exits, getTriggers: () => m.triggers, getDisplayTriggers: () => m.display,
@@ -104,8 +105,28 @@ describe('flashStopProtections', () => {
         m.programs = [];
         m.display = [];
         m.stale = false;
+        m.windows = true;
         m.health = { state: 'live' };
         m.env = ENV;
+    });
+
+    it('no window engine in this App (Fubon): never waits for a main window, ends only the background', async () => {
+        m.windows = false;
+        m.stale = true; // no main window will ever publish
+        m.plans = [plan({})];
+        m.exits = [{ bracketId: 'p1', account: A, orderCode: 'TXFJ6', status: 'working' }];
+        m.display = [{ id: 'tg-1', code: 'TXFR1', orderCode: 'TXFJ6', env: ENV, account: A, kind: 'stop', action: 'Sell', price: 95, quantity: 2 }];
+        m.views = [];
+        expect(await flashStopProtections(scope)).toEqual({ stopped: 0, blocked: [], failed: [], restore: [], env: ENV });
+        expect(m.dismiss).not.toHaveBeenCalled();
+        // the background engine is its own executor: still ended, still blocks
+        m.views = [{ ...view({}), actions: { markHandled: true } }];
+        m.handled.mockImplementation(async () => { m.views = []; });
+        expect(await flashStopProtections(scope)).toMatchObject({ stopped: 1, blocked: [], failed: [] });
+        m.views = [{ ...view({ state: 'exiting' }), actions: { markHandled: true } }];
+        expect((await flashStopProtections(scope)).blocked[0]).toContain('背景執行');
+        m.health = null;
+        expect((await flashStopProtections(scope)).blocked[0]).toContain('背景執行');
     });
 
     it('never trusts a list that may be out of date, or an unknown mode', async () => {

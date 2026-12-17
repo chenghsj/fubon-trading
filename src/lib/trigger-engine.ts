@@ -111,6 +111,7 @@ import type { Account } from './types/portfolio';
 import type { Action, FuturesOCType, StockOrderCond, StockOrderLot, Trade } from './types/order';
 import { triggerCreditProblem, triggerCreditText } from './trigger-credit';
 import { orderStatusLabel, orderStatusWithNumber } from './order-status-label';
+import { markWindowProtectionsRunning } from './window-protections';
 
 /** Why protection resumed with a first-tick check (#144). */
 /** `rearm`: a background trigger turned back on in a new session (#201). */
@@ -2133,6 +2134,7 @@ export const LONG_DISCONNECT_MS = 60_000;
 export const SILENT_STALL_MS = 90_000;
 let engineStarted = false;
 export function startTriggerEngine() {
+    markWindowProtectionsRunning();
     if (engineStarted || !main) return;
     engineStarted = true;
     const claim = claimExecutor(EXECUTOR_LOCK);

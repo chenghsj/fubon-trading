@@ -67,6 +67,8 @@ export interface ServerInfo {
     native_panel_api?: number;
     /** 富邦 bridge 支援 K 線圖券商停損停利（condition_exit） */
     native_condition_exit?: number;
+    /** Fubon bridge: 本機單筆數量上限 (FUBON_MAX_ORDER_QUANTITY) */
+    max_order_quantity?: number;
     broker?: string;
     mode?: 'demo' | 'paper' | 'sandbox' | 'live';
     connected?: boolean;
@@ -1268,6 +1270,12 @@ export function fetchPositions(
     // futures stay in contracts (Common)
     return accountQueryPost<(StockPosition | FuturePosition)[]>('/api/v1/portfolio/position_unit', accountType, account,
         { unit: accountType === 'S' ? 'Share' : 'Common' });
+}
+
+/** Broker 條件單 (Fubon 停損停利) on these products that may still fire (平倉 safety). */
+export function fetchExitConditions(account: Pick<Account, 'account_type' | 'broker_id' | 'account_id'>, codes: readonly string[]) {
+    return accountQueryPost<{ conditions: { guid: string; status: string }[] }>('/api/v1/portfolio/exit_conditions',
+        account.account_type as AccountTypeName, account, { codes: [...codes] });
 }
 
 export function fetchAccountBalance(account?: AccountSelector) {

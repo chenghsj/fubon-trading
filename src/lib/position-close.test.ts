@@ -1,7 +1,7 @@
 // 平倉模組（CONTEXT.md「平倉」）：先檢查、上鎖、結束停損停利，再送出；
 // 期貨未成交對剩餘部位恢復保護、股票只提醒；反手越過零就不恢復。
 import { describe, expect, it, vi } from 'vitest';
-import { batchCloseNotices, closeNotices, closePosition, type ClosePorts, type PositionToClose, type StopResult } from './position-close';
+import { batchCloseNotices, closeNotices, closePosition, splitQuantity, type ClosePorts, type PositionToClose, type StopResult } from './position-close';
 import type { Account } from './types/portfolio';
 
 const futAcct: Account = { account_type: 'F', broker_id: 'F001', account_id: '123', signed: true, person_id: '', username: '' };
@@ -12,13 +12,14 @@ const stk = (net: number, cond = 'Cash'): PositionToClose => ({ account: stkAcct
 const snap = { exitAction: 'Sell' as const, stop: 95, take: 110, quantity: 2 };
 const flush = () => new Promise(r => setTimeout(r, 0));
 
-function ports(o: { stop?: Partial<StopResult>; send?: () => Promise<unknown>; close?: { final: boolean; filled: number } | null; held?: number; lockFree?: boolean } = {}) {
+function ports(o: { conditions?: { guid: string; status: string }[] | Error; stop?: Partial<StopResult>; send?: () => Promise<unknown>; close?: { final: boolean; filled: number } | null; held?: number; lockFree?: boolean } = {}) {
     const calls: string[] = [];
     let lockRun: Promise<void> = Promise.resolve();
     const p: ClosePorts & { calls: string[]; notices: { title: string }[]; watched: () => Promise<void> } = {
         calls,
         notices: [],
         watched: () => lockRun,
+        brokerConditions: vi.fn(async () => { if (o.conditions instanceof Error) throw o.conditions; return o.conditions ?? []; }),
         stopProtections: vi.fn(async scope => { calls.push(`stop:${scope.codes.join(',')}:${scope.odd}`); return { stopped: 0, blocked: [], failed: [], restore: [], env: 'e', ...o.stop }; }),
         restoreProtection: vi.fn(async legs => { calls.push(`restore:${legs.map((l: { kind?: string; price: number; quantity: number }) => `${l.kind}@${l.price}x${l.quantity}`).join('+')}`); return true; }),
         readHeld: vi.fn(async () => o.held ?? 2),
@@ -55,6 +56,51 @@ describe('closePosition', () => {
         // a partial end is never undone silently: the user is told it is unprotected
         expect(closeNotices(out).map(n => n.title)).toEqual(['平倉未送出', '部分停損停利已取消（未受保護）']);
         expect(failed.restoreProtection).not.toHaveBeenCalled();
+    });
+
+    it('refuses while a broker 條件單 on the product may still fire, or cannot be confirmed (Fubon)', async () => {
+        const live = ports({ conditions: [{ guid: 'G1', status: '條件比對中' }] });
+        const out = await closePosition(fut(2), 'reverse', {}, live);
+        expect(out).toMatchObject({ kind: 'refused', reason: expect.stringContaining('富邦智慧條件單') });
+        expect((out as { reason: string }).reason).toContain('條件比對中');
+        expect(live.brokerConditions).toHaveBeenCalledWith(futAcct, ['TXFR1', 'TXFJ6']);
+        // nothing ended, nothing sent
+        expect(live.stopProtections).not.toHaveBeenCalled();
+        expect(live.sendFutures).not.toHaveBeenCalled();
+        const unknown = ports({ conditions: new Error('業務系統流量控管') });
+        expect(await closePosition(fut(2), 'close', {}, unknown)).toMatchObject({ kind: 'refused', reason: expect.stringContaining('無法確認富邦條件單') });
+        expect(unknown.sendFutures).not.toHaveBeenCalled();
+    });
+
+    it('over the server 單筆上限: one order per chunk; a failed chunk stops the rest and is never called not sent', async () => {
+        expect(splitQuantity(27, 10)).toEqual([10, 10, 7]);
+        expect(splitQuantity(10, 10)).toEqual([10]);
+        expect(splitQuantity(27, null)).toEqual([27]);
+        const confirmChunked = vi.fn(async () => undefined);
+        const p = Object.assign(ports(), { maxOrderQuantity: () => 10, confirmChunked });
+        const out = await closePosition(fut(-27), 'reverse', {}, p);
+        expect(confirmChunked).toHaveBeenCalledTimes(1);
+        expect(confirmChunked).toHaveBeenCalledWith(expect.anything(), 'Buy', 54, [10, 10, 10, 10, 10, 4], expect.anything());
+        expect(p.sendFutures).toHaveBeenCalledWith(expect.anything(), 'Buy', 10, expect.objectContaining({ confirmed: true }));
+        expect(out).toMatchObject({ kind: 'sent', action: 'Buy', quantity: 54, chunks: [10, 10, 10, 10, 10, 4], watch: 'none' });
+        expect(p.calls.filter(c => c.startsWith('fut:'))).toEqual([...Array(5).fill('fut:Buy:10:Auto'), 'fut:Buy:4:Auto']);
+        expect(closeNotices(out)[0]!.body).toContain('分 6 筆送出');
+        let n = 0;
+        const failing = Object.assign(ports({ send: async () => { if (++n === 2) throw new Error('broker refused'); return { order: { id: `C${n}` } }; } }),
+            { maxOrderQuantity: () => 10 });
+        const partial = await closePosition(fut(27), 'close', {}, failing);
+        expect(partial).toMatchObject({ kind: 'unknown', reason: expect.stringContaining('已送出 10/27 口') });
+        expect(failing.calls.filter(c => c.startsWith('fut:'))).toEqual(['fut:Sell:10:Cover', 'fut:Sell:10:Cover']);
+        expect(failing.reconcile).toHaveBeenCalled();
+    });
+
+    it('a declined chunked confirmation sends nothing and is reported not sent', async () => {
+        // the shape of trade.ts OrderConfirmCancelled (that module needs a window)
+        const cancelled = Object.assign(new Error('已取消下單'), { mutationNotStarted: true });
+        const p = Object.assign(ports(), { maxOrderQuantity: () => 10, confirmChunked: async () => { throw cancelled; } });
+        const out = await closePosition(fut(27), 'close', {}, p);
+        expect(out.kind).toBe('notSent');
+        expect(p.calls.filter(c => c.startsWith('fut:'))).toEqual([]);
     });
 
     it('refuses while another close of the same product holds the lock', async () => {
