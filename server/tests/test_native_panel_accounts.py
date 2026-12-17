@@ -881,12 +881,24 @@ def test_futopt_matched_pnl_rolls_post_midnight_night_fills_to_actual_calendar_d
     assert rows[2]['exit_at'] == '2026-12-15 夜盤 01:17:44.950'
     assert rows[2]['estimated_gross_pnl'] == 7600.0
 
-    # Filtering with end=2026-12-14 must still retain post-midnight fills stamped 2026/12/14 and display them as 2026-12-15.
+    # Ranges follow when fills happened: 12/14 keeps only fills before midnight, and the
+    # 22:56 entry closed after midnight is left open at the end of the range.
     view_end_14 = native.adapter.query(
         query('futopt_matched_pnl', FUTURE, start=date(2026, 12, 14), end=date(2026, 12, 14))
     )
-    assert [r['date'] for r in view_end_14['rows']] == ['2026-12-14', '2026-12-15', '2026-12-15']
-    assert view_end_14['rows'][2]['exit_at'] == '2026-12-15 夜盤 01:17:44.950'
+    assert [r['date'] for r in view_end_14['rows']] == ['2026-12-14']
+    assert view_end_14['summary']['unmatched_open_lots'] == 2
+
+    # 12/15 alone lists the post-midnight trades although Fubon stamps them 2026/12/14;
+    # the 22:56 entry comes from the look-back, so its close still pairs.
+    view_15 = native.adapter.query(
+        query('futopt_matched_pnl', FUTURE, start=date(2026, 12, 15), end=date(2026, 12, 15))
+    )
+    assert [(r['entry_at'], r['exit_at']) for r in view_15['rows']] == [
+        ('2026-12-14 夜盤 22:56:12.830', '2026-12-15 夜盤 00:26:19.260'),
+        ('2026-12-15 夜盤 00:46:38.070', '2026-12-15 夜盤 01:17:44.950'),
+    ]
+    assert view_15['summary']['matched_gross_pnl'] == 3000.0
 
 
 def _tmf_fill(day, side, price, kind, at, no, lots=1):

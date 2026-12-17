@@ -1857,7 +1857,15 @@ class TradeReviewService:
             if not isinstance(raw, dict):
                 continue
             rec_date = _parse_date_opt(raw.get("date"))
-            if rec_date is not None and rec_date not in allowed:
+            night = is_fut and "Night" in market_type_name
+            if night and rec_date is not None:
+                # Keep night fills by when they happened, not the opening-day stamp.
+                happened = _actual_futopt_fill_date(
+                    rec_date, "afterhours", _extract_hms(raw.get("filled_time") or raw.get("time") or "")
+                )
+                if happened not in allowed:
+                    continue
+            elif rec_date is not None and rec_date not in allowed:
                 continue
             if is_fut:
                 code, sec_type = self._resolve_futopt_code(raw)
@@ -1918,6 +1926,7 @@ class TradeReviewService:
         include_active_night = is_today and active_td > today
         fut_allowed_dates = {target_date, active_td} if include_active_night else {target_date}
         night_end_ymd = active_td.strftime("%Y%m%d") if include_active_night else yyyymmdd
+        night_start_ymd = (target_date - timedelta(days=1)).strftime("%Y%m%d")
         fut_night_notice_added = False
 
         orders: list[dict[str, Any]] = []
@@ -1980,14 +1989,18 @@ class TradeReviewService:
                         mt_const = self._futopt_market_type(mt_name)
                         is_night_mkt = "Night" in mt_name
                         row_allowed = fut_allowed_dates if is_night_mkt else {target_date}
-                        if is_night_mkt and include_active_night:
+                        if is_night_mkt:
+                            # Fubon stamps night fills with the session's opening day, so
+                            # this morning's 00:00–05:00 fills carry yesterday's date.
                             try:
                                 raw_fills = self._read_sdk(
-                                    sdk.futopt.filled_history, raw_acct, mt_const, yyyymmdd, night_end_ymd
+                                    sdk.futopt.filled_history, raw_acct, mt_const, night_start_ymd, night_end_ymd
                                 )
                             except ValueError:
+                                if night_end_ymd == yyyymmdd:
+                                    raise
                                 raw_fills = self._read_sdk(
-                                    sdk.futopt.filled_history, raw_acct, mt_const, yyyymmdd, yyyymmdd
+                                    sdk.futopt.filled_history, raw_acct, mt_const, night_start_ymd, yyyymmdd
                                 )
                         else:
                             raw_fills = self._read_sdk(

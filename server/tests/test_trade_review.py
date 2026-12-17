@@ -1269,7 +1269,7 @@ def test_match_futopt_range_pnl_orders_day_before_night_and_post_midnight_within
     assert [r["estimated_gross_pnl"] for r in rows] == [1000.0, -4600.0, 7600.0, 500.0]
     assert summary["matched_gross_pnl"] == 4500.0
 
-    # Normalization helpers also keep raw date D filtering while rolling post-midnight rows to D+1.
+    # Normalization keeps night fills by when they happened, rolling post-midnight rows to D+1.
     broker, _ = _build_paper_broker_with_readonly_sdk(monkeypatch)
     service = TradeReviewService(
         broker,
@@ -1309,7 +1309,41 @@ def test_match_futopt_range_pnl_orders_day_before_night_and_post_midnight_within
         market_type_name="FutureNight",
         allowed_dates={date(2026, 12, 14)},
     )
-    assert [f["date"] for f in norm_fills] == ["2026-12-14", "2026-12-15"]
+    # A day keeps night fills by when they happened: 00:46 on the 12/14-stamped session is 12/15.
+    assert [f["date"] for f in norm_fills] == ["2026-12-14"]
+    norm_next = service._normalize_broker_fills(
+        [
+            {
+                "date": "2026/12/14",
+                "symbol": "TMF",
+                "expiry_date": "202612",
+                "buy_sell": "Buy",
+                "filled_no": "f-pm",
+                "order_no": "o-pm",
+                "filled_lots": 1,
+                "filled_price": 37155,
+                "order_type": "New",
+                "filled_time": "20:08:57.280",
+            },
+            {
+                "date": "2026/12/14",
+                "symbol": "TMF",
+                "expiry_date": "202612",
+                "buy_sell": "Sell",
+                "filled_no": "f-am",
+                "order_no": "o-am",
+                "filled_lots": 2,
+                "filled_price": 37040,
+                "order_type": "New",
+                "filled_time": "00:46:38.070",
+            },
+        ],
+        acct,
+        date(2026, 12, 15),
+        market_type_name="FutureNight",
+        allowed_dates={date(2026, 12, 15)},
+    )
+    assert [(f["date"], f["time"]) for f in norm_next] == [("2026-12-15", "00:46:38.070")]
 
     norm_orders = service._normalize_broker_orders(
         [
