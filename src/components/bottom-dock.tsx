@@ -85,6 +85,7 @@ const BROKER_VIEWS: Record<BrokerMarket, Record<TabKey, { view: number; label: s
     },
 };
 const TAB_LABELS: Record<TabKey, string> = { positions: '持倉', orders: '委託／成交', account: '資金', pnl: '損益' };
+const GROUPED_ALL = '__grouped';
 const MODE_LABELS: Record<string, string> = { paper: '模擬', demo: '展示', sandbox: '測試環境', live: '正式交易' };
 
 export function BottomDock({
@@ -141,7 +142,7 @@ export function BottomDock({
         ['merged', 'grouped'],
         'merged',
     );
-    const [market, setMarket] = useDockPref<MarketFilter>(
+    const [marketPref, setMarket] = useDockPref<MarketFilter>(
         'market',
         ['all', 'S', 'F'],
         'all',
@@ -174,6 +175,11 @@ export function BottomDock({
             setScope('');
         }
     }, [scope, tradable]);
+    // 只有一種市場的帳戶時不顯示市場篩選，也不讓舊的篩選偏好把清單篩空
+    const hasBothMarkets = tradable.some(a => a.account_type === 'S') && tradable.some(a => a.account_type === 'F');
+    const market: MarketFilter = hasBothMarkets ? marketPref : 'all';
+    // 分帳戶只在「全部帳戶」且不只一個帳戶時有意義
+    const viewMode: ViewMode = !scope && tradable.length > 1 ? mode : 'merged';
     const scopeAccount =
         tradable.find((a) => refKey(accountToRef(a)) === scope) ?? null;
     const fallback = { stock: selectedStock, futures: selectedFutures };
@@ -266,6 +272,18 @@ export function BottomDock({
                   : undefined
             : undefined;
 
+    const clock = (t: number) => new Date(t).toLocaleTimeString('zh-TW', { hour12: false });
+    const statusLevel: 'ok' | 'warn' | 'bad' = needsReconcile ? 'warn' : connected ? 'ok' : 'bad';
+    const statusText = needsReconcile ? reconcileLabel(queryStatus.reasons) : connected ? status[tab] : '串流未連線';
+    const quoteAt = tab === 'positions' && connected && positionsStatus === 'ready' && markedAt > 0 ? markedAt : 0;
+    const statusTime = quoteAt ? clock(quoteAt) : queryStatus.updatedAt ? clock(queryStatus.updatedAt) : '尚未查詢';
+    const statusDetail = [
+        statusText,
+        quoteAt ? `行情 ${clock(quoteAt)}` : '',
+        queryStatus.updatedAt ? `查詢 ${clock(queryStatus.updatedAt)}` : '尚未查詢',
+        queryStatus.error ?? (tab === 'positions' ? '持倉依成交與行情在本機估算' : tab === 'orders' ? '委託依主動回報更新' : accountEstimate ? 'Paper 期貨權益依行情估算，未模擬保證金占用' : '帳務為上次查詢快照'),
+    ].filter(Boolean).join(' · ');
+
     const marketChips: { key: MarketFilter; label: string }[] = [
         { key: 'all', label: '全部' },
         { key: 'S', label: '證券' },
@@ -274,37 +292,6 @@ export function BottomDock({
 
     return (
         <div className={styles.dock}>
-            {brokerAvailable && (
-                <div className={styles.filters}>
-                    <span className={styles.ctrlGroup} role='group' aria-label='資料來源'>
-                        {([['local', MODE_LABELS[info?.mode ?? ''] ?? '目前模式'], ['broker', '富邦券商']] as const).map(([key, label]) => (
-                            <Button size="compact" variant="ghost" key={key}
-                                aria-pressed={source === key}
-                                className={styles.ctrlOpt[source === key ? 'on' : 'off']}
-                                onClick={() => setSource(key)}
-                            >
-                                {label}
-                            </Button>
-                        ))}
-                    </span>
-                    {broker && (
-                        <>
-                            <span className={styles.ctrlGroup} role='group' aria-label='市場'>
-                                {([['F', '期貨'], ['S', '證券']] as const).map(([key, label]) => (
-                                    <Button size="compact" variant="ghost" key={key}
-                                        aria-pressed={brokerMarket === key}
-                                        className={styles.ctrlOpt[brokerMarket === key ? 'on' : 'off']}
-                                        onClick={() => setBrokerMarket(key)}
-                                    >
-                                        {label}
-                                    </Button>
-                                ))}
-                            </span>
-                            <span className={styles.queryStatus}>富邦券商帳戶 · 唯讀查詢</span>
-                        </>
-                    )}
-                </div>
-            )}
             <div className={styles.tabBar}>
                 <div className={styles.tabGroup}>
                     {tabs.map((t) => (
@@ -317,16 +304,30 @@ export function BottomDock({
                         </Button>
                     ))}
                 </div>
-                {!broker && tab !== 'pnl' && <>
-                <span className={styles.queryStatus} title={queryStatus.error ?? (tab === 'positions' ? '持倉依成交與行情在本機估算' : tab === 'orders' ? '委託依主動回報更新' : accountEstimate ? 'Paper 期貨權益依行情估算，未模擬保證金占用' : '帳務為上次查詢快照')}>
-                    {needsReconcile ? reconcileLabel(queryStatus.reasons) : connected ? status[tab] : '串流未連線'}
-                    {tab === 'positions' && connected && positionsStatus === 'ready' && markedAt > 0 &&
-                        ` · 行情 ${new Date(markedAt).toLocaleTimeString()}`}
-                    {queryStatus.updatedAt ? ` · 查詢 ${new Date(queryStatus.updatedAt).toLocaleTimeString()}` : ' · 尚未查詢'}
-                </span>
+                {!broker && tab !== 'pnl' && (
+                    // 正常時只顯示燈號＋時間；要對帳或斷線時才展開文字。細節都在 tooltip
+                    <span className={styles.queryStatus} role='status' title={statusDetail}>
+                        <span className={styles.statusDot[statusLevel]} aria-hidden />
+                        {statusLevel === 'ok' ? statusTime : statusText}
+                    </span>
+                )}
                 <span className={styles.tabSpacer} />
-                <RefreshButton label={`更新${tabLabel}`} loading={refreshing} onClick={refreshTab} />
-                </>}
+                {!broker && tab !== 'pnl' && (
+                    <RefreshButton label={`更新${tabLabel}`} loading={refreshing} onClick={refreshTab} />
+                )}
+                {brokerAvailable && (
+                    <span className={styles.ctrlGroup} role='group' aria-label='資料來源'>
+                        {([['local', MODE_LABELS[info?.mode ?? ''] ?? '目前模式'], ['broker', '富邦券商']] as const).map(([key, label]) => (
+                            <Button size="compact" variant="ghost" key={key}
+                                aria-pressed={source === key}
+                                className={styles.ctrlOpt[source === key ? 'on' : 'off']}
+                                onClick={() => setSource(key)}
+                            >
+                                {label}
+                            </Button>
+                        ))}
+                    </span>
+                )}
             </div>
             {broker && (() => {
                 const views = BROKER_VIEWS[brokerMarket][tab];
@@ -334,6 +335,17 @@ export function BottomDock({
                 return (
                     <>
                         <div className={styles.filters}>
+                            <span className={styles.ctrlGroup} role='group' aria-label='市場'>
+                                {([['F', '期貨'], ['S', '證券']] as const).map(([key, label]) => (
+                                    <Button size="compact" variant="ghost" key={key}
+                                        aria-pressed={brokerMarket === key}
+                                        className={styles.ctrlOpt[brokerMarket === key ? 'on' : 'off']}
+                                        onClick={() => setBrokerMarket(key)}
+                                    >
+                                        {label}
+                                    </Button>
+                                ))}
+                            </span>
                             <span className={styles.ctrlGroup} role='group' aria-label='查詢項目'>
                                 {views.map(v => (
                                     <Button size="compact" variant="ghost" key={v.view}
@@ -345,6 +357,7 @@ export function BottomDock({
                                     </Button>
                                 ))}
                             </span>
+                            <span className={styles.queryStatus}>富邦券商帳戶 · 唯讀查詢</span>
                         </div>
                         <div className={panel.panelBody}>
                             <FubonAccountQuery
@@ -372,8 +385,13 @@ export function BottomDock({
                 <SelectControl
                     className={styles.accountSelect}
                     title='帳戶範圍（選個別帳戶會同步下單面板）'
-                    value={scope}
+                    value={scope || (viewMode === 'grouped' ? GROUPED_ALL : '')}
                     onValueChange={(selectedValue) => {
+                        if (selectedValue === GROUPED_ALL || selectedValue === '') {
+                            setScope('');
+                            setMode(selectedValue === GROUPED_ALL ? 'grouped' : 'merged');
+                            return;
+                        }
                         const v = selectedValue;
                         setScope(v);
                         const acc = tradable.find(
@@ -386,7 +404,8 @@ export function BottomDock({
                         }
                     }}
                 >
-                    <SelectOption value=''>全部帳戶</SelectOption>
+                    <SelectOption value=''>{tradable.length > 1 ? '全部帳戶（合併）' : '全部帳戶'}</SelectOption>
+                    {tradable.length > 1 && <SelectOption value={GROUPED_ALL}>全部帳戶（分帳戶）</SelectOption>}
                     {tradable.map((a) => {
                         const key = refKey(accountToRef(a));
                         return (
@@ -413,25 +432,7 @@ export function BottomDock({
                         );
                     })}
                 </SelectControl>
-                <span className={styles.ctrlGroup}>
-                    <Button size="compact" variant="ghost"
-                        className={
-                            styles.ctrlOpt[mode === 'merged' ? 'on' : 'off']
-                        }
-                        onClick={() => setMode('merged')}
-                    >
-                        合併
-                    </Button>
-                    <Button size="compact" variant="ghost"
-                        className={
-                            styles.ctrlOpt[mode === 'grouped' ? 'on' : 'off']
-                        }
-                        onClick={() => setMode('grouped')}
-                    >
-                        分帳戶
-                    </Button>
-                </span>
-                <span className={styles.ctrlGroup}>
+                {hasBothMarkets && <span className={styles.ctrlGroup} role='group' aria-label='市場篩選'>
                     {marketChips.map((c) => (
                         <Button size="compact" variant="ghost"
                             key={c.key}
@@ -443,7 +444,7 @@ export function BottomDock({
                             {c.label}
                         </Button>
                     ))}
-                </span>
+                </span>}
             </div>
             <div className={styles.summaryRow}>
                 <span className={styles.sumItem}>
@@ -480,16 +481,14 @@ export function BottomDock({
                         </span>
                     </span>
                 )}
-                {showFut && margin && (
+                {showFut && margin && riskMeaningful && (
                     <span className={styles.sumItem}>
                         <span className={styles.sumLabel}>風險指標</span>
                         <span
                             className={styles.sumValue}
                             style={riskColor ? { color: riskColor } : undefined}
                         >
-                            {riskMeaningful
-                                ? `${margin.risk_indicator.toFixed(0)}%`
-                                : '—'}
+                            {`${margin.risk_indicator.toFixed(0)}%`}
                         </span>
                     </span>
                 )}
@@ -499,7 +498,7 @@ export function BottomDock({
                 <PositionsPane
                     positions={positions}
                     initialStatus={positionsStatus}
-                    mode={mode}
+                    mode={viewMode}
                     market={market}
                     scopeKey={scope}
                     fallback={fallback}
@@ -511,7 +510,7 @@ export function BottomDock({
                 <OrdersPane
                     trades={trades}
                     initialStatus={ordersStatus}
-                    mode={mode}
+                    mode={viewMode}
                     market={market}
                     scopeKey={scope}
                     fallback={fallback}
@@ -529,7 +528,7 @@ export function BottomDock({
             {!broker && tab === 'account' && (
                 <div className={panel.panelBody}>
                     <AccountPane
-                        mode={mode}
+                        mode={viewMode}
                         funds={funds}
                         // 股票市值估算要跟摘要列一樣尊重帳戶範圍 — 多帳戶時
                         // 選單一帳戶不能把別的帳戶持倉算進來
