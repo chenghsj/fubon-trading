@@ -8,7 +8,7 @@ import { triggerCreditFields, triggerCreditProblem, triggerCreditText } from './
 const S1: Account = { account_type: 'S', broker_id: 'fixture-broker-S', account_id: 'fixture-account-S',
     person_id: '', signed: true, username: '' };
 const F1: Account = { ...S1, account_type: 'F', account_id: 'fixture-account-F' };
-const STK = { code: '2330', security_type: 'STK', exchange: 'TSE', limit_up: 1100, limit_down: 900 };
+const STK = { code: '2330', security_type: 'STK', exchange: 'TSE', limit_up: 1100, limit_down: 900, day_trade: 'Yes' };
 const SIM = 'http://sim.invalid|simulation';
 const ACCT = { account_type: 'S' as const, broker_id: S1.broker_id, account_id: S1.account_id };
 
@@ -128,6 +128,13 @@ describe('triggerCreditProblem (the engines\' rules)', () => {
 });
 
 describe('the window engine sends a trigger with the credit it was created with', () => {
+    it('建立時就以下單規則檢查信用觸價單：不可當沖的股票不建立現沖先賣', async () => {
+        await boot();
+        expect(await engine.addTrigger({ code: '2330', condition: 'below', price: 950, action: 'Sell', quantity: 1,
+            kind: 'stop', role: 'entry', daytradeShort: true }, { ...STK, day_trade: 'OnlyBuy' } as never)).toBeNull();
+        expect(bodies().some(b => b.includes('不能現股當沖先賣') && b.includes('觸價單未建立'))).toBe(true);
+    });
+
     it('現股當沖先賣: stored on the trigger, announced, and sent with daytradeShort when it fires', async () => {
         await boot();
         const t = await engine.addTrigger({ code: '2330', condition: 'below', price: 950, action: 'Sell', quantity: 2,

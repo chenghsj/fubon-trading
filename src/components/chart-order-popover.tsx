@@ -1,5 +1,6 @@
 import { knownServerInfo } from '../lib/server-info-store';
 import { brokerCapabilities } from '../lib/broker-capabilities';
+import type { OrderOptions } from '../lib/order-rules';
 import { setExitNoConfirm, useExitNoConfirm } from '../lib/broker-exit-prefs';
 import { Button } from '@/components/ui/button';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
@@ -67,8 +68,8 @@ export interface OrderSettingsLayout {
     credit?: {
         /** why the rows are disabled now (零股), else null */
         suspended: string | null;
-        /** contract.day_trade === 'Yes' */
-        dayTradeOk: boolean;
+        /** 下單規則的選項（券商能力、權證）：不能選的停用並附原因 */
+        options: Pick<OrderOptions, 'creditBlocked' | 'daytradeShortBlocked' | 'daytradeShortUnsupported'>;
         /** 可否融資券 / 不可當沖 狀態一句話（停用時 bad） */
         status?: { text: string; bad: boolean };
     };
@@ -487,6 +488,7 @@ function CreditRows({ credit, view, onChange }: {
     onChange: (c: { cond: FlashCond; daytradeShort: boolean }) => void;
 }) {
     const off = view.suspended !== null;
+    const dtUnsupported = view.options.daytradeShortUnsupported;
     return (
         <>
             <div className={styles.row}>
@@ -494,10 +496,12 @@ function CreditRows({ credit, view, onChange }: {
                 <div className={`${styles.seg} ${styles.segWrap}`} role='group' aria-label='信用條件'>
                     {CREDIT_ITEMS.map(([cond, text, sub]) => {
                         const on = !off && credit.cond === cond;
+                        // 已選的條件仍可點，只停用不能新選的（券商不收、權證）
+                        const blocked = on ? null : view.options.creditBlocked(cond);
                         return (
                             <Button size="compact" variant="outline" key={cond} type='button' className={`${styles.segBtn[on ? 'on' : 'off']} ${styles.segFit}`} aria-pressed={on}
-                                disabled={off} title={off ? view.suspended! : sub}
-                                onClick={() => { if (!off && credit.cond !== cond) onChange({ cond, daytradeShort: false }); }}>
+                                disabled={off || !!blocked} title={off ? view.suspended! : blocked ?? sub}
+                                onClick={() => { if (!off && !blocked && credit.cond !== cond) onChange({ cond, daytradeShort: false }); }}>
                                 {text}
                             </Button>
                         );
@@ -508,10 +512,10 @@ function CreditRows({ credit, view, onChange }: {
                 <span className={styles.label}>當沖</span>
                 <div className={styles.seg} role='group' aria-label='現股當沖先賣'>
                     <Button size="compact" variant="outline" type='button' className={styles.segBtn[!off && credit.daytradeShort ? 'on' : 'off']}
-                        aria-pressed={!off && credit.daytradeShort} disabled={off}
-                        title={off ? view.suspended! : view.dayTradeOk ? '現股當沖先賣：點價賣為現沖賣出，當日需回補（只限現股）' : '此股票目前不可現沖先賣；設定保留，換到可當沖的股票時生效'}
+                        aria-pressed={!off && credit.daytradeShort} disabled={off || (!!dtUnsupported && !credit.daytradeShort)}
+                        title={off ? view.suspended! : dtUnsupported ?? (view.options.daytradeShortBlocked ? '此股票目前不可現沖先賣；設定保留，換到可當沖的股票時生效' : '現股當沖先賣：點價賣為現沖賣出，當日需回補（只限現股）')}
                         // 只限現股：勾選時信用條件一起改回現股
-                        onClick={() => { if (!off) onChange({ cond: 'Cash', daytradeShort: !credit.daytradeShort }); }}>
+                        onClick={() => { if (!off && !(dtUnsupported && !credit.daytradeShort)) onChange({ cond: 'Cash', daytradeShort: !credit.daytradeShort }); }}>
                         現股當沖先賣
                     </Button>
                 </div>

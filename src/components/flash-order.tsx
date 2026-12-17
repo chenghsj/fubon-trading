@@ -19,9 +19,10 @@ import { usePrivacyMode } from '../lib/privacy';
 import { FlashQuickMenu } from './flash-quick-menu';
 import { octypeLabel, quickOrderNote } from '../lib/order-conditions';
 import { accountMatches, CASH_CREDIT, DEFAULT_ORDER_OPTS, normalizeFlashOrderOpts, type FlashOrderOpts, flashAccountKey, isFlashLot, normalizeFlashCredit, resolveFlashAccount, scopedFlashRows, type FlashAccountKeys, type FlashCredit, type FlashLot, type FlashMarket } from '../lib/flash-account';
-import { creditEnquireCond, creditSideBlocks, creditStatus, prepareCreditOrder, useCreditEnquire, type CreditCond } from '../lib/credit-eligibility';
+import { creditEnquireCond, creditSideBlocks, creditStatus, useCreditEnquire, type CreditCond } from '../lib/credit-eligibility';
 import { getApiBase } from '../lib/runtime';
-import { captureServerMode } from '../lib/server-info-store';
+import { captureServerMode, knownServerInfo } from '../lib/server-info-store';
+import { orderOptions } from '../lib/order-rules';
 import { collectFills, fifoPosition, hasTwoWayFills, tradingDayStart } from '../lib/futures-fifo';
 import { Ban, ChevronDown, Crosshair, Locate, LocateFixed, Lock, Settings, ShieldCheck, Zap } from 'lucide-react';
 import { useFlashLadder } from '../hooks/use-flash-ladder';
@@ -1160,18 +1161,12 @@ export function FlashOrder({
         try {
             // 伺服器模式在點下去的當下（任何等待之前）就固定，送出前比對
             const serverMode = captureServerMode();
-            // 信用檢查（與 K 線圖共用）：融資買進／融券賣出先看可否融資券（查詢失敗不擋，
-            // 由券商端決定）；確認之後再重查；確認視窗跨日或換伺服器、現沖跨日都不送
-            const gate = creditOn ? await prepareCreditOrder(capturedContract, action, clickCredit) : null;
-            if (gate?.afterConfirm) {
-                if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
-                if (!armedRef.current) throw new Error('閃電下單已鎖定，這筆沒有送出');
-            }
+            // 可否融資券由送單流程查（所有入口共用）；查詢期間或確認期間鎖定面板就不送
             const beforeSend = () => {
                 if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
+                if (!armedRef.current) throw new Error('閃電下單已鎖定，這筆沒有送出');
                 if (expiredNow()) throw new Error(CONTRACT_EXPIRED);
                 if (pausedRef.current) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
-                gate?.check();
                 // 確認期間合約更新（例如變成不可當沖）：照目前的規則再看一次
                 const nowBlocked = creditOn ? ruleBlockRef.current[action] : null;
                 if (nowBlocked) throw new Error(nowBlocked);
@@ -1233,9 +1228,6 @@ export function FlashOrder({
                     source: 'point',
                     isAccountCurrent: stillPanelAccount(capturedAccount),
                     serverMode,
-                    // 確認之後重新查可否融資券（不用快取）：確認期間變成 0 就不送；
-                    // 查詢失敗照樣不擋（由券商端決定）
-                    ...(gate?.afterConfirm ? { afterConfirm: gate.afterConfirm } : {}),
                     beforeSend: guarded,
                     ...(oddLot ? { orderLot: 'IntradayOdd' as const } : {}),
                     // 現沖面板的買進是現股回補：當沖先賣只帶在賣出那一邊
@@ -1755,7 +1747,7 @@ export function FlashOrder({
                             lot={lot}
                             credit={panelCredit}
                             order={panelOrder}
-                            dayTradeOk={contract.day_trade === 'Yes'}
+                            options={orderOptions(contract, knownServerInfo())}
                             top={menuTop}
                             onCredit={next => { armedRef.current = false; setArmed(false); setPanelCredit(next); }}
                             onLot={next => { armedRef.current = false; setArmed(false); setPanelLot(next); }}

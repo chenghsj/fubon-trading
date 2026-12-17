@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Check, Lock, Settings2, ShieldCheck, Sigma } from 'lucide-react';
 import type { FlashCond, FlashCredit, FlashLot, FlashOrderOpts } from '../lib/flash-account';
 import { TRIGGER_LIMIT_MAX_TICKS, type FlashTriggerSend } from '../lib/flash-trigger';
-import { FUTURES_OCTYPES, ORDER_TYPES, orderTypeDisabledReason } from '../lib/order-conditions';
+import { FUTURES_OCTYPES, ORDER_TYPES } from '../lib/order-conditions';
+import type { OrderOptions } from '../lib/order-rules';
 import * as styles from './flash-order.css';
 
 const CREDIT_ITEMS: [FlashCond, string, string][] = [
@@ -45,7 +46,7 @@ function Seg<T extends string>({ label, items, value, disabled, onPick }: {
     );
 }
 
-export function FlashQuickMenu({ market, odd, warrant = false, lot, credit, order, dayTradeOk, top, onCredit, onLot, onOrder, onMore, onClose, triggerSend, onTriggerSend, triggerMarketBlock = null, triggerLayout, onTriggerLayout, onProtect, protectBlock = null, showTotals, onShowTotals }: {
+export function FlashQuickMenu({ market, odd, warrant = false, lot, credit, order, options, top, onCredit, onLot, onOrder, onMore, onClose, triggerSend, onTriggerSend, triggerMarketBlock = null, triggerLayout, onTriggerLayout, onProtect, protectBlock = null, showTotals, onShowTotals }: {
     market: 'S' | 'F';
     odd: boolean;
     /** 權證：只有整張現股，不顯示信用與零股選項 */
@@ -55,7 +56,8 @@ export function FlashQuickMenu({ market, odd, warrant = false, lot, credit, orde
     credit: FlashCredit;
     /** the panel's saved order conditions */
     order: FlashOrderOpts;
-    dayTradeOk: boolean;
+    /** 下單規則的選項（券商能力、零股、權證）：不能選的停用並附原因 */
+    options: Pick<OrderOptions, 'creditBlocked' | 'daytradeShortBlocked' | 'daytradeShortUnsupported' | 'orderTypeBlocked'>;
     top?: number;
     onCredit: (c: FlashCredit) => void;
     onLot: (l: FlashLot) => void;
@@ -79,7 +81,10 @@ export function FlashQuickMenu({ market, odd, warrant = false, lot, credit, orde
     onShowTotals?: (on: boolean) => void;
 }) {
     const pick = (fn: () => void) => () => { fn(); onClose(); };
-    const oddOrderType = orderTypeDisabledReason('IOC', odd);
+    // 效期只用在限價（市價鈕一律 IOC）
+    const lotOf = odd ? 'IntradayOdd' as const : 'Common' as const;
+    const oddOrderType = options.orderTypeBlocked('IOC', { priceType: 'LMT', lot: lotOf });
+    const dayTradeOk = !options.daytradeShortBlocked;
     return (
         <>
             <div className={styles.menuBackdrop} onClick={onClose} />
@@ -94,16 +99,18 @@ export function FlashQuickMenu({ market, odd, warrant = false, lot, credit, orde
                     <>
                         {CREDIT_ITEMS.map(([cond, name, desc]) => {
                             const on = !odd && credit.cond === cond && !(cond === 'Cash' && credit.daytradeShort);
+                            // 已選的條件仍可點（換回其他條件），只停用不能新選的
+                            const blocked = on ? null : options.creditBlocked(cond);
                             return (
                                 <Button size="compact" variant="ghost"
                                     key={cond}
                                     type='button'
                                     role='menuitemradio'
                                     aria-checked={on}
-                                    disabled={odd}
-                                    title={cond === 'SBLShort' ? '一般借券賣出（委託類別5）' : cond === 'SBLShortPriceExempt' ? '價格豁免借券賣出（委託類別6，特殊金融商品適用）' : undefined}
+                                    disabled={odd || !!blocked}
+                                    title={blocked ?? (cond === 'SBLShort' ? '一般借券賣出（委託類別5）' : cond === 'SBLShortPriceExempt' ? '價格豁免借券賣出（委託類別6，特殊金融商品適用）' : undefined)}
                                     className={styles.menuItem[on ? 'on' : 'off']}
-                                    onClick={() => { if (odd) return; onCredit({ cond, daytradeShort: false }); onClose(); }}
+                                    onClick={() => { if (odd || blocked) return; onCredit({ cond, daytradeShort: false }); onClose(); }}
                                 >
                                     {name}<span className={styles.menuDesc}>{desc}</span>
                                     {on && <Check size={11} aria-hidden />}
@@ -115,11 +122,11 @@ export function FlashQuickMenu({ market, odd, warrant = false, lot, credit, orde
                             type='button'
                             role='menuitemcheckbox'
                             aria-checked={!odd && credit.daytradeShort}
-                            disabled={odd}
+                            disabled={odd || (!!options.daytradeShortUnsupported && !credit.daytradeShort)}
                             className={styles.menuItem[!odd && credit.daytradeShort ? 'on' : 'off']}
-                            title={dayTradeOk ? '現股當沖先賣：點賣為現沖賣出，當日需回補' : '此股票目前不可現沖先賣；設定保留，換到可當沖的股票時生效'}
+                            title={options.daytradeShortUnsupported ?? (dayTradeOk ? '現股當沖先賣：點賣為現沖賣出，當日需回補' : '此股票目前不可現沖先賣；設定保留，換到可當沖的股票時生效')}
                             // 只限現股：勾選時信用條件一起改回現股
-                            onClick={() => { if (odd) return; onCredit({ cond: 'Cash', daytradeShort: !credit.daytradeShort }); onClose(); }}
+                            onClick={() => { if (odd || (options.daytradeShortUnsupported && !credit.daytradeShort)) return; onCredit({ cond: 'Cash', daytradeShort: !credit.daytradeShort }); onClose(); }}
                         >
                             現股當沖先賣<span className={styles.menuDesc}>只限現股</span>
                             {!odd && credit.daytradeShort && <Check size={11} aria-hidden />}
@@ -130,7 +137,7 @@ export function FlashQuickMenu({ market, odd, warrant = false, lot, credit, orde
                 )}
                 <Seg
                     label='效期'
-                    items={ORDER_TYPES.map(t => ({ value: t, label: t, disabled: !!orderTypeDisabledReason(t, odd) }))}
+                    items={ORDER_TYPES.map(t => ({ value: t, label: t, disabled: !!options.orderTypeBlocked(t, { priceType: 'LMT', lot: lotOf }) }))}
                     value={odd ? 'ROD' : order.orderType}
                     disabled={oddOrderType}
                     onPick={orderType => { onOrder({ ...order, orderType }); onClose(); }}

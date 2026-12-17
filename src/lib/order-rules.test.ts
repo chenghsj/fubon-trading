@@ -112,23 +112,53 @@ describe('改價', () => {
 describe('介面上能選的選項', () => {
     it('永豐股票：信用、當沖先賣、市價 ROD 都可選', () => {
         const o = orderOptions(asContract(stk), shioaji);
-        expect(o).toMatchObject({ blocked: null, credit: true, daytradeShort: true, lots: ['Common', 'IntradayOdd'] });
-        expect(o.marketOrderTypes).toContain('ROD');
+        expect(o.blocked).toBeNull();
+        expect(o.creditBlocked('MarginTrading')).toBeNull();
+        expect(o.daytradeShortBlocked).toBeNull();
+        expect(o.orderTypeBlocked('ROD', { priceType: 'MKT' })).toBeNull();
     });
-    it('富邦股票：不出現信用、當沖先賣、市價 ROD', () => {
+    it('富邦股票：信用、當沖先賣、市價 ROD 停用並附原因；現股、限價 ROD 照常', () => {
         const o = orderOptions(asContract(stk), fubon);
-        expect(o).toMatchObject({ credit: false, daytradeShort: false, marketOrderTypes: ['IOC', 'FOK'] });
+        expect(o.creditBlocked('Cash')).toBeNull();
+        expect(o.creditBlocked('MarginTrading')).toContain('富邦');
+        expect(o.daytradeShortBlocked).toContain('富邦');
+        expect(o.orderTypeBlocked('ROD', { priceType: 'MKT' })).toContain('IOC');
+        expect(o.orderTypeBlocked('IOC', { priceType: 'MKT' })).toBeNull();
+        expect(o.orderTypeBlocked('ROD', { priceType: 'LMT' })).toBeNull();
     });
-    it('權證：只有整股、沒有信用；外國標的不能市價', () => {
-        expect(orderOptions(asContract(wrt), shioaji)).toMatchObject({ lots: ['Common'], credit: false, marketBlocked: null });
-        expect(orderOptions(asContract(foreignWrt), shioaji).marketBlocked).not.toBeNull();
+    it('零股：只能限價 ROD', () => {
+        const o = orderOptions(asContract(stk), shioaji);
+        expect(o.priceTypeBlocked('MKT', 'IntradayOdd')).not.toBeNull();
+        expect(o.priceTypeBlocked('LMT', 'IntradayOdd')).toBeNull();
+        expect(o.orderTypeBlocked('IOC', { priceType: 'LMT', lot: 'IntradayOdd' })).not.toBeNull();
+        expect(o.priceTypeBlocked('MKT', 'Common')).toBeNull();
     });
-    it('不可當沖的股票不出現當沖先賣', () => {
-        expect(orderOptions(asContract(noDaytrade), shioaji).daytradeShort).toBe(false);
+    it('權證：沒有信用與當沖先賣；外國標的不能市價', () => {
+        const w = orderOptions(asContract(wrt), shioaji);
+        expect(w.creditBlocked('MarginTrading')).not.toBeNull();
+        expect(w.daytradeShortBlocked).not.toBeNull();
+        expect(w.marketBlocked).toBeNull();
+        const f = orderOptions(asContract(foreignWrt), shioaji);
+        expect(f.marketBlocked).not.toBeNull();
+        expect(f.priceTypeBlocked('MKT')).toBe(f.marketBlocked);
+    });
+    it('不可當沖的股票不能當沖先賣', () => {
+        expect(orderOptions(asContract(noDaytrade), shioaji).daytradeShortBlocked).not.toBeNull();
     });
     it('富邦選擇權、指數不可下單', () => {
         expect(orderOptions(asContract(opt), fubon).blocked).not.toBeNull();
         expect(orderOptions(asContract(ind), shioaji).blocked).not.toBeNull();
         expect(orderOptions(asContract(opt), shioaji).blocked).toBeNull();
+    });
+    it('選項與送單規則一致：選項停用的組合，送單也被拒絕', () => {
+        for (const info of [shioaji, fubon]) {
+            const o = orderOptions(asContract(stk), info);
+            for (const cond of ['MarginTrading', 'ShortSelling'] as const) {
+                const action = cond === 'ShortSelling' ? 'Sell' : 'Buy';
+                expect(!!o.creditBlocked(cond)).toBe(!!checkOrder(asContract(stk), lmt(1000, { action, orderCond: cond }), info, NOW));
+            }
+            expect(!!o.orderTypeBlocked('ROD', { priceType: 'MKT' })).toBe(!!checkOrder(asContract(stk), mkt({ orderType: 'ROD' }), info, NOW));
+            expect(!!o.daytradeShortBlocked).toBe(!!checkOrder(asContract(stk), lmt(1000, { action: 'Sell', daytradeShort: true }), info, NOW));
+        }
     });
 });

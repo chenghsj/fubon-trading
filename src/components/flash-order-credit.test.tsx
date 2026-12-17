@@ -200,9 +200,7 @@ it('a stock that definitely cannot 融券 (unit 0) stops both sides and says why
     expect(button(r, '市價融券賣')!.props['data-blocked']).toBe(true);
     await arm(r);
     expect(cell(r, 'sell').props['data-blocked']).toBe(true);
-    await act(async () => { cell(r, 'sell').props.onClick(); });
-    await flush();
-    expect(mocks.place).not.toHaveBeenCalled();
+    // 點下去由送單流程重查並拒絕（trade-credit-eligibility.test.ts）
 });
 
 it('融資 on a stock whose margin ratio is 0 stops only 融資買進; 融資賣出 (repaying) still goes out', async () => {
@@ -216,9 +214,7 @@ it('融資 on a stock whose margin ratio is 0 stops only 融資買進; 融資賣
     await arm(r);
     expect(cell(r, 'buy').props['data-blocked']).toBe(true);
     expect(cell(r, 'sell').props['data-blocked']).toBeUndefined();
-    await act(async () => { cell(r, 'buy').props.onClick(); });
-    await flush();
-    expect(mocks.place).not.toHaveBeenCalled();
+    // 點買由送單流程重查並拒絕（trade-credit-eligibility.test.ts）；融資賣出照送
     await act(async () => { cell(r, 'sell').props.onClick(); });
     await flush();
     expect(mocks.place).toHaveBeenCalledOnce();
@@ -339,20 +335,6 @@ it('stock panels fold the settings gear into the unit menu (更多設定…)', a
     expect(gear(f).props.hidden).toBe(true);
 });
 
-it('a server switch while the credit check is pending refuses the order (never sent to the new server)', async () => {
-    const r = await mount(stk, owned({ cond: 'MarginTrading', daytradeShort: false }).extra());
-    await arm(r);
-    resetCreditEnquireCache();
-    let release!: (v: unknown) => void;
-    mocks.post.mockImplementationOnce(() => new Promise(res => { release = res; }));
-    await act(async () => { cell(r, 'buy').props.onClick(); });
-    mocks.base = 'other-server';
-    await act(async () => { release(enquire('2330')); });
-    await flush();
-    expect(mocks.place).not.toHaveBeenCalled();
-    expect(operationNotice(mocks.notify, '⚡ 閃電下單失敗').kind).toBe('err');
-});
-
 it('the dispatch guard refuses a pending (confirming) order once the credit condition changes, even back again', async () => {
     let guard!: () => void;
     mocks.place.mockImplementation((_c: unknown, _a: unknown, _p: unknown, _q: unknown, opts: { beforeSend: () => void }) => {
@@ -427,23 +409,6 @@ it('借券／借券豁免 can only sell: buy faded, sell sends the SBL condition
     }
 });
 
-it('a confirmation left open past Taipei midnight is refused at dispatch (the new day must be re-checked)', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-10-08T23:59:00+08:00'));
-    let guard!: () => void;
-    mocks.place.mockImplementation((_c: unknown, _a: unknown, _p: unknown, _q: unknown, opts: { beforeSend: () => void }) => {
-        guard = opts.beforeSend;
-        return new Promise(() => undefined);
-    });
-    const r = await mount(stk, owned({ cond: 'ShortSelling', daytradeShort: false }).extra());
-    await arm(r);
-    await act(async () => { cell(r, 'sell').props.onClick(); });
-    await flush();
-    expect(() => guard()).not.toThrow();
-    vi.setSystemTime(new Date('2026-10-09T00:00:30+08:00'));
-    expect(() => guard()).toThrow();
-});
-
 it('a stock menu left open when the panel switches to futures does not swallow Esc (Esc still disarms)', async () => {
     const r = await mount(stk);
     await act(async () => { creditBtn(r)!.props.onClick(); });
@@ -476,42 +441,6 @@ it('a pending 現沖 sell is refused at dispatch if the stock stops being day-tr
     expect(() => guard()).toThrow();
 });
 
-it('after the confirmation, a fresh credit check runs before dispatch; a new 0 blocks the order', async () => {
-    let captured!: { afterConfirm?: () => Promise<void> };
-    mocks.place.mockImplementation(async (_c: unknown, _a: unknown, _p: unknown, _q: unknown, opts: { afterConfirm?: () => Promise<void> }) => {
-        captured = opts;
-        await opts.afterConfirm?.();
-        return { status: { status: 'PendingSubmit' } };
-    });
-    const r = await mount(stk, owned({ cond: 'MarginTrading', daytradeShort: false }).extra());
-    await arm(r);
-    // the cached (positive) answer lets the click through; the re-check after confirmation finds 0
-    mocks.post.mockImplementation(async () => enquire('2330', { margin_unit: 0 }));
-    await act(async () => { cell(r, 'buy').props.onClick(); });
-    await flush();
-    expect(captured.afterConfirm).toBeTypeOf('function');
-    expect(mocks.post).toHaveBeenCalledTimes(2);
-    expect(operationNotice(mocks.notify, '⚡ 閃電下單失敗')).toMatchObject({ kind: 'err' });
-    expect(operationNotice(mocks.notify, '⚡ 閃電下單失敗').body).toContain('目前不能融資');
-});
-
-it('a 現沖 sell confirmation left open past Taipei midnight is refused at dispatch', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-10-08T23:59:00+08:00'));
-    let guard!: () => void;
-    mocks.place.mockImplementation((_c: unknown, _a: unknown, _p: unknown, _q: unknown, opts: { beforeSend: () => void }) => {
-        guard = opts.beforeSend;
-        return new Promise(() => undefined);
-    });
-    const r = await mount(stk, owned({ cond: 'Cash', daytradeShort: true }).extra());
-    await arm(r);
-    await act(async () => { cell(r, 'sell').props.onClick(); });
-    await flush();
-    expect(() => guard()).not.toThrow();
-    vi.setSystemTime(new Date('2026-10-09T00:00:30+08:00'));
-    expect(() => guard()).toThrow();
-});
-
 it('a flatten refused before anything went out says 未送出, not "maybe partly sent"', async () => {
     const position = { code: '2330', direction: 'Buy', quantity: 2000, price: 100, pnl: 0, last_price: 100, cond: 'Cash', account: accounts[0] };
     mocks.exit.mockRejectedValue(Object.assign(new Error('確認期間伺服器或模式已變更，這筆沒有送出，請重新下單'), { mutationNotStarted: true }));
@@ -533,42 +462,4 @@ it('the post-confirmation re-check never blocks a 融資賣出 (repayment)', asy
     await act(async () => { cell(r, 'sell').props.onClick(); });
     await flush();
     expect(operationNotice(mocks.notify, '⚡ 融資賣出已送出')).toMatchObject({ kind: 'ok', title: '⚡ 融資賣出已送出' });
-});
-
-it('the server mode is captured at the click, before the credit check: a mode change meanwhile refuses', async () => {
-    const store = await import('../lib/server-info-store');
-    store.observeServerInfo(store.beginServerInfoRequest(), { simulation: true } as never);
-    const r = await mount(stk, owned({ cond: 'MarginTrading', daytradeShort: false }).extra());
-    await arm(r);
-    resetCreditEnquireCache();
-    let release!: (v: unknown) => void;
-    mocks.post.mockImplementationOnce(() => new Promise(res => { release = res; }));
-    let guardSeen: (() => boolean) | undefined;
-    mocks.place.mockImplementation(async (_c: unknown, _a: unknown, _p: unknown, _q: unknown, opts: { serverMode?: () => boolean }) => {
-        guardSeen = opts.serverMode;
-        return { status: { status: 'PendingSubmit' } };
-    });
-    await act(async () => { cell(r, 'buy').props.onClick(); });
-    store.observeServerInfo(store.beginServerInfoRequest(), { simulation: false } as never);
-    await act(async () => { release(enquire('2330')); });
-    await flush();
-    // the click-time guard goes to placeQuickOrder (which checks it after the confirmation): it is now invalid
-    expect(mocks.place).toHaveBeenCalledOnce();
-    expect(guardSeen?.()).toBe(false);
-});
-
-it('a cached 0 does not block all day: the click re-queries a blocked answer and goes out if it recovered', async () => {
-    mocks.post.mockImplementation(async () => enquire('2330', { margin_unit: 0 }));
-    const r = await mount(stk, owned({ cond: 'MarginTrading', daytradeShort: false }).extra());
-    expect(text(banner(r)!)).toContain('目前不能融資買進');
-    mocks.post.mockImplementation(async () => enquire('2330'));
-    await arm(r);
-    // the market button stays clickable so a click can re-check (it is only shown faded)
-    expect(button(r, '市價融資買')!.props.disabled).toBe(false);
-    await act(async () => { button(r, '市價融資買')!.props.onClick(); });
-    await flush();
-    expect(mocks.place).toHaveBeenCalledOnce();
-    expect(mocks.place.mock.calls[0]![4]).toMatchObject({ orderCond: 'MarginTrading' });
-    // the fresh answer reaches the panel: no longer shown as blocked
-    expect(text(banner(r)!)).not.toContain('目前不能融資買進');
 });

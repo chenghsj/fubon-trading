@@ -734,7 +734,7 @@ describe('#226 window 全平並取消 and the engine share one hold', () => {
 });
 
 describe('#226 stocks in the background (step 5)', () => {
-    const STK1 = { ...STK, exchange: 'TSE', limit_up: 990, limit_down: 810 };
+    const STK1 = { ...STK, exchange: 'TSE', limit_up: 990, limit_down: 810, day_trade: 'Yes' };
     const created = () => calls('execution_create').map(([, a]) => (a as { program: OrderProgram }).program);
 
     it('整股 and 盤中零股 triggers become stock programs (cash, the stock tick table, 零股 watching odd trades)', async () => {

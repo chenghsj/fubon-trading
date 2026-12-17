@@ -42,7 +42,7 @@ it('queries once per stock per day and server, and does not cache a failure', as
     await loadCreditEnquire(stk);
     await loadCreditEnquire(stk);
     expect(m.post).toHaveBeenCalledOnce();
-    expect(m.post.mock.calls[0]).toEqual(['/api/v1/data/credit_enquire', { contracts: [stk] }]);
+    expect(m.post.mock.calls[0]).toEqual(['/api/v1/data/credit_enquire', { contracts: [stk] }, { timeoutMs: 5000 }]);
     m.base = 'http://b';
     await loadCreditEnquire(stk);
     expect(m.post).toHaveBeenCalledTimes(2);

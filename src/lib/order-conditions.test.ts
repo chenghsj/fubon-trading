@@ -4,9 +4,7 @@ import { describe, expect, it } from 'vitest';
 import * as oc from './order-conditions';
 
 describe('lists shared by the order ticket and the flash ladder', () => {
-    it('stocks price LMT/MKT; futures add MKP (範圍市價)', () => {
-        expect(oc.priceTypesFor(false)).toEqual(['LMT', 'MKT']);
-        expect(oc.priceTypesFor(true)).toEqual(['LMT', 'MKT', 'MKP']);
+    it('order types and futures position types', () => {
         expect(oc.ORDER_TYPES).toEqual(['ROD', 'IOC', 'FOK']);
         expect(oc.FUTURES_OCTYPES.map(o => o.value)).toEqual(['Auto', 'New', 'Cover', 'DayTrade']);
         expect(oc.FUTURES_OCTYPES.map(o => o.label)).toEqual(['自動', '新倉', '平倉', '當沖']);
@@ -15,13 +13,6 @@ describe('lists shared by the order ticket and the flash ladder', () => {
         expect(oc.defaultOrderTypeFor('LMT')).toBe('ROD');
         expect(oc.defaultOrderTypeFor('MKT')).toBe('IOC');
         expect(oc.defaultOrderTypeFor('MKP')).toBe('IOC');
-    });
-    it('odd lots only allow LMT + ROD', () => {
-        expect(oc.orderTypeDisabledReason('IOC', true)).toBeTruthy();
-        expect(oc.orderTypeDisabledReason('ROD', true)).toBeNull();
-        expect(oc.orderTypeDisabledReason('FOK', false)).toBeNull();
-        expect(oc.priceTypeDisabledReason('MKT', true)).toBeTruthy();
-        expect(oc.priceTypeDisabledReason('LMT', true)).toBeNull();
     });
 });
 
