@@ -26,7 +26,6 @@ import {
     createDrawingWriter,
     withDrawingWriter,
     subscribeDrawingRemoteChanges,
-    clearDrawings,
     contrastTextColor,
     DEFAULT_DRAWING_STYLE,
     defaultStyleFor,
@@ -424,18 +423,9 @@ describe('畫圖物件的增刪改', () => {
         expect(copy.anchors.map((x) => x.price)).toEqual([24995, 25095]);
     });
 
-    it('一鍵清除保留鎖定的物件 — 鎖定的用意就是防誤刪', () => {
-        const keep = addDrawing('TXF', 'horizontal', [anchors[0]!], DEFAULT_DRAWING_STYLE)!;
-        addDrawing('TXF', 'trend', anchors, DEFAULT_DRAWING_STYLE);
-        updateDrawing('TXF', keep.id, { locked: true });
-        clearDrawings('TXF');
-        expect(getDrawings('TXF').map((d) => d.id)).toEqual([keep.id]);
-    });
-
     it('對不存在的商品或 id 操作不丟例外', () => {
         expect(() => removeDrawing('NOPE', 'x')).not.toThrow();
         expect(() => updateDrawing('NOPE', 'x', { hidden: true })).not.toThrow();
-        expect(() => clearDrawings('NOPE')).not.toThrow();
         expect(duplicateDrawing('NOPE', 'x', (a) => a)).toBeNull();
     });
 
@@ -822,11 +812,11 @@ describe('第一期：新物件類型、舊資料相容、圖層順序', () => {
         expect(saved().TXF!.map((d) => d.id)).toEqual([c.id, a.id, b.id, 'z']);
     });
 
-    it('多選刪除保留鎖定的；全部鎖定／解鎖；整份換掉依物件記差異', () => {
+    it('多選刪除只刪指定的（鎖定由權限 policy 判斷）；全部鎖定／解鎖；整份換掉依物件記差異', () => {
         const a = addDrawing('TXF', 'trend', anchors, DEFAULT_DRAWING_STYLE)!;
         const b = addDrawing('TXF', 'trend', anchors, DEFAULT_DRAWING_STYLE)!;
         updateDrawing('TXF', b.id, { locked: true });
-        removeDrawings('TXF', [a.id, b.id]);
+        removeDrawings('TXF', [a.id]);
         expect(getDrawings('TXF').map((d) => d.id)).toEqual([b.id]);
         setDrawingsLocked('TXF', false);
         expect(getDrawings('TXF')[0]!.locked).toBe(false);
@@ -838,7 +828,7 @@ describe('第一期：新物件類型、舊資料相容、圖層順序', () => {
         expect(saved().TXF!.map((d) => d.id)).toEqual([b.id, 'c']);
     });
 
-    it('addDrawing 支援初始 locked，複製保持未鎖定，removeDrawings 僅於 includeLocked 時移除鎖定物件', () => {
+    it('addDrawing 支援初始 locked，複製保持未鎖定；removeDrawings 只刪指定的 id（鎖定與否由權限 policy 判斷）', () => {
         const lockedFib = addDrawing('TXF', 'fib', anchors, DEFAULT_DRAWING_STYLE, {
             name: 'AI 費波那契',
             locked: true,
@@ -847,10 +837,10 @@ describe('第一期：新物件類型、舊資料相容、圖層順序', () => {
         const dup = duplicateDrawing('TXF', lockedFib.id, (a) => a)!;
         expect(dup.locked).toBe(false);
 
-        removeDrawings('TXF', [lockedFib.id, dup.id]);
+        removeDrawings('TXF', [dup.id]);
         expect(getDrawings('TXF').map((d) => d.id)).toEqual([lockedFib.id]);
 
-        removeDrawings('TXF', [lockedFib.id], { includeLocked: true });
+        removeDrawings('TXF', [lockedFib.id]);
         expect(getDrawings('TXF')).toEqual([]);
     });
 

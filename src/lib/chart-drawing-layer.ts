@@ -5,6 +5,7 @@
 // 走 primitive 而不是另外疊一層 DOM／SVG 的理由：primitive 的 draw() 由
 // 圖表自己的重繪迴圈驅動，平移縮放時不會比 K 棒慢一拍。
 
+import { userMay } from './chart-drawing-policy';
 import { levelPrice } from './chart-ai-levels';
 import type {
     IPrimitivePaneRenderer,
@@ -182,7 +183,7 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
                     }
                 }
                 // 多選時不畫控制點（拖控制點只對單一物件有意義），改畫外框提示
-                if (isSel && !d.locked && !multi) this._paintHandles(ctx, hr, vr, pts, d.style.color);
+                if (isSel && userMay('move', d) && !multi) this._paintHandles(ctx, hr, vr, pts, d.style.color);
                 if (isSel && multi) this._paintHandles(ctx, hr, vr, pts, d.style.color, true);
             }
             if (!front) return;

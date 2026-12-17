@@ -19,7 +19,6 @@ import {
     applyDrawingHistory,
     anchorCount,
     clampObjectListWidth,
-    clearDrawings,
     defaultStyleFor,
     drawingSymbolKey,
     duplicateDrawing,
@@ -77,6 +76,7 @@ import {
 } from '../lib/chart-drawing-geometry';
 import { DrawingHistory, type HistoryStep } from '../lib/chart-drawing-history';
 import { AI_FIB_NAME_PREFIX, defaultFibOptions, isAiFibDrawing, sanitizeFibOptions, type FibOptions } from '../lib/chart-drawing-fib';
+import { aiMayReplace, userMay } from '../lib/chart-drawing-policy';
 import { DrawingLayer, type DrawingDraft, type MeasureOverlay } from '../lib/chart-drawing-layer';
 import { escStackDepth } from './use-esc-close';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
@@ -185,10 +185,7 @@ export interface Box {
     bottom: number;
 }
 
-function canReplaceAiFib(drawing: Drawing): boolean {
-    // Old drawings used a name prefix. Only explicitly AI-owned drawings may bypass a lock.
-    return isAiFibDrawing(drawing) && (drawing.aiFib === true || !drawing.locked);
-}
+const canReplaceAiFib = (drawing: Drawing) => aiMayReplace('fib', drawing);
 
 export interface ChartDrawingsApi {
     // UI 根節點的 capture 防線；序號也供下單入口核對本次武裝。
@@ -294,8 +291,8 @@ const sameBox = (a: Box | null, b: Box | null) =>
         Math.round(a.bottom) === Math.round(b.bottom));
 
 // 與 DrawingLayer 的規則一致：單選且未鎖定畫控制點；多選一律畫淡色控制點
-function handlesVisible(selectedIds: readonly string[], d: Pick<Drawing, 'id' | 'locked'>): boolean {
-    return selectedIds.includes(d.id) && (selectedIds.length > 1 || !d.locked);
+function handlesVisible(selectedIds: readonly string[], d: Drawing): boolean {
+    return selectedIds.includes(d.id) && (selectedIds.length > 1 || userMay('move', d));
 }
 
 export function useChartDrawings(opts: {
@@ -1056,7 +1053,7 @@ export function useChartDrawings(opts: {
                 if (nextSel !== cur) setSelectedIds(nextSel);
             }
             stateRef.current.selectedIds = nextSel;
-            if (picked.drawing.locked) {
+            if (!userMay('move', picked.drawing)) {
                 // 選起來就好，不攔截這一下 — 大面積的鎖定方框若吃掉事件，
                 // 在它上面就再也拖不動圖表了。鎖定＝不能動它，不是不能
                 // 動圖表
@@ -1070,7 +1067,7 @@ export function useChartDrawings(opts: {
             const items: DragItem[] = [];
             for (const sid of nextSel) {
                 const d = list.find((x) => x.id === sid);
-                if (!d || d.locked) continue;
+                if (!d || !userMay('move', d)) continue;
                 const pts = sid === id ? picked.points : projectAnchors(projector, d.anchors);
                 if (!pts) continue;
                 items.push({
@@ -1183,7 +1180,7 @@ export function useChartDrawings(opts: {
             const projector = layer?.projector();
             if (!layer || !pt || !projector || !insidePane(layer, pt)) return;
             const picked = pick(projector, pt);
-            if (picked?.drawing.tool !== 'text' || picked.drawing.locked) return;
+            if (!picked || !userMay('editText', picked.drawing)) return;
             enterDrawingMode();
             beginOperation();
             e.preventDefault();
@@ -1260,7 +1257,7 @@ export function useChartDrawings(opts: {
             if (picked) {
                 // 鎖定的物件點得到但拖不動 — 游標用 pointer 表示「可選取」，
                 // 不要用 move／grab 暗示可以拖
-                host.style.cursor = picked.drawing.locked
+                host.style.cursor = !userMay('move', picked.drawing)
                     ? 'pointer'
                     : picked.hit.kind === 'anchor'
                       ? 'grab'
@@ -1450,8 +1447,9 @@ export function useChartDrawings(opts: {
     const removeSelected = useCallback(() => {
         const { symbolKey: key, selectedIds: ids } = stateRef.current;
         if (!ids.length) return;
-        tx(() => removeDrawings(key, ids));
-        // 鎖定的留下並保持選取
+        const deletable = getDrawings(key).filter((d) => ids.includes(d.id) && userMay('delete', d)).map((d) => d.id);
+        if (deletable.length) tx(() => removeDrawings(key, deletable));
+        // 不可刪的（使用者鎖定）留下並保持選取
         const left = new Set(getDrawings(key).map((d) => d.id));
         setSelectedIds(ids.filter((id) => left.has(id)));
     }, [tx]);
@@ -1524,7 +1522,7 @@ export function useChartDrawings(opts: {
             if (!focused) return;
             enterDrawingMode();
             if (!s.selectedIds.length) return;
-            if (!s.drawings.some((d) => s.selectedIds.includes(d.id) && !d.locked)) return;
+            if (!s.drawings.some((d) => s.selectedIds.includes(d.id) && userMay('delete', d))) return;
             e.preventDefault();
             removeSelected();
         };
@@ -1692,10 +1690,10 @@ export function useChartDrawings(opts: {
     const removeOne = useCallback(
         (id: string) => {
             const { symbolKey: key, drawings: list } = stateRef.current;
-            // AI 價位預設鎖定是為了防止誤拖，物件列表的刪除仍要能用；其他鎖定物件不放行。
+            // AI 畫圖物件的鎖定只防誤拖，可直接刪；使用者鎖定的不放行
             const target = list.find((d) => d.id === id);
-            if (target?.locked && !target.aiLevel) return;
-            tx(() => removeDrawings(key, [id], { includeLocked: target?.aiLevel }));
+            if (!target || !userMay('delete', target)) return;
+            tx(() => removeDrawings(key, [id]));
             setSelectedIds((cur) => cur.filter((x) => x !== id));
         },
         [tx],
@@ -1720,7 +1718,7 @@ export function useChartDrawings(opts: {
         (price: number) => {
             const { selectedIds: ids, drawings: list, contract: c } = stateRef.current;
             const target = list.find((d) => d.id === ids[ids.length - 1]);
-            if (!target || target.locked || !Number.isFinite(price)) return;
+            if (!target || !userMay('move', target) || !Number.isFinite(price)) return;
             const snapped = roundToTick(c, price);
             patchOne(target.id, {
                 anchors: target.anchors.map((a) => ({ ...a, price: snapped })),
@@ -1732,7 +1730,7 @@ export function useChartDrawings(opts: {
     const setAnchor = useCallback(
         (id: string, index: number, patch: Partial<DrawingAnchor>) => {
             const d = getDrawings(stateRef.current.symbolKey).find((x) => x.id === id);
-            if (!d || d.locked || !d.anchors[index]) return;
+            if (!d || !userMay('move', d) || !d.anchors[index]) return;
             const anchor = { ...d.anchors[index]!, ...patch };
             if (!Number.isFinite(anchor.time) || !Number.isFinite(anchor.price)) return;
             const price =
@@ -1794,9 +1792,9 @@ export function useChartDrawings(opts: {
         tx(() => {
             const key = stateRef.current.symbolKey;
             const current = getDrawings(key);
-            const ids = current.filter(d => d.aiLevel).map(d => d.id);
+            const ids = current.filter(d => aiMayReplace('level', d)).map(d => d.id);
             if (current.length - ids.length + (levels?.length ?? 0) > MAX_DRAWINGS_PER_SYMBOL) return;
-            if (ids.length) removeDrawings(key, ids, { includeLocked: true });
+            if (ids.length) removeDrawings(key, ids);
             removed = ids;
             for (const level of levels ?? []) {
                 const zone = level.upper !== undefined;
@@ -1838,7 +1836,7 @@ export function useChartDrawings(opts: {
                     .map((d) => d.id);
                 if (current.length - candidateRemovedIds.length >= MAX_DRAWINGS_PER_SYMBOL) return;
                 if (candidateRemovedIds.length) {
-                    removeDrawings(key, candidateRemovedIds, { includeLocked: true });
+                    removeDrawings(key, candidateRemovedIds);
                     removedIds = candidateRemovedIds;
                 }
                 const style = defaultStyleFor(curSettings, 'fib', mode);
@@ -1878,7 +1876,7 @@ export function useChartDrawings(opts: {
             .filter(canReplaceAiFib)
             .map((d) => d.id);
         if (!ids.length) return 0;
-        tx(() => removeDrawings(key, ids, { includeLocked: true }));
+        tx(() => removeDrawings(key, ids));
         const removedSet = new Set(ids);
         setSelectedIds((cur) => (cur.some((id) => removedSet.has(id)) ? cur.filter((id) => !removedSet.has(id)) : cur));
         return ids.length;
@@ -1886,7 +1884,7 @@ export function useChartDrawings(opts: {
 
     const editText = useCallback((id: string) => {
         const d = stateRef.current.drawings.find((x) => x.id === id);
-        if (!d || d.tool !== 'text' || d.locked) return;
+        if (!d || !userMay('editText', d)) return;
         enterDrawingMode();
         cancelInteractionsRef.current(true);
         historyRef.current.begin(stateRef.current.symbolKey, getDrawingHistoryStart());
@@ -1960,15 +1958,19 @@ export function useChartDrawings(opts: {
         (id: string, text: string) => {
             const v = text.slice(0, MAX_TEXT_LENGTH).replace(/\s+$/, '');
             const d = stateRef.current.drawings.find((x) => x.id === id);
-            if (!d || d.tool !== 'text' || d.locked || !v || v === d.text) return;
+            if (!d || !userMay('editText', d) || !v || v === d.text) return;
             patchOne(id, { text: v });
         },
         [patchOne],
     );
 
+    // 清除全部：刪掉使用者可刪的全部（含 AI 畫圖物件）；使用者鎖定的留下
     const clearAll = useCallback(() => {
-        tx(() => clearDrawings(stateRef.current.symbolKey));
-        setSelectedIds([]);
+        const key = stateRef.current.symbolKey;
+        const ids = getDrawings(key).filter((d) => userMay('delete', d)).map((d) => d.id);
+        if (ids.length) tx(() => removeDrawings(key, ids));
+        const left = new Set(getDrawings(key).map((d) => d.id));
+        setSelectedIds((cur) => cur.filter((id) => left.has(id)));
     }, [tx]);
 
     const showAll = useCallback(
