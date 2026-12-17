@@ -579,6 +579,29 @@ describe('chart order settings button', () => {
         expect(m.place).toHaveBeenCalledTimes(1);
     });
 
+    it('這一下按下歸委託線（武裝中被吃掉）時，即使圖表 click 仍送到也不下單；下一下空白處照常下單', async () => {
+        const drag = await orderDrag();
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousedown', 100)); });
+        // lightweight-charts 不該收到這一下；就算 click 還是來了也不能變成新委託
+        await clickChart();
+        expect(m.place).not.toHaveBeenCalled();
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousedown', 150)); });
+        await clickChart();
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('拖曳委託線那一下的記錄不影響之後武裝的點價下單', async () => {
+        const drag = await orderDrag();
+        await drag.start();
+        await drag.release();
+        expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('drag-order', 105);
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        // 武裝前那一下（委託線）的記錄不影響武裝後的點擊
+        await clickChart();
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
     it('委託線鎖住且武裝買時，點在零股委託線（不能改價）上也吃掉，不穿透成新委託', async () => {
         const drag = await orderDrag(() => [{ contract: stk, order: { id: 'odd-order', action: 'Sell', price: 120, quantity: 5, order_lot: 'IntradayOdd' },
             status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0, modified_price: 0 } }]);

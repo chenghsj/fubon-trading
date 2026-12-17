@@ -9,7 +9,8 @@ import { isFormControlTarget } from '../lib/keyboard-target';
 // 交易安全（#218 review）：
 // - 畫圖 UI 用掉的 Esc（取消工具／草稿、清量測、取消選取＝關浮動工具列）
 //   一律 preventDefault，不算進 Esc×2 全部刪單
-// - 武裝畫圖工具時委託線不接手滑鼠（orderLineMayTakePointer）
+// - 這一下滑鼠歸誰由指標擁有者決定（lib/chart-pointer-owner、use-chart-pointer）；
+//   這裡只處理歸畫圖的那一下
 // - Delete／復原只在鍵盤焦點真的在這張圖上時作用
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -79,6 +80,8 @@ import { AI_FIB_NAME_PREFIX, defaultFibOptions, isAiFibDrawing, sanitizeFibOptio
 import { aiMayReplace, userMay } from '../lib/chart-drawing-policy';
 import { DrawingLayer, type DrawingDraft, type MeasureOverlay } from '../lib/chart-drawing-layer';
 import { escStackDepth } from './use-esc-close';
+import type { PointerOwner } from '../lib/chart-pointer-owner';
+import type { DrawingsPointer } from './use-chart-pointer';
 import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import type { ContractBase } from '../lib/types/contract';
 import { formatToTick, roundToTick } from '../lib/utils/ticksize';
@@ -99,40 +102,8 @@ function claimKeyboard(token: object) {
     for (const l of keyOwnerListeners) l();
 }
 
-// 委託線（改價拖曳）可不可以接手這一下滑鼠。只有瀏覽模式才讓委託線
-// 優先：武裝畫圖工具時，使用者要的是在那個價位畫線，按住稍微移動就
-// 送出改價會直接動到真實委託。
-//
-// 瀏覽模式下畫圖物件與委託線重疊時：
-// - 游標下是「選取中」的畫圖物件：委託線絕不接手
-// - 有物件選取中／量測顯示中／畫圖拖曳或文字編輯中（drawingBusy）：繪圖區
-//   屬於畫圖，委託線只能從價格軸上的標籤（「買1 47,000」且未壓到水平線標籤）拖
-// - 沒有物件選取也沒在畫圖時（僅背景有未選取的費波那契色帶、方框、通道或畫線）：
-//   未鎖定的委託線（±6px，含「買2 ⠿」把手與整條委託線）優先接手拖曳改價；
-//   點在委託線以外的色帶／線段則正常選取畫圖物件（選取後該物件即取得優先權）
+// 游標下的畫圖物件：選取中的、其他的，或沒有
 export type DrawingHit = 'selected' | 'other' | null;
-
-export function orderLineMayTakePointer(opts: {
-    drawingArmed: boolean;
-    defaultPrevented: boolean;
-    drawingHit?: DrawingHit;
-    drawingBusy?: boolean; // 有畫圖物件選取中，或量測結果顯示中
-    inGrip?: boolean; // 游標在委託線的價格標籤上（價格軸區，見 inOrderLabelArea）
-    // 價格軸上：游標在畫圖物件自己畫的價格標籤範圍內（範圍確切已知，
-    // 見 DrawingLayer.axisLabelRects；標籤不參與函式庫的防重疊，不會被推走）
-    drawingLabelAtPointer?: boolean;
-}): boolean {
-    if (opts.drawingArmed || opts.defaultPrevented) return false;
-    if (opts.drawingHit === 'selected') return false;
-    if (opts.inGrip) return !opts.drawingLabelAtPointer;
-    return !opts.drawingBusy;
-}
-
-// 游標是否在委託線價格標籤所在的價格軸區（host 內 x 座標）。只有價格軸
-// 本身，不含繪圖區 — 畫圖物件只畫在繪圖區，兩者不會重疊
-export function inOrderLabelArea(xInHost: number, hostWidth: number, axisWidth: number): boolean {
-    return axisWidth > 0 && xInHost >= hostWidth - axisWidth;
-}
 
 // 鍵盤焦點是否在這張圖（圖表本體或它的左側工具列）上。Delete／Backspace
 // 只在這時作用 — 「最後操作的圖表」不夠：選取物件後點了別的面板的按鈕，
@@ -273,12 +244,14 @@ export interface ChartDrawingsApi {
     focusChart: () => void;
     // 依商品跳動價位顯示價格（grouping：千分位，輸入框用 false）
     formatPrice: (price: number, grouping?: boolean) => string;
-    // 委託線拖曳判斷用：游標下有沒有畫圖物件（選取中／其他）、畫圖是否
-    // 正在用滑鼠（有選取、量測顯示中）
+    // 游標下有沒有畫圖物件（選取中／其他）、畫圖是否正在用滑鼠（有選取、
+    // 量測顯示中）
     drawingAt: (ev: { clientX: number; clientY: number }) => DrawingHit;
     drawingBusy: () => boolean;
     // 游標（clientY）是否在畫圖物件的價格軸標籤範圍內
     drawingLabelAt: (clientY: number) => boolean;
+    // 指標擁有者的畫圖參與者（use-chart-pointer）
+    pointer: DrawingsPointer;
 }
 
 const sameBox = (a: Box | null, b: Box | null) =>
@@ -725,6 +698,11 @@ export function useChartDrawings(opts: {
     }, []);
 
     // ── 滑鼠 ─────────────────────────────────────────────────────────
+    const pointerHandlersRef = useRef<{
+        press: (e: MouseEvent, owner: PointerOwner) => void;
+        hover: (e: MouseEvent, owner: PointerOwner) => void;
+        dblclick: (e: MouseEvent) => void;
+    } | null>(null);
     useEffect(() => {
         const host = hostRef.current;
         if (!host) return;
@@ -934,8 +912,7 @@ export function useChartDrawings(opts: {
             bumpHistory();
         };
 
-        const down = (e: MouseEvent) => {
-            if (e.button !== 0 || onOverlay(e)) return;
+        const down = (e: MouseEvent, owner: PointerOwner) => {
             const layer = layerOf();
             const pt = layer?.pointOf(e);
             const projector = layer?.projector();
@@ -947,11 +924,9 @@ export function useChartDrawings(opts: {
             finishTextRef.current();
             // 圖表本體取得鍵盤焦點 — Delete 只在焦點還在這張圖時作用
             focusHost();
-            // 交易模式（點價買／賣、停損／停利、警示）武裝中：這一下屬於點價下單，
+            // 這一下不歸畫圖（點價下單、委託線、圖表）：上面圖表層級的事做完就好，
             // 畫布上的畫圖物件（含費波那契色帶／方框／通道）不可攔截或搶走選取。
-            if (stateRef.current.tradeArmed) return;
-            // 委託線拖曳（同一個 host 上先註冊的 handler）已經吃掉這一下
-            if (e.defaultPrevented) return;
+            if (owner !== 'drawing' || stateRef.current.tradeArmed) return;
             const armed = stateRef.current.tool;
             if (armed && toolContextRef.current !== stateRef.current.contextKey) {
                 cancelInteractionsRef.current();
@@ -1193,10 +1168,10 @@ export function useChartDrawings(opts: {
             setEditingTextId(picked.drawing.id);
         };
 
-        const hover = (e: MouseEvent) => {
+        const hover = (e: MouseEvent, owner: PointerOwner) => {
             // capture 階段、圖表自己的 mousemove 之前：先切好十字線模式
             syncCrosshairMode();
-            if (drag || stateRef.current.tradeArmed || onOverlay(e)) return;
+            if (drag || stateRef.current.tradeArmed || owner === 'overlay') return;
             if (stateRef.current.tool && toolContextRef.current !== stateRef.current.contextKey) {
                 cancelInteractionsRef.current();
                 return;
@@ -1249,10 +1224,9 @@ export function useChartDrawings(opts: {
                 host.style.cursor = 'crosshair';
                 return;
             }
-            // 委託線拖曳的 handler 先跑且在 mousedown 有優先權（它會
-            // preventDefault）。它把游標設成 ns-resize 時就別蓋掉，不然
-            // 游標顯示的是畫圖、按下去卻是改價
-            if (host.style.cursor === 'ns-resize') return;
+            // 這個位置按下去歸委託線：游標（ns-resize）由指標擁有者設定，別蓋掉，
+            // 不然游標顯示的是畫圖、按下去卻是改價
+            if (owner === 'orderLine') return;
             const picked = pick(projector, pt);
             if (picked) {
                 // 鎖定的物件點得到但拖不動 — 游標用 pointer 表示「可選取」，
@@ -1360,11 +1334,10 @@ export function useChartDrawings(opts: {
             resetHoverCursor();
         };
 
-        host.addEventListener('mousedown', down, true);
-        host.addEventListener('mousemove', hover, true);
+        // mousedown／滑過／雙擊由指標擁有者（use-chart-pointer）分派進來
+        pointerHandlersRef.current = { press: down, hover, dblclick: dbl };
         host.addEventListener('mousemove', placeCrosshair);
         host.addEventListener('mouseleave', onMouseLeave);
-        host.addEventListener('dblclick', dbl, true);
         if (typeof window !== 'undefined') {
             window.addEventListener('keydown', onShiftDown);
             window.addEventListener('keyup', onShiftUp);
@@ -1375,11 +1348,9 @@ export function useChartDrawings(opts: {
             lastDragPt = null;
             lastHoverPt = null;
             pendingShift = false;
-            host.removeEventListener('mousedown', down, true);
-            host.removeEventListener('mousemove', hover, true);
+            pointerHandlersRef.current = null;
             host.removeEventListener('mousemove', placeCrosshair);
             host.removeEventListener('mouseleave', onMouseLeave);
-            host.removeEventListener('dblclick', dbl, true);
             if (typeof window !== 'undefined') {
                 window.removeEventListener('keydown', onShiftDown);
                 window.removeEventListener('keyup', onShiftUp);
@@ -2034,6 +2005,16 @@ export function useChartDrawings(opts: {
         return layer.axisLabelRects().some((r) => pt.y >= r.top && pt.y <= r.bottom);
     }, []);
 
+    const pointer = useMemo<DrawingsPointer>(() => ({
+        toolArmed: () => stateRef.current.tool !== null,
+        busy: drawingBusy,
+        hitAt: (e) => drawingAt(e) !== null,
+        labelAt: drawingLabelAt,
+        press: (e, owner) => pointerHandlersRef.current?.press(e, owner),
+        hover: (e, owner) => pointerHandlersRef.current?.hover(e, owner),
+        dblclick: (e) => pointerHandlersRef.current?.dblclick(e),
+    }), [drawingAt, drawingBusy, drawingLabelAt]);
+
     const focusChart = useCallback(() => {
         const host = hostRef.current;
         if (!host || typeof host.focus !== 'function') return;
@@ -2116,6 +2097,7 @@ export function useChartDrawings(opts: {
         focusChart,
         formatPrice,
         drawingAt,
+        pointer,
         drawingBusy,
         drawingLabelAt,
     };

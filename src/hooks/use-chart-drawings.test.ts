@@ -3,14 +3,43 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     chartHasFocus,
-    inOrderLabelArea,
-    orderLineMayTakePointer,
     orderLockKeyOf,
     toolShortcutOf,
     undoKeyOf,
-    useChartDrawings,
+    useChartDrawings as useChartDrawingsOnly,
     type ChartDrawingsApi,
 } from './use-chart-drawings';
+import { useChartPointer } from './use-chart-pointer';
+import { onPriceAxis, pointerOwner, type PointerFacts } from '../lib/chart-pointer-owner';
+
+// 圖表上的畫圖：畫圖 hook 加上唯一的滑鼠入口（指標擁有者）。這裡沒有委託線，
+// 交易武裝與否取自 hook 的參數
+function useChartDrawings(opts: Parameters<typeof useChartDrawingsOnly>[0]): ChartDrawingsApi {
+    const api = useChartDrawingsOnly(opts);
+    const apiRef = useRef(api);
+    apiRef.current = api;
+    const armedRef = useRef(opts.tradeArmed);
+    armedRef.current = opts.tradeArmed;
+    useChartPointer({
+        hostRef: opts.hostRef,
+        drawings: () => apiRef.current.pointer,
+        tradeArmed: () => armedRef.current,
+    });
+    return api;
+}
+
+// 委託線在游標附近（可拖）時，這一下歸不歸委託線
+const lineFacts: PointerFacts = {
+    onOverlay: false,
+    drawingToolArmed: false,
+    tradeArmed: false,
+    drawingBusy: false,
+    orderLineNear: { draggable: true },
+    onPriceAxis: false,
+    drawingLabelAtPointer: false,
+    drawingHit: () => false,
+};
+const lineTakes = (f: Partial<PointerFacts> = {}) => pointerOwner({ ...lineFacts, ...f }) === 'orderLine';
 import {
     __resetDrawingsForTest,
     __setDrawingLocksForTest,
@@ -1064,9 +1093,9 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
     }
 
     it('委託線只在瀏覽模式接手滑鼠 — 武裝畫圖工具時不接手，不會誤改委託價', () => {
-        expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false })).toBe(true);
-        expect(orderLineMayTakePointer({ drawingArmed: true, defaultPrevented: false })).toBe(false);
-        expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: true })).toBe(false);
+        expect(lineTakes()).toBe(true);
+        expect(lineTakes({ drawingToolArmed: true })).toBe(false);
+        expect(lineTakes({ tradeArmed: true })).toBe(false);
     });
 
     it('武裝趨勢線時在委託線附近按下：這一下由畫圖接手（開始繪製），不是改價', async () => {
@@ -1130,30 +1159,30 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
     });
 
     it('委託線與畫圖物件重疊：選取中或畫圖忙碌時不讓（僅價格軸標籤可拖）；未選取畫圖不阻擋瀏覽模式拖曳委託線', () => {
-        const base = { drawingArmed: false, defaultPrevented: false };
-        expect(orderLineMayTakePointer({ ...base })).toBe(true);
-        expect(orderLineMayTakePointer({ ...base, drawingArmed: true, inGrip: true })).toBe(false);
-        expect(orderLineMayTakePointer({ ...base, drawingHit: 'selected', inGrip: true })).toBe(false);
-        expect(orderLineMayTakePointer({ ...base, drawingHit: 'other' })).toBe(true);
-        expect(orderLineMayTakePointer({ ...base, drawingHit: 'other', inGrip: true })).toBe(true);
-        expect(orderLineMayTakePointer({ ...base, drawingBusy: true })).toBe(false);
-        expect(orderLineMayTakePointer({ ...base, drawingBusy: true, inGrip: true })).toBe(true);
+        expect(lineTakes()).toBe(true);
+        expect(lineTakes({ drawingToolArmed: true, onPriceAxis: true })).toBe(false);
+        // 選取中＝畫圖忙碌
+        expect(lineTakes({ drawingHit: () => true })).toBe(true);
+        expect(lineTakes({ drawingHit: () => true, onPriceAxis: true })).toBe(true);
+        expect(lineTakes({ drawingBusy: true, drawingHit: () => true })).toBe(false);
+        expect(lineTakes({ drawingBusy: true })).toBe(false);
+        expect(lineTakes({ drawingBusy: true, onPriceAxis: true })).toBe(true);
     });
 
     it('選取中／畫圖忙碌時延伸到價格軸前的繪圖區只有價格軸標籤可拖；未選取背景畫圖不阻擋瀏覽模式拖曳委託線', () => {
         const hostWidth = 1000;
         const axis = 70;
-        const busyBase = { drawingArmed: false, defaultPrevented: false, drawingHit: 'other' as const, drawingBusy: true };
+        const busyBase = { drawingHit: () => true, drawingBusy: true };
         for (const x of [hostWidth - axis - 89, hostWidth - axis - 30, hostWidth - axis - 1]) {
-            expect(inOrderLabelArea(x, hostWidth, axis)).toBe(false);
-            expect(orderLineMayTakePointer({ ...busyBase, inGrip: inOrderLabelArea(x, hostWidth, axis) })).toBe(false);
+            expect(onPriceAxis(x, hostWidth, axis)).toBe(false);
+            expect(lineTakes({ ...busyBase, onPriceAxis: onPriceAxis(x, hostWidth, axis) })).toBe(false);
         }
         // 價格軸上的委託標籤
-        expect(inOrderLabelArea(hostWidth - axis + 5, hostWidth, axis)).toBe(true);
-        expect(orderLineMayTakePointer({ ...busyBase, inGrip: true })).toBe(true);
+        expect(onPriceAxis(hostWidth - axis + 5, hostWidth, axis)).toBe(true);
+        expect(lineTakes({ ...busyBase, onPriceAxis: true })).toBe(true);
         // 未選取背景畫圖且非畫圖忙碌時，整個繪圖區仍可拖曳未鎖定委託線
-        expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: 'other', drawingBusy: false })).toBe(true);
-        expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: null })).toBe(true);
+        expect(lineTakes({ drawingHit: () => true })).toBe(true);
+        expect(lineTakes({ drawingHit: () => false })).toBe(true);
     });
 
     it('標籤連鎖防重疊：現價 100、兩筆委託 101／102、水平線 103，另一筆委託在 143 — 拖畫圖標籤不改任何委託價', async () => {
@@ -1167,11 +1196,8 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
         const findNear = (y: number) => orders.find((o) => Math.abs(o - y) <= 6);
         const take = (clientY: number) =>
             findNear(clientY) !== undefined &&
-            orderLineMayTakePointer({
-                drawingArmed: false,
-                defaultPrevented: false,
-                drawingHit: null,
-                inGrip: true,
+            lineTakes({
+                onPriceAxis: true,
                 drawingLabelAtPointer: api().drawingLabelAt(clientY),
             });
         // 按在水平線自己的標籤上（y=103，離兩筆委託 1～2px）：屬於畫圖
@@ -1259,11 +1285,11 @@ describe('滑鼠：交易模式與委託線優先於畫圖物件', () => {
         expect(api().selected).toBeNull();
     });
 
-    it('委託線已接手的一下（defaultPrevented），畫圖物件不跟著拖', async () => {
+    it.each(['orderLine', 'chart', 'blocked', 'trade'] as const)('這一下歸 %s 時，畫圖物件不選取也不跟著拖', async (owner) => {
         const api = await setup(false);
-        let e!: ReturnType<typeof pressOnLine>;
+        const e = { button: 0, clientX: 20, clientY: 200, preventDefault: vi.fn(), stopPropagation: vi.fn() };
         await act(async () => {
-            e = pressOnLine(true);
+            api().pointer.press(e as unknown as MouseEvent, owner);
         });
         expect(e.stopPropagation).not.toHaveBeenCalled();
         expect(api().selected).toBeNull();
@@ -2292,11 +2318,11 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
             // fib 的標籤在錨點 x=200 左邊；其餘工具依各自幾何取點。
             const px = tool === 'fib' && x === 70 ? 260 : tool === 'channel' ? 260 : x;
             expect(api().drawingAt({ clientX: px, clientY: y })).toBe('other');
-            expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: api().drawingAt({ clientX: px, clientY: y }), drawingBusy: api().drawingBusy() })).toBe(true);
+            expect(lineTakes({ drawingHit: () => api().pointer.hitAt({ clientX: px, clientY: y } as MouseEvent), drawingBusy: api().drawingBusy() })).toBe(true);
             await down(px, y);
             expect(api().selectedIds).toEqual([d.id]);
             expect(api().drawingAt({ clientX: px, clientY: y })).toBe('selected');
-            expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingHit: api().drawingAt({ clientX: px, clientY: y }), drawingBusy: api().drawingBusy() })).toBe(false);
+            expect(lineTakes({ drawingHit: () => api().pointer.hitAt({ clientX: px, clientY: y } as MouseEvent), drawingBusy: api().drawingBusy() })).toBe(false);
         } finally { vi.useRealTimers(); }
     });
 
@@ -2420,7 +2446,7 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         await down(30, 80);
         expect(api().tool).toBeNull();
         expect(api().drawingBusy()).toBe(true);
-        expect(orderLineMayTakePointer({ drawingArmed: false, defaultPrevented: false, drawingBusy: true })).toBe(false);
+        expect(lineTakes({ drawingBusy: api().drawingBusy() })).toBe(false);
         await key({ key: 'Escape' });
         expect(api().drawingBusy()).toBe(false);
     });
