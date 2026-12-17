@@ -241,6 +241,8 @@ export class VolProfileLayer implements ISeriesPrimitive<Time> {
     private _chart: IChartApi | null = null;
     private _requestUpdate: (() => void) | null = null;
     private readonly _views: VolProfilePaneView[];
+    private _cacheKey = '';
+    private _cache: VolumeProfile | null = null;
 
     constructor(style: VolProfileStyle, private readonly _volumeAt: (time: Time) => number | undefined) {
         this.style = style;
@@ -268,6 +270,11 @@ export class VolProfileLayer implements ISeriesPrimitive<Time> {
         this._requestUpdate?.();
     }
 
+    /** 量變了但 K 棒開高低收沒變（同價成交）時，由外部要求重畫 */
+    invalidate(): void {
+        if (this.style.visible) this._requestUpdate?.();
+    }
+
     series(): ISeriesApi<SeriesType> | null {
         return this._series;
     }
@@ -286,6 +293,14 @@ export class VolProfileLayer implements ISeriesPrimitive<Time> {
                 ? (d as Omit<ProfileBar, 'volume'> & { time: Time })
                 : null;
         };
-        return buildVolumeProfile(visibleProfileBars(at, this._volumeAt, range.from, range.to), this.style.rows);
+        const bars = visibleProfileBars(at, this._volumeAt, range.from, range.to);
+        // 重繪很頻繁（游標移動也會），輸入沒變就沿用上次結果
+        const last = bars.at(-1);
+        const key = `${range.from}|${range.to}|${this.style.rows}|${bars.length}|${last?.volume}|${last?.high}|${last?.low}|${last?.close}|${bars[0]?.volume}`;
+        if (key !== this._cacheKey) {
+            this._cacheKey = key;
+            this._cache = buildVolumeProfile(bars, this.style.rows);
+        }
+        return this._cache;
     }
 }

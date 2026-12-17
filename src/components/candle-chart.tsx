@@ -1492,6 +1492,7 @@ export function CandleChart({
             // must never take the app down — history reload will resync
         }
         ohlcStore.bump(); // K 棒讀值跟著最新成交
+        volProfileRef.current?.invalidate(); // 同價成交只加量，K 棒不變也要重畫分價量
         // 歷史載入失敗後 live bar 已開始堆 — 圖上有東西就不該再掛
         // 「無 K 線資料」（同值 setState React 會 bail out）
         setEmpty(false);
