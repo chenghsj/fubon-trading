@@ -49,8 +49,9 @@ const rowBase = style({
     gridTemplateColumns: '2.4rem 2.2rem minmax(0, 1fr) auto',
     columnGap: vars.space.sm,
     alignItems: 'center',
+    rowGap: 1,
     width: '100%',
-    padding: '2px 4px',
+    padding: '3px 4px',
     border: 'none',
     borderRadius: vars.radius.sm,
     background: 'none',
@@ -85,18 +86,24 @@ export const chip = styleVariants({
     none: [chipBase, { color: vars.color.mutedForeground, fontWeight: 400 }],
 });
 
-export const detail = style([cell, {
+export const levels = style([cell, {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
-    color: vars.color.mutedForeground,
+    color: vars.color.foreground,
+    fontVariantNumeric: 'tabular-nums',
 }]);
 
-export const levels = style({
-    color: vars.color.foreground,
-    marginRight: 6,
-    fontVariantNumeric: 'tabular-nums',
-});
+/** 第二行：方向摘要，從方向欄開始跨到最右，最多兩行。 */
+export const summary = style([cell, {
+    gridColumn: '2 / -1',
+    color: vars.color.mutedForeground,
+    lineHeight: 1.35,
+    overflow: 'hidden',
+    display: '-webkit-box',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: 2,
+}]);
 
 export const age = style([cell, {
     whiteSpace: 'nowrap',

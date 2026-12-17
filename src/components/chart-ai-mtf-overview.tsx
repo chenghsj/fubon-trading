@@ -31,18 +31,22 @@ function formatAge(generatedAt: string | null, now: number): string {
     return hours < 24 ? `${hours} 小時前` : `${Math.round(hours / 24)} 天前`;
 }
 
-function RowDetail({ row }: { row: MtfRow }) {
-    if (!row.summary) return <span>尚未分析</span>;
-    const levels = [
-        row.support ? `撐 ${levelPrice(row.support)}` : '',
-        row.resistance ? `壓 ${levelPrice(row.resistance)}` : '',
+type RowLevel = NonNullable<MtfRow['support']>;
+
+/** 區間只取靠近現價的那一端：支撐取上緣、壓力取下緣，窄面板才放得下。 */
+function nearEdge(level: RowLevel, side: 'support' | 'resistance'): string {
+    const edges = level.upper == null ? [level.price] : [level.price, level.upper];
+    return edgeFormat.format(side === 'support' ? Math.max(...edges) : Math.min(...edges));
+}
+
+const edgeFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 8 });
+
+function rowLevels(row: MtfRow): { short: string; full: string } {
+    const parts = (fmt: (l: RowLevel, side: 'support' | 'resistance') => string) => [
+        row.support ? `撐 ${fmt(row.support, 'support')}` : '',
+        row.resistance ? `壓 ${fmt(row.resistance, 'resistance')}` : '',
     ].filter(Boolean).join(' ｜ ');
-    return (
-        <>
-            {levels && <span className={styles.levels}>{levels}</span>}
-            <span>{plainLine(row.summary.direction)}</span>
-        </>
-    );
+    return { short: parts(nearEdge), full: parts((l) => levelPrice(l)) };
 }
 
 /** 同商品開了兩個以上週期的 K 線圖時才顯示。 */
@@ -137,9 +141,9 @@ export function ChartAiMtfOverview({ sources, activeSource, cachedByKey, now: no
                                         {row.interval}{showSession && row.sessionMode === 'day' ? ' 日' : ''}
                                     </span>
                                     <span className={styles.chip[bias ?? 'none']}>{bias ? biasText[bias] : '—'}</span>
-                                    <span className={styles.detail} title={row.summary ? plainLine(row.summary.direction) : undefined}>
-                                        <RowDetail row={row} />
-                                    </span>
+                                    {row.summary
+                                        ? <span className={styles.levels} title={rowLevels(row).full || undefined}>{rowLevels(row).short}</span>
+                                        : <span className={styles.levels}>尚未分析</span>}
                                     <span className={styles.age}>
                                         {row.summary
                                             ? <span className={row.stale ? styles.stale : undefined}>
@@ -147,6 +151,11 @@ export function ChartAiMtfOverview({ sources, activeSource, cachedByKey, now: no
                                             </span>
                                             : '點擊分析'}
                                     </span>
+                                    {row.summary && (
+                                        <span className={styles.summary} title={plainLine(row.summary.direction)}>
+                                            {plainLine(row.summary.direction)}
+                                        </span>
+                                    )}
                                 </button>
                             );
                         })}

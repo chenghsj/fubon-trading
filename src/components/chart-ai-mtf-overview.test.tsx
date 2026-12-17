@@ -86,10 +86,12 @@ describe('ChartAiMtfOverview', () => {
 
         const rows = within(screen.getByTestId('chart-ai-mtf-overview')).getAllByRole('button', { name: /^›?\d/ });
         expect(rows.map((r) => r.textContent)).toEqual([
-            expect.stringMatching(/^4h偏多撐 22,950–23,010多頭結構5 分前$/),
-            expect.stringMatching(/^15m偏空回檔中5 分前$/),
+            expect.stringMatching(/^4h偏多撐 23,0105 分前多頭結構$/),
+            expect.stringMatching(/^15m偏空5 分前回檔中$/),
             expect.stringMatching(/^›3m—尚未分析點擊分析$/),
         ]);
+        // 區間只顯示靠近現價的上緣，完整區間放在提示裡
+        expect(within(rows[0]!).getByText('撐 23,010').getAttribute('title')).toBe('撐 22,950–23,010');
         expect(screen.getByTestId('chart-ai-mtf-verdict').textContent).toBe('→ 4h 偏多、15m 偏空：小週期視為回檔，不逆勢操作');
 
         await user.click(screen.getByRole('button', { name: /疊加價位/ }));
