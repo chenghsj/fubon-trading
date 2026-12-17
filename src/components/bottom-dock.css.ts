@@ -874,3 +874,48 @@ export const ringWrap = style({
     gap: '4px',
     whiteSpace: 'nowrap',
 });
+
+// ---- 持倉：可排序表頭、跨帳戶合併標記、上方操作列 ----
+
+export const sortTh = style({
+    cursor: 'pointer',
+    userSelect: 'none',
+    whiteSpace: 'nowrap',
+    ':hover': { color: vars.color.foreground },
+});
+
+export const sortBtn = style({
+    all: 'unset',
+    cursor: 'pointer',
+    ':focus-visible': { outline: `1px solid ${vars.color.accent}`, outlineOffset: 2 },
+});
+
+export const sortMark = style({
+    marginLeft: '2px',
+    fontSize: '0.56rem',
+    color: vars.color.foreground,
+});
+
+export const legBadge = style({
+    marginLeft: '4px',
+    padding: '0 4px',
+    fontFamily: vars.font.display,
+    fontSize: '0.56rem',
+    color: vars.color.mutedForeground,
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.sm,
+    whiteSpace: 'nowrap',
+});
+
+// 操作列放在表格上方，緊貼勾選框
+export const actionBar = style([batchBar, {
+    borderTop: 'none',
+    borderBottom: `1px solid ${vars.color.border}`,
+}]);
+
+// 狀態燈：正常只顯示綠點＋時間，細節放 tooltip
+export const statusDot = styleVariants({
+    ok: { display: 'inline-block', width: 6, height: 6, borderRadius: '50%', background: vars.color.success, marginRight: 4, verticalAlign: 'middle' },
+    warn: { display: 'inline-block', width: 6, height: 6, borderRadius: '50%', background: vars.color.amber, marginRight: 4, verticalAlign: 'middle' },
+    bad: { display: 'inline-block', width: 6, height: 6, borderRadius: '50%', background: vars.color.danger, marginRight: 4, verticalAlign: 'middle' },
+});

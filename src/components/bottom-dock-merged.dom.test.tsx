@@ -171,3 +171,39 @@ it('全部帳戶時期貨權益加總所有期貨帳戶並標明', () => {
     expect(screen.getByText('期貨權益（2 個帳戶合計）')).toBeTruthy();
     expect(screen.getByText(/2,000,000/)).toBeTruthy();
 });
+
+it('只有期貨帳戶時不顯示市場篩選，舊的證券篩選偏好也不會把清單篩空', () => {
+    localStorage.setItem('sj-pro-dock-market', 'S');
+    show();
+    expect(screen.queryByRole('group', { name: '市場篩選' })).toBeNull();
+    expect(screen.getByText('期貨權益')).toBeTruthy();
+});
+
+it('多帳戶時「分帳戶」併進帳戶選單；單帳戶時沒有這個選項', () => {
+    show();
+    expect(screen.queryByText('全部帳戶（合併）')).toBeNull();
+    cleanup();
+    state.accounts = [fut('PAPER-F'), fut('PAPER-AUTO-F')];
+    state.funds = [funds('PAPER-F'), funds('PAPER-AUTO-F')];
+    show();
+    expect(screen.queryByRole('button', { name: '分帳戶' })).toBeNull();
+    expect(screen.getAllByText('全部帳戶（合併）').length).toBeGreaterThan(0);
+});
+
+it('模擬帳戶沒有保證金時不顯示風險指標', () => {
+    show();
+    expect(screen.queryByText('風險指標')).toBeNull();
+});
+
+it('狀態只顯示燈號與時間，細節在 tooltip', () => {
+    show();
+    const status = screen.getAllByRole('status').find(el => el.getAttribute('title')?.includes('查詢'))!;
+    expect(status.textContent).not.toContain('即時估算');
+    expect(status.getAttribute('title')).toContain('串流已連線');
+});
+
+it('持倉計數跟清單一致：同一部位拆成兩筆只算一列', () => {
+    const p = (id: number) => ({ id, code: 'TMFA7', direction: 'Sell' as const, quantity: 1, price: 1, last_price: 1, pnl: 0, account: fut('PAPER-F') });
+    render(<BottomDock positions={[p(1), p(2)]} trades={[]} onTradesChanged={() => {}} onSelectCode={() => {}} />);
+    expect(screen.getByRole('button', { name: /^持倉/ }).textContent).toMatch(/\[1\+?\]/);
+});
