@@ -911,6 +911,35 @@ describe('ChartAiDialog', () => {
         expect(await screen.findByRole('button', { name: '儲存記錄' })).toBeDefined();
     });
 
+    it('shows the unpinned quota and keeps it in sync with star and delete', async () => {
+        const user = userEvent.setup();
+        const recA = makeRecordSummary({ id: 'rec-quota-a', symbol: '2330', name: '台積電', pinned: false });
+        const recB = makeRecordSummary({ id: 'rec-quota-b', symbol: '2317', name: '鴻海', pinned: false });
+        mocks.fetchRecords.mockResolvedValue({
+            total: 2,
+            items: [recA, recB],
+            unpinned_total: 270,
+            unpinned_limit: 300,
+        });
+
+        render(<Harness />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        await user.click(screen.getByRole('tab', { name: /分析記錄/ }));
+
+        const quota = await screen.findByTestId('chart-ai-history-quota');
+        expect(quota.textContent).toContain('未加星標 270 / 300');
+        expect(quota.getAttribute('data-near-limit')).toBe('true');
+        expect(quota.textContent).toContain('想保留請加星標');
+
+        await user.click(screen.getAllByRole('button', { name: '加入星標' })[0]!);
+        await waitFor(() => expect(quota.textContent).toContain('未加星標 269 / 300'));
+        expect(quota.getAttribute('data-near-limit')).toBeNull();
+
+        await user.click(screen.getByRole('button', { name: '刪除 2317 記錄' }));
+        await user.click(screen.getByRole('button', { name: '確認刪除' }));
+        await waitFor(() => expect(quota.textContent).toContain('未加星標 268 / 300'));
+    });
+
     it('does not overwrite newly active chart when an earlier handleManualSave resolves late', async () => {
         const user = userEvent.setup();
         mocks.fetchProviders.mockResolvedValue(providersFixture);

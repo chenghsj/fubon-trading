@@ -916,6 +916,18 @@ export const historyFilters = style({
     flexShrink: 0,
 });
 
+export const historyQuota = style({
+    flexBasis: '100%',
+    fontSize: '0.7rem',
+    lineHeight: 1.4,
+    color: vars.color.mutedForeground,
+    fontVariantNumeric: 'tabular-nums',
+});
+
+export const historyQuotaWarn = style({
+    color: vars.color.amber,
+});
+
 export const historySearchWrap = style({
     position: 'relative',
     flex: '1 1 11rem',

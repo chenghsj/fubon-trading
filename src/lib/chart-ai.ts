@@ -211,7 +211,13 @@ export interface ChartAnalysisRecordDetail extends ChartAnalysisRecordSummary {
 export interface ChartAnalysisRecordListResponse {
     total: number;
     items: ChartAnalysisRecordSummary[];
+    /** Unfiltered count of unpinned records; oldest beyond the limit are auto-deleted. */
+    unpinned_total?: number;
+    unpinned_limit?: number;
 }
+
+/** Show the quota as a warning once unpinned records reach this share of the limit. */
+export const UNPINNED_QUOTA_WARN_RATIO = 0.9;
 
 export interface ChartAnalysisRecordCreatePayload {
     symbol: string;

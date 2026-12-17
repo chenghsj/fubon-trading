@@ -1215,6 +1215,13 @@ def test_chart_analysis_store_prunes_oldest_unpinned_while_preserving_pinned(tmp
     assert u2["id"] in ids
     assert u3["id"] in ids
     assert listed["total"] == 3
+    assert listed["unpinned_total"] == 2
+    assert listed["unpinned_limit"] == 2
+
+    # Filtered lists still report the global unpinned count.
+    pinned_only = store.list_records(pinned_only=True, limit=20)
+    assert pinned_only["total"] == 1
+    assert pinned_only["unpinned_total"] == 2
 
 
 def test_detect_swing_pivots_and_prompt_optimal_context():
@@ -1514,7 +1521,7 @@ def test_review_fixes_utc_wallclock_csv_commas_prompt_fencing_and_validation(tmp
             headers={"Authorization": f"Bearer {token}"},
         )
         assert huge_offset.status_code == 200
-        assert huge_offset.json() == {"total": 0, "items": []}
+        assert huge_offset.json() == {"total": 0, "items": [], "unpinned_total": 0, "unpinned_limit": 300}
 
 
 def test_structured_levels_survive_auto_and_manual_history(tmp_path):
