@@ -239,7 +239,7 @@ export const promptRow = style({
 export const promptInput = style({
     flex: 1,
     minWidth: 0,
-    height: '1.85rem',
+    height: '2rem',
     padding: '0 8px',
     fontSize: '0.74rem',
     background: vars.color.inset,
