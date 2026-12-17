@@ -92,7 +92,7 @@ export function TradeReviewFollowUps({ review, asking, error, onAsk, sanitizeTex
                                 }
                             }}
                         />
-                        <Button size="compact" disabled={disabled || !draft.trim()} onClick={() => void send(draft)}>
+                        <Button size="sm" disabled={disabled || !draft.trim()} onClick={() => void send(draft)}>
                             {asking ? (
                                 <Loader2 size={14} className={`${dialogStyles.spinner} animate-spin`} aria-hidden />
                             ) : (
