@@ -1,4 +1,5 @@
 import { getTradingState, subscribeTradingState } from '../lib/trading-state';
+import { aiTfTag, type SetChartLevels } from '../lib/chart-ai-levels';
 import { ZoneLayer, type ZoneLayerItem } from '../lib/chart-zone-layer';
 import { headerInsetPx, withHeaderInset, type AutoscaleProvider } from '../lib/pane-header-inset';
 import { msUntilClosed } from '../lib/chart-structures';
@@ -62,7 +63,7 @@ import {
     Star,
     X,
 } from 'lucide-react';
-import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
     CHART_INTERVALS,
     DEFAULT_CHART_INTERVAL,
@@ -2366,6 +2367,15 @@ export function CandleChart({
     const clearAiFibRef = useRef<() => number>(() => 0);
     clearAiFibRef.current = () => drawings.clearAiFib();
     const unregisterChartAiRef = useRef<(() => void) | null>(null);
+    const drawingsSetAiLevels = drawings.setAiLevels;
+    // AI 價位以週期（含盤別）標記：同商品不同週期的價位可疊在一起，重新套用只換掉自己週期的。
+    const aiTf = aiTfTag(interval, dayOnly);
+    const setAiLevelsForInterval = useCallback<SetChartLevels>(
+        (levels) => drawingsSetAiLevels(levels, aiTf),
+        [drawingsSetAiLevels, aiTf],
+    );
+    const clearAllAiLevels = useCallback(() => drawingsSetAiLevels(null), [drawingsSetAiLevels]);
+    const hasAiLevelsForInterval = drawings.drawings.some((d) => d.aiLevel && (!d.aiTf || d.aiTf === aiTf));
     const contractCode = contract.code;
     const contractName = (contract as { name?: string }).name;
 
@@ -2378,8 +2388,11 @@ export function CandleChart({
             interval,
             sessionMode: dayOnly ? 'day' : 'all',
             hasBars: hasChartBars,
-            hasAiLevels: drawings.hasAiLevels,
-            setAiLevels: drawings.setAiLevels,
+            hasAiLevels: hasAiLevelsForInterval,
+            setAiLevels: setAiLevelsForInterval,
+            levelGroup: drawings.symbolKey,
+            hasAnyAiLevels: drawings.hasAiLevels,
+            clearAllAiLevels,
             hasAiFib: drawings.hasAiFib,
             captureSnapshot: (options) => captureAiSnapshotRef.current(options),
             applyFib: (fib) => applyAiFibRef.current(fib),
@@ -2393,8 +2406,11 @@ export function CandleChart({
         interval,
         dayOnly,
         hasChartBars,
+        hasAiLevelsForInterval,
+        setAiLevelsForInterval,
+        drawings.symbolKey,
         drawings.hasAiLevels,
-        drawings.setAiLevels,
+        clearAllAiLevels,
         drawings.hasAiFib,
     ]);
 

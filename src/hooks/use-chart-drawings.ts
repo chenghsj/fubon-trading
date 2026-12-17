@@ -1,4 +1,4 @@
-import { levelTitle, validLevel, type SetChartLevels } from '../lib/chart-ai-levels';
+import { aiTfLabel, levelTitle, validLevel, type SetChartLevels } from '../lib/chart-ai-levels';
 import { isFormControlTarget } from '../lib/keyboard-target';
 // src/hooks/use-chart-drawings.ts — K 線圖畫圖工具的互動控制
 //
@@ -1716,7 +1716,7 @@ export function useChartDrawings(opts: {
     }, [tx]);
 
     const hasAiLevels = drawings.some(d => d.aiLevel);
-    const setAiLevels = useCallback<SetChartLevels>((levels) => {
+    const setAiLevels = useCallback<SetChartLevels>((levels, tf) => {
         const times = getTimesRef.current();
         const start = times[Math.max(0, times.length - 80)];
         const end = times.at(-1);
@@ -1729,7 +1729,7 @@ export function useChartDrawings(opts: {
         tx(() => {
             const key = stateRef.current.symbolKey;
             const current = getDrawings(key);
-            const ids = current.filter(d => aiMayReplace('level', d)).map(d => d.id);
+            const ids = current.filter(d => aiMayReplace('level', d, tf)).map(d => d.id);
             if (current.length - ids.length + (levels?.length ?? 0) > MAX_DRAWINGS_PER_SYMBOL) return;
             if (ids.length) removeDrawings(key, ids);
             removed = ids;
@@ -1738,11 +1738,11 @@ export function useChartDrawings(opts: {
                 const anchors = zone
                     ? [{ time: start!, price: level.price }, { time: end!, price: level.upper! }]
                     : [{ time: end!, price: level.price }];
-                const name = `AI ${levelTitle(level)} · ${level.label}`.slice(0, MAX_NAME_LENGTH);
+                const name = `AI ${tf ? `${aiTfLabel(tf)} ` : ''}${levelTitle(level)} · ${level.label}`.slice(0, MAX_NAME_LENGTH);
                 addDrawing(key, zone ? 'box' : 'horizontal', anchors, {
                     color: colors[level.kind], width: 1, opacity: 1,
                     dash: zone ? 'solid' : 'dashed', fillOpacity: zone ? 0.24 : 0,
-                }, { name, aiLevel: true, locked: true, behind: zone });
+                }, { name, aiLevel: true, ...(tf ? { aiTf: tf } : {}), locked: true, behind: zone });
             }
             applied = true;
         });

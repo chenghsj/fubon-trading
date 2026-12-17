@@ -124,6 +124,11 @@ export const DEFAULT_TEXT_OPACITY: Record<'dark' | 'light', number> = {
     light: 0.9,
 };
 
+/** AI 價位來源週期標籤：短字串（例如 3m、4h、1D），避免把任意資料存進畫線。 */
+export function validAiTf(value: unknown): value is string {
+    return typeof value === 'string' && /^[0-9A-Za-z]{1,8}$/.test(value);
+}
+
 export interface Drawing {
     id: string;
     tool: DrawingTool;
@@ -131,6 +136,7 @@ export interface Drawing {
     style: DrawingStyle;
     locked: boolean; // 鎖定：能做什麼見 chart-drawing-policy（CONTEXT.md「鎖定」）
     aiLevel?: boolean; // 僅 AI 價位圖層，手動複製不繼承
+    aiTf?: string; // AI 價位來源週期（例如 4h）；同週期重新套用只替換自己，缺省為舊資料
     aiFib?: boolean; // true 為 AI 產生，false 為手動副本，缺省為舊資料
     hidden: boolean; // 隱藏：不繪製，但仍保存
     // 畫在 K 棒後方。沒有這個欄位＝前方（舊資料、新物件的預設）。
@@ -411,6 +417,7 @@ export function sanitizeDrawing(v: unknown): Drawing | null {
         locked: d.locked === true,
         hidden: d.hidden === true,
         ...(d.aiLevel === true && (tool === 'box' || tool === 'horizontal') ? { aiLevel: true } : {}),
+        ...(d.aiLevel === true && (tool === 'box' || tool === 'horizontal') && validAiTf(d.aiTf) ? { aiTf: d.aiTf } : {}),
         ...(tool === 'fib' && typeof d.aiFib === 'boolean' ? { aiFib: d.aiFib } : {}),
         ...(d.behind === true && tool !== 'text' ? { behind: true } : {}),
         createdAt: typeof d.createdAt === 'number' && Number.isFinite(d.createdAt) ? d.createdAt : 0,
@@ -1490,7 +1497,7 @@ export function addDrawing(
     tool: DrawingTool,
     anchors: DrawingAnchor[],
     style: DrawingStyle,
-    extra?: Pick<Drawing, 'text' | 'fib' | 'name' | 'behind' | 'aiLevel' | 'aiFib'> & { locked?: boolean },
+    extra?: Pick<Drawing, 'text' | 'fib' | 'name' | 'behind' | 'aiLevel' | 'aiTf' | 'aiFib'> & { locked?: boolean },
 ): Drawing | null {
     if ((store[key]?.length ?? 0) >= MAX_DRAWINGS_PER_SYMBOL) return null;
     const now = stamp();
@@ -1501,6 +1508,7 @@ export function addDrawing(
         style: { ...style },
         locked: extra?.locked === true,
         ...(extra?.aiLevel ? { aiLevel: true } : {}),
+        ...(extra?.aiLevel && validAiTf(extra.aiTf) ? { aiTf: extra.aiTf } : {}),
         ...(tool === 'fib' && typeof extra?.aiFib === 'boolean' ? { aiFib: extra.aiFib } : {}),
         hidden: false,
         createdAt: now,

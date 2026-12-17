@@ -129,7 +129,7 @@ function LevelTable({ levels, hasAiLevels, setAiLevels }: LevelActions & { level
             </div>
             <div className={styles.fibReason} role="status">
                 {message || (!setAiLevels ? '切換到相同商品、週期及盤別的 K 線圖即可套用。'
-                    : hasAiLevels ? '更新會替換本商品原有的 AI 價位，保留手動畫線與費波那契。'
+                    : hasAiLevels ? '更新只替換本週期的 AI 價位，其他週期的價位、手動畫線與費波那契都保留。'
                     : '勾選要畫出的類別，套用後自動鎖定。')}
             </div>
         </section>

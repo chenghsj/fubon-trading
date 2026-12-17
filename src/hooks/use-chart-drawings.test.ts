@@ -2687,6 +2687,27 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         expect(layers().every(d => d.locked)).toBe(true);
     });
 
+    it('stacks AI levels from different timeframes and replaces only the same timeframe', async () => {
+        const api = await setup();
+        const key = { kind: 'key', price: 25000, label: '中線' } as const;
+        const support = { kind: 'support', price: 24900, upper: 24950, label: '回測' } as const;
+        await act(async () => {
+            addDrawing('TXF', 'horizontal', [{ time: 1000, price: 100 }], DEFAULT_DRAWING_STYLE,
+                { name: 'AI 舊價位', aiLevel: true, locked: true });
+        });
+        await act(async () => { expect(api().setAiLevels([key], '4h')).toBe(true); });
+        // 沒有週期的舊價位視同任一週期，第一次套用即被換掉
+        expect(api().drawings.filter(d => d.aiLevel).map(d => [d.aiTf, d.name])).toEqual([['4h', 'AI 4h 關鍵價位 · 中線']]);
+        await act(async () => { api().setAiLevels([support], '3m'); });
+        expect(api().drawings.filter(d => d.aiLevel).map(d => d.aiTf)).toEqual(['4h', '3m']);
+        await act(async () => { api().setAiLevels([support, key], '3m'); });
+        expect(api().drawings.filter(d => d.aiLevel).map(d => d.aiTf)).toEqual(['4h', '3m', '3m']);
+        await act(async () => { api().setAiLevels(null, '3m'); });
+        expect(api().drawings.filter(d => d.aiLevel).map(d => d.aiTf)).toEqual(['4h']);
+        await act(async () => { api().setAiLevels(null); });
+        expect(api().drawings.filter(d => d.aiLevel)).toHaveLength(0);
+    });
+
     it('deletes a locked AI price layer from the object list, undoably, without unlocking other objects', async () => {
         const api = await setup();
         let manual!: Drawing;
