@@ -7,7 +7,7 @@
 // 說明（圖表點價、拖委託線本來就先取整，送到這裡時已對齊）。
 import { brokerCapabilities, type CapabilityInfo } from './broker-capabilities';
 import { isForeignUnderlyingWarrant, isWarrantContract } from './contract-market';
-import { isOddLot, ODD_LOT_NO_PRICE_UPDATE, stockOrderProblem } from './odd-lot';
+import { CREDIT_TEXT, isOddLot, ODD_LOT_NO_PRICE_UPDATE, ODD_LOT_TEXT, stockOrderProblem } from './odd-lot';
 import { futuresOrderProblem } from './order-conditions';
 import type { ContractBase, ContractInfo } from './types/contract';
 import type { Action, FuturesOCType, FuturesPriceType, OrderType, StockOrderCond, StockOrderLot } from './types/order';
@@ -167,19 +167,26 @@ export function checkPriceChange(
     return priceProblem(contract, price, now);
 }
 
-/** 介面上能選的下單選項（各下單面板依此停用按鈕；送單時再以 checkOrder 擋） */
+/**
+ * 介面上能選的下單選項（各下單面板依此停用按鈕並以原因當提示；送單時再以
+ * checkOrder 擋）。每個 *Blocked 回不能選的原因，可以選回 null。
+ */
 export type OrderOptions = {
-    /** 可下單；不可下單時的原因 */
+    /** 此商品不可下單的原因 */
     blocked: string | null;
     priceTypes: readonly FuturesPriceType[];
-    /** 市價／範圍市價可選的效期 */
-    marketOrderTypes: readonly OrderType[];
-    /** 可選的整股／零股 */
-    lots: readonly StockOrderLot[];
-    /** 可選的信用條件（不含現股） */
-    credit: boolean;
-    daytradeShort: boolean;
-    /** 市價（含觸價後市價、市價出場）可用；不可用時的原因 */
+    /** 價別：零股只能限價、外國標的權證不收市價 */
+    priceTypeBlocked: (priceType: FuturesPriceType, lot?: StockOrderLot) => string | null;
+    /** 效期：零股只能 ROD；富邦市價只能 IOC／FOK */
+    orderTypeBlocked: (orderType: OrderType, o: { priceType: FuturesPriceType; lot?: StockOrderLot }) => string | null;
+    /** 信用條件（現股永遠可選）：期權、權證、富邦不可 */
+    creditBlocked: (cond: StockOrderCond) => string | null;
+    /** 現股當沖先賣：期權、權證、富邦、不可當沖的股票不可 */
+    daytradeShortBlocked: string | null;
+    /** 現股當沖先賣在此商品或券商根本不能用（不含「此股票今天不可當沖」）；
+     *  閃電與圖表的設定跨商品保留，只在這種情況停用開關 */
+    daytradeShortUnsupported: string | null;
+    /** 市價（含觸價後市價、市價出場）不可用的原因 */
     marketBlocked: string | null;
 };
 
@@ -191,15 +198,72 @@ export function orderOptions(contract: RuleContract, info: CapabilityInfo | null
         : contract.security_type === 'OPT' && !caps.optionOrders ? ORDER_RULE_TEXT.brokerOptions
             : null;
     const marketBlocked = warrant && isForeignUnderlyingWarrant(contract.code) ? WARRANT_TEXT.foreignMarket : null;
+    const noCredit = futures ? ORDER_RULE_TEXT.futuresCredit : warrant ? WARRANT_TEXT.credit : null;
     return {
         blocked,
         priceTypes: futures ? ['LMT', 'MKT', 'MKP'] : ['LMT', 'MKT'],
-        marketOrderTypes: caps.marketRodOrders ? ['ROD', 'IOC', 'FOK'] : ['IOC', 'FOK'],
-        lots: futures ? [] : warrant ? ['Common'] : ['Common', 'IntradayOdd'],
-        credit: !futures && !warrant && caps.creditOrders,
-        daytradeShort: !futures && !warrant && caps.daytradeShortOrders && contract.day_trade === 'Yes',
+        priceTypeBlocked: (pt, lot) => {
+            if (pt === 'LMT') return null;
+            if (!futures && isOddLot(lot)) return ODD_LOT_TEXT.priceType;
+            return marketBlocked;
+        },
+        orderTypeBlocked: (ot, o) => {
+            if (!futures && isOddLot(o.lot) && ot !== 'ROD') return ODD_LOT_TEXT.orderType;
+            if (o.priceType !== 'LMT' && ot === 'ROD' && !caps.marketRodOrders) return ORDER_RULE_TEXT.brokerMarketRod;
+            return null;
+        },
+        creditBlocked: cond => cond === 'Cash' ? null : noCredit ?? (caps.creditOrders ? null : ORDER_RULE_TEXT.brokerCredit),
+        daytradeShortUnsupported: noCredit ?? (caps.daytradeShortOrders ? null : ORDER_RULE_TEXT.brokerDaytradeShort),
+        daytradeShortBlocked: noCredit
+            ?? (caps.daytradeShortOrders ? null : ORDER_RULE_TEXT.brokerDaytradeShort)
+            ?? (contract.day_trade === 'Yes' ? null : CREDIT_TEXT.daytradeStock),
         marketBlocked,
     };
+}
+
+/** 觸價單觸發後要送的單（只列規則要看的欄位） */
+export type TriggerIntent = {
+    kind: 'stop' | 'take' | 'alert';
+    action: Action;
+    price: number;
+    quantity: number;
+    orderLot?: StockOrderLot;
+    orderCond?: StockOrderCond;
+    daytradeShort?: boolean;
+    octype?: FuturesOCType;
+    send?: { type: 'MKT' | 'MKP' } | { type: 'LMT'; ticks: number };
+    group?: string;
+    ocoMode?: string;
+    time?: unknown;
+};
+
+/**
+ * 觸價單建立時就檢查觸發後要送的單：券商能力、信用方向、零股、限價在跳動
+ * 檔位上。觸發時送單流程會再以 checkOrder 檢查一次。觸發可能在別天：漲跌停
+ * 不在建立時擋；零股與觸價後偏移幾檔的限價要到觸發時才算得出來，不檢查價格。
+ */
+export function checkTriggerOrder(
+    contract: RuleContract,
+    t: TriggerIntent,
+    info: CapabilityInfo | null | undefined,
+): OrderRuleProblem | null {
+    if (t.kind === 'alert') return null;
+    const odd = isOddLot(t.orderLot);
+    const send = t.send ?? { type: 'MKT' as const };
+    const limit = odd || send.type === 'LMT';
+    const knownPrice = !odd && send.type === 'LMT' && send.ticks === 0 && !t.time ? t.price : null;
+    const problem = checkOrder(contract, {
+        action: t.action,
+        priceType: limit ? 'LMT' : send.type,
+        price: knownPrice,
+        quantity: t.quantity,
+        orderType: limit ? (t.group && t.ocoMode === 'fill' ? 'IOC' : 'ROD') : 'IOC',
+        ...(isFutures(contract) ? { ocType: t.octype ?? 'Auto' } : { orderLot: t.orderLot ?? 'Common' }),
+        ...(t.orderCond ? { orderCond: t.orderCond } : {}),
+        ...(t.daytradeShort ? { daytradeShort: true } : {}),
+    }, info);
+    if (!problem || problem.rule === 'outsideLimit' || problem.rule === 'limitPrice') return null;
+    return problem;
 }
 
 /** 方便測試與呼叫端：同一個商品、券商的規則 */

@@ -3,6 +3,7 @@ import { stockExitLegs } from './stock-exit-legs';
 import { warrantExitBySharesProblem } from './warrant-rules';
 import { canTrade } from './account-tradable';
 import { checkOrder } from './order-rules';
+import { prepareCreditOrder } from './credit-eligibility';
 import { createAccountQuery } from './account-query';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { getApiBase } from './runtime';
@@ -374,6 +375,17 @@ async function runSubmission(
     };
     if (opts.riskTotal) riskCheck(prepared.reduce((s, p) => s + p.leg.quantity, 0));
     else prepared.forEach(p => riskCheck(p.leg.quantity));
+    // 可否融資券（所有送單入口共用）：融資買進／融券賣出先查 credit_enquire，確定
+    // 是 0 才擋，查不到不擋（由券商端決定）；確認之後不用快取再查一次；送出前
+    // 確認沒有跨日或換伺服器（現沖也要同一天）
+    let creditGate: Awaited<ReturnType<typeof prepareCreditOrder>> | null = null;
+    if (!futures && !odd && (orderCond || daytradeShort)) {
+        try {
+            creditGate = await prepareCreditOrder(contract, action, { cond: orderCond ?? 'Cash', daytradeShort });
+        } catch (e) {
+            throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
+        }
+    }
     if (orderNeedsConfirmation(source)) {
         // 開始時模式未知（冷啟動）：在按下確認的當下，以確認視窗顯示的模式為準
         const approved = await requestOrderConfirm(
@@ -388,6 +400,14 @@ async function runSubmission(
         if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
     };
     gatesAfterConfirm();
+    if (creditGate?.afterConfirm) {
+        try {
+            await creditGate.afterConfirm();
+        } catch (e) {
+            throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
+        }
+        gatesAfterConfirm();
+    }
     if (opts.afterConfirm) {
         try {
             await opts.afterConfirm();
@@ -417,6 +437,7 @@ async function runSubmission(
                 if (!sameServerMode()) throw gateRejectedError(SERVER_MODE_CHANGED_MESSAGE);
                 if (clickUnconfirmed && !clickNoConfirmActive()) throw gateRejectedError('點價買賣免確認已關閉或交易環境已變更，未送出');
                 try {
+                    creditGate?.check();
                     opts.beforeSend?.();
                     opts.beforeLegSend?.(p.leg, p.index);
                 } catch (e) {

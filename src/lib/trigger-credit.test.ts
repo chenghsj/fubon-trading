@@ -8,7 +8,7 @@ import { triggerCreditFields, triggerCreditProblem, triggerCreditText } from './
 const S1: Account = { account_type: 'S', broker_id: 'fixture-broker-S', account_id: 'fixture-account-S',
     person_id: '', signed: true, username: '' };
 const F1: Account = { ...S1, account_type: 'F', account_id: 'fixture-account-F' };
-const STK = { code: '2330', security_type: 'STK', exchange: 'TSE', limit_up: 1100, limit_down: 900 };
+const STK = { code: '2330', security_type: 'STK', exchange: 'TSE', limit_up: 1100, limit_down: 900, day_trade: 'Yes' };
 const SIM = 'http://sim.invalid|simulation';
 const ACCT = { account_type: 'S' as const, broker_id: S1.broker_id, account_id: S1.account_id };
 

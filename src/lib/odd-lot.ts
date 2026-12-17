@@ -93,7 +93,8 @@ export function creditLabel(action: 'Buy' | 'Sell', orderCond?: StockOrderCond |
     return undefined;
 }
 
-const SELL_ONLY_CONDS: ReadonlySet<string> = new Set(['ShortSelling', 'SBLShort', 'SBLShortPriceExempt']);
+/** 只能賣出的信用條件（融券、借券）；閃電與圖表的信用列也用這一份 */
+export const SELL_ONLY_CONDS: ReadonlySet<string> = new Set(['ShortSelling', 'SBLShort', 'SBLShortPriceExempt']);
 
 function creditProblem(o: StockOrderShape): string | null {
     if (o.action === 'Buy' && o.order_cond && SELL_ONLY_CONDS.has(o.order_cond)) return CREDIT_TEXT.shortBuy;

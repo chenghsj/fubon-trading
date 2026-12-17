@@ -99,6 +99,7 @@ import { getTradingState } from './trading-state';
 import { fmtPrice } from './utils/format';
 import { stepPrice } from './utils/ticksize';
 import { contractMarket, isWarrantContract } from './contract-market';
+import { checkTriggerOrder } from './order-rules';
 import { WARRANT_TEXT, warrantTriggerProblem } from './warrant-rules';
 import { bandTickFor, ensureTickBands, prefetchTickBands } from './tick-bands';
 import { isOddLot, ODD_LOT_MAX_SHARES, oddLotMarketablePrice, SHARES_PER_LOT, sharesToUnits, stockQtyUnit } from './odd-lot';
@@ -895,6 +896,10 @@ function withContext(t: NewTrigger, contract?: ContractBase, account?: Account):
     // 權證：整張、外國標的觸價後只能限價、限價的觸發價在權證升降單位上
     const warrant = warrantTriggerProblem(contract, { orderLot: t.orderLot, send: t.send, ...(t.time ? {} : { price: t.price }) });
     if (warrant) return warrant;
+    // 觸價單自己的信用規則（停損停利只以現股出場、不收借券）有更具體的說明：
+    // 那些由建立流程的 storedCreditProblem 回報
+    const rule = triggerCreditProblem(t) ? null : checkTriggerOrder(contract, t, knownServerInfo());
+    if (rule) return `${rule.message}，觸價單未建立`;
     const s = getAccountState();
     const selected = account
         ? s.accounts.find(a => canTrade(a) && a.account_type === account.account_type

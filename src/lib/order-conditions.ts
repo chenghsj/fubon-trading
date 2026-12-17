@@ -1,17 +1,16 @@
 // src/lib/order-conditions.ts — 委託條件（效期、價別、期貨倉別）的共用規則
 //
 // 下單面板（order-ticket）與閃電下單用同一份清單、同一個預設、同一個送出前
-// 檢查與同一種確認文字，不各自複製一份：
+// 檢查與同一種確認文字，不各自複製一份（哪些選項能選由 order-rules 的
+// orderOptions 決定）：
 // - 價別：股票 LMT／MKT；期貨另有 MKP（範圍市價）。選非限價時效期預設 IOC。
 // - 效期：ROD／IOC／FOK；零股只能限價 ROD（見 odd-lot.ts）。
 // - 期貨倉別：自動／新倉／平倉／當沖。
 // placeFuturesOrder 送出前一律再檢查一次（futuresOrderProblem）。
 
-import { ODD_LOT_TEXT } from './odd-lot';
 import type { FuturesOCType, FuturesPriceType, OrderType } from './types/order';
 
 export const ORDER_TYPES: readonly OrderType[] = ['ROD', 'IOC', 'FOK'];
-const STOCK_PRICE_TYPES: readonly FuturesPriceType[] = ['LMT', 'MKT'];
 const FUTURES_PRICE_TYPES: readonly FuturesPriceType[] = ['LMT', 'MKT', 'MKP'];
 export const FUTURES_OCTYPES: readonly { value: FuturesOCType; label: string }[] = [
     { value: 'Auto', label: '自動' },
@@ -25,23 +24,9 @@ export function octypeLabel(octype: FuturesOCType | string | undefined): string 
     return FUTURES_OCTYPES.find(o => o.value === octype)?.label ?? '自動';
 }
 
-export function priceTypesFor(isFutures: boolean): readonly FuturesPriceType[] {
-    return isFutures ? FUTURES_PRICE_TYPES : STOCK_PRICE_TYPES;
-}
-
 /** 換價別時的效期預設：限價 ROD、市價／範圍市價 IOC */
 export function defaultOrderTypeFor(priceType: string): OrderType {
     return priceType === 'LMT' ? 'ROD' : 'IOC';
-}
-
-/** 不能選的效期 → 原因（零股只能 ROD）；可以選回 null */
-export function orderTypeDisabledReason(orderType: OrderType, odd: boolean): string | null {
-    return odd && orderType !== 'ROD' ? ODD_LOT_TEXT.orderType : null;
-}
-
-/** 不能選的價別 → 原因（零股只能限價）；可以選回 null */
-export function priceTypeDisabledReason(priceType: string, odd: boolean): string | null {
-    return odd && priceType !== 'LMT' ? ODD_LOT_TEXT.priceType : null;
 }
 
 export const ORDER_CONDITION_TEXT = {

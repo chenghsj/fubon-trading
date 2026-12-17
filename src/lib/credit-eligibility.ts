@@ -8,7 +8,7 @@
 
 import { useEffect, useState } from 'react';
 import { apiPost } from './api';
-import { CREDIT_TEXT } from './odd-lot';
+import { CREDIT_TEXT, SELL_ONLY_CONDS } from './odd-lot';
 import { getApiBase } from './runtime';
 import type { ContractBase } from './types/contract';
 
@@ -123,8 +123,6 @@ export function useCreditEnquire(contract: ContractKey, enabled: boolean): Credi
 /** 面板（閃電、K 線圖）的信用條件；現股＋不當沖為預設 */
 export interface PanelCredit { cond: string; daytradeShort: boolean }
 export type CreditCheck = CreditStatus | 'loading';
-
-const SELL_ONLY_CONDS: ReadonlySet<string> = new Set(['ShortSelling', 'SBLShort', 'SBLShortPriceExempt']);
 
 /** 面板要查 credit_enquire 的條件：只有融資／融券；借券類由券源決定，不查 */
 export function creditEnquireCond(credit: PanelCredit): CreditCond | null {

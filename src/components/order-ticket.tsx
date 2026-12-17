@@ -7,7 +7,7 @@ import { canTrade } from '../lib/account-tradable';
 
 import { classifyOrderError, OUTCOME_UNKNOWN_GUIDANCE, reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
 import { Check, ChevronDown, Lock } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
 import { TICKET_ACTION_EVENT } from '../hooks/use-hotkeys';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
@@ -46,10 +46,11 @@ import { isWarrantContract } from '../lib/contract-market';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, CREDIT_TEXT } from '../lib/odd-lot';
 import { currentProtectionEnv } from '../lib/protection-env';
-import { captureServerMode, knownServerInfo } from '../lib/server-info-store';
+import { captureServerMode, knownServerInfo, useServerInfo } from '../lib/server-info-store';
+import { orderOptions } from '../lib/order-rules';
 import { brokerCapabilities } from '../lib/broker-capabilities';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
-import { defaultOrderTypeFor, FUTURES_OCTYPES, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
+import { defaultOrderTypeFor, FUTURES_OCTYPES, ORDER_TYPES } from '../lib/order-conditions';
 import { fetchInfo } from '../lib/shioaji';
 import { notify, placeQuickOrder, submitOrderBatch } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
@@ -86,6 +87,9 @@ export function OrderTicket({
     // 權證：只有整張現股（不得零股、不適用信用），外國標的不收市價（docs/qa/warrant-rules.md）
     const warrant = isWarrantContract(contract);
     const warrantMarketBlock = warrantMarketOrderBlock(contract);
+    // 下單規則決定能選哪些選項（券商能力、零股、權證）；不能選的附原因
+    const serverInfo = useServerInfo();
+    const options = useMemo(() => orderOptions(contract, serverInfo), [contract, serverInfo]);
     // 外國標的權證不能掛括號單：停損停利的出場是市價單，交易所不收
     const warrantBracketBlock = warrantProtectProblem(contract);
     const quote = useQuote(contract.code);
@@ -828,12 +832,12 @@ export function OrderTicket({
                 <div className={styles.fieldRow}>
                     <span className={styles.fieldLabel}>價別</span>
                     <div className={styles.segGroup}>
-                        {priceTypesFor(isFutures).map((pt) => (
+                        {options.priceTypes.map((pt) => (
                             <Button aria-pressed={priceType === pt} size="compact" variant={priceType === pt ? 'secondary' : 'outline'}
                                 key={pt}
                                 className={`${styles.seg[priceType === pt ? 'on' : 'off']} ${pt !== 'LMT' && warrantMarketBlock ? styles.segRuleLocked : ''}`}
-                                disabled={!!(priceTypeDisabledReason(pt, odd) ?? (pt !== 'LMT' ? warrantMarketBlock : null))}
-                                title={(priceTypeDisabledReason(pt, odd) ?? (pt !== 'LMT' ? warrantMarketBlock : null)) ?? undefined}
+                                disabled={!!options.priceTypeBlocked(pt, orderLot)}
+                                title={options.priceTypeBlocked(pt, orderLot) ?? undefined}
                                 onClick={() => {
                                     setPriceType(pt);
                                     setArmed(false);
@@ -862,8 +866,8 @@ export function OrderTicket({
                                 className={
                                     styles.seg[orderType === ot ? 'on' : 'off']
                                 }
-                                disabled={!!orderTypeDisabledReason(ot, odd)}
-                                title={orderTypeDisabledReason(ot, odd) ?? undefined}
+                                disabled={!!options.orderTypeBlocked(ot, { priceType: priceType as FuturesPriceType, lot: orderLot })}
+                                title={options.orderTypeBlocked(ot, { priceType: priceType as FuturesPriceType, lot: orderLot }) ?? undefined}
                                 onClick={() => {
                                     setOrderType(ot);
                                     setArmed(false);
@@ -993,13 +997,15 @@ export function OrderTicket({
                                                     : 'off'
                                             ]
                                         }
+                                        disabled={!!options.creditBlocked(item.value)}
                                         title={
-                                            item.value === 'SBLShort'
+                                            options.creditBlocked(item.value) ??
+                                            (item.value === 'SBLShort'
                                                 ? '一般借券賣出（委託類別5）'
                                                 : item.value ===
                                                     'SBLShortPriceExempt'
                                                   ? '價格豁免借券賣出（委託類別6，特殊金融商品適用）'
-                                                  : undefined
+                                                  : undefined)
                                         }
                                         onClick={() => {
                                             setOrderCond(item.value);
@@ -1022,7 +1028,7 @@ export function OrderTicket({
                     orderLot === 'Common' &&
                     orderCond === 'Cash' &&
                     // 已勾選但此股票已不可當沖時仍顯示，讓使用者能取消（送單會被擋下）
-                    (contract.day_trade === 'Yes' || daytradeShort) && (
+                    (!options.daytradeShortBlocked || daytradeShort) && (
                         <div className={styles.fieldRow}>
                             <span className={styles.fieldLabel}>沖賣</span>
                             <div className={styles.segGroup}>
@@ -1030,7 +1036,7 @@ export function OrderTicket({
                                     className={
                                         styles.seg[daytradeShort ? 'on' : 'off']
                                     }
-                                    title={contract.day_trade === 'Yes' ? '現股當沖先賣（無券先賣，當日需回補）' : '此股票目前不可現股當沖先賣，請取消'}
+                                    title={options.daytradeShortBlocked ? `${options.daytradeShortBlocked}，請取消` : '現股當沖先賣（無券先賣，當日需回補）'}
                                     onClick={() => {
                                         setDaytradeShort((v) => !v);
                                         setArmed(false);

@@ -143,8 +143,9 @@ import {
 } from '../lib/price-band';
 import { notify, placeQuickOrder } from '../lib/trade';
 import { captureServerMode, knownServerInfo } from '../lib/server-info-store';
+import { orderOptions } from '../lib/order-rules';
 import { brokerCapabilities } from '../lib/broker-capabilities';
-import { creditEnquireCond, creditSideBlocks, creditStatus, prepareCreditOrder, useCreditEnquire, type CreditCheck } from '../lib/credit-eligibility';
+import { creditEnquireCond, creditSideBlocks, creditStatus, useCreditEnquire, type CreditCheck } from '../lib/credit-eligibility';
 import { creditLabel } from '../lib/odd-lot';
 import { octypeLabel, quickOrderNote } from '../lib/order-conditions';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
@@ -530,14 +531,11 @@ export function CandleChart({
             if (ruleBlock) throw new Error(ruleBlock);
             // 伺服器模式在點下去的當下（任何等待之前）就固定
             const serverMode = captureServerMode();
-            const gate = creditOn ? await prepareCreditOrder(c, action, eff.credit) : null;
-            if (gate?.afterConfirm && !isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
+            // 可否融資券由送單流程查（所有入口共用）
             const trade = await placeQuickOrder(c, action, price, qty, {
                 ...chartPlaceOptions(settings, market, action), source: 'point', account, isAccountCurrent, serverMode,
-                ...(gate?.afterConfirm ? { afterConfirm: gate.afterConfirm } : {}),
                 beforeSend: () => {
                     if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
-                    gate?.check();
                     // 確認期間合約更新（例如變成不可當沖）：照目前的規則再看一次
                     const nowBlocked = creditOn ? creditRuleRef.current[action] : null;
                     if (nowBlocked) throw new Error(nowBlocked);
@@ -2544,7 +2542,7 @@ export function CandleChart({
                         disabled={creditApplies && !!(creditSides.creditBlocked || creditSides.dayTradeBlocked)}
                         credit={orderMarket === 'S' ? {
                             suspended: creditApplies ? null : '零股只能以現股買賣，不能融資、融券或當沖；切回整股時恢復這張圖的信用設定。',
-                            dayTradeOk: (contract as { day_trade?: string }).day_trade === 'Yes',
+                            options: orderOptions(contract, knownServerInfo()),
                             ...(creditStatusNote ? { status: creditStatusNote } : {}),
                         } : undefined}
                         contractLabel={`${contract.code}${(contract as { name?: string }).name ? ` ${(contract as { name?: string }).name}` : ''}`}

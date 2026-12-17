@@ -1439,7 +1439,8 @@ describe('chart order credit conditions', () => {
         expect(text(view.root)).toContain('點擊價位 → 融資限價買進 1 張');
         await clickChart();
         expect(m.place).toHaveBeenCalledOnce();
-        expect(m.place.mock.calls[0]![4]).toMatchObject({ orderCond: 'MarginTrading', afterConfirm: expect.any(Function) });
+        // 可否融資券由送單流程查（trade-credit-eligibility.test.ts）
+        expect(m.place.mock.calls[0]![4]).toMatchObject({ orderCond: 'MarginTrading' });
         expect(operationNotice(m.notify, '📈 圖表融資買進已送出').title).toContain('融資買進已送出');
         await act(async () => { modeBtn('點價賣').props.onClick(); });
         await clickChart();
@@ -1465,7 +1466,7 @@ describe('chart order credit conditions', () => {
         await closePop();
         await act(async () => { modeBtn('點價賣').props.onClick(); });
         await clickChart();
-        expect(m.place.mock.calls[1]![4]).toMatchObject({ orderCond: 'ShortSelling', afterConfirm: expect.any(Function) });
+        expect(m.place.mock.calls[1]![4]).toMatchObject({ orderCond: 'ShortSelling' });
     });
 
     it('現股當沖先賣: sell is a 現沖 sell, buy stays cash; a stock that cannot day-trade disables 點價賣', async () => {
@@ -1497,28 +1498,6 @@ describe('chart order credit conditions', () => {
         expect(m.place).toHaveBeenCalledOnce();
         expect(m.place.mock.calls[0]![0]).toBeDefined();
         expect(m.place.mock.calls[0]![1]).toBe('Sell');
-    });
-
-    it.each(['before', 'after'] as const)('the post-confirmation re-check refuses a 融資買進 that became 0 meanwhile (unrelated notice %s)', async noticeAt => {
-        const dispatched = vi.fn();
-        m.place.mockImplementation(async (_c, _a, _p, _q, opts) => { await opts.afterConfirm(); opts.beforeSend(); dispatched(); return { status: { status: 'Submitted' } }; });
-        await mount({ contract: stkDT, orderSettings: { S: { qty: 1, lot: 'Common', orderType: 'ROD', octype: 'Auto', credit: { cond: 'MarginTrading', daytradeShort: false } } }, onOrderSettingsChange: vi.fn() });
-        await act(async () => { modeBtn('點價買').props.onClick(); });
-        // 面板已查到可以（快取）；確認之後的重查才變成 0
-        await flush();
-        expect(m.creditPost).toHaveBeenCalledOnce();
-        m.creditPost.mockResolvedValue([{ stock_id: '2330', system: 'ALL', update_time: '', margin_unit: 0, short_unit: 50, margin_loan_ratio: 60, short_margin_ratio: 90 }]);
-        const unrelatedNotice = () => m.notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });
-        if (noticeAt === 'before') unrelatedNotice();
-        await clickChart();
-        expect(m.place).toHaveBeenCalledOnce();
-        expect(m.creditPost).toHaveBeenCalledTimes(2);
-        expect(dispatched).not.toHaveBeenCalled();
-        // 回報訂閱也會非同步通知；只檢查這次圖表下單的結果，不依賴全域通知順序。
-        if (noticeAt === 'after') unrelatedNotice();
-        expect(operationNotice(m.notify, /^圖表下單/)).toMatchObject({
-            kind: 'err', title: '圖表下單失敗', body: expect.stringContaining('不能融資買進'),
-        });
     });
 
     it('odd lot suspends credit (orders are cash) and back to 張 restores 融資', async () => {
