@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace as NS
 
@@ -358,7 +359,8 @@ def test_fubon_minute_start_is_shifted_to_terminal_close_label():
 
 
 def test_exit_conditions_reads_both_sessions_and_keeps_live_or_unknown_ones():
-    """平倉 safety: a broker 條件單 that may still fire is reported; ended ones and other products are not."""
+    """平倉 safety: a broker 條件單 that may still fire is reported; ended ones and other products are not.
+    Rows as the official sandbox returns them: symbol is product + month, condition_symbol a name."""
     broker, row, captured = fake_live_broker()
     a = broker.account_rows()[0]
     seen = []
@@ -367,15 +369,38 @@ def test_exit_conditions_reads_both_sessions_and_keeps_live_or_unknown_ones():
         if "Night" in seen[-1]:
             return NS(is_success=False, message="查無資料")
         return NS(is_success=True, data=[
-            NS(guid="G1", symbol="TXFK6", condition_symbol="TXFK6", status="條件比對中"),
-            NS(guid="G2", symbol="TXFK6", condition_symbol="TXFK6", status="刪除成功"),
-            NS(guid="G3", symbol="MXFK6", condition_symbol="MXFK6", status="條件比對中"),
-            NS(guid="G4", symbol="TXFK6", condition_symbol="TXFK6", status=""),
+            NS(guid="G1", symbol="TXF202611", condition_symbol="台指202611", status="條件比對中"),
+            NS(guid="G2", symbol="TXF202611", condition_symbol="台指202611", status="條件單已刪除(C)"),
+            NS(guid="G3", symbol="MXF202611", condition_symbol="小型台指202611", status="條件比對中"),
+            NS(guid="G4", symbol="TXF202612", condition_symbol="台指202612", status=""),
         ])
     broker.sdk.futopt.get_condition_order = conditions
+    # a position on TXFK6 (or the TXFR1 alias): every TXF month counts
     assert broker.exit_conditions(a, ["TXFR1", "TXFK6"]) == [
         dict(guid="G1", status="條件比對中"), dict(guid="G4", status="狀態不明")]
     assert len(seen) == 2 and any("Night" in s for s in seen)
+
+
+@pytest.mark.parametrize("code,product", [("TMFA7", "TMF"), ("TMFL6", "TMF"), ("TXFR1", "TXF"), ("MX4L6", "MX4"),
+                                          ("TMF202612", "TMF"), ("MX4202612", "MX4"), ("QFF202612", "QFF")])
+def test_condition_product_matches_codes_and_broker_symbols(code, product):
+    from fubon_bridge.broker import Broker
+    assert Broker._condition_product(code, True) == product
+    assert Broker._condition_product("2330", False) == "2330"
+
+
+def test_night_condition_service_missing_counts_as_none_only_in_sandbox():
+    broker, row, captured = fake_live_broker()
+    a = broker.account_rows()[0]
+    def conditions(_account, **params):
+        if "Night" in str(params.get("market_type")):
+            return NS(is_success=False, message="期貨WebAPI URL錯誤")
+        return NS(is_success=True, data=[])
+    broker.sdk.futopt.get_condition_order = conditions
+    with pytest.raises(ValueError, match="URL"):
+        broker.exit_conditions(a, ["TXFK6"])
+    broker.config = replace(broker.config, mode="sandbox")
+    assert broker.exit_conditions(a, ["TXFK6"]) == []
 
 
 def test_exit_conditions_failed_read_raises():

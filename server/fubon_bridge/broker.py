@@ -1512,19 +1512,39 @@ class Broker:
     # including a status this service does not recognise, counts as live.
     _ENDED_CONDITION_WORDS = ("刪除", "取消", "失效", "失敗", "成交", "過期", "到期", "結束", "完成")
 
+    @staticmethod
+    def _condition_product(symbol, futures):
+        """The product a 條件單 or a position code is on.
+
+        Fubon reports a futures 條件單 as product + delivery month (TMF202612),
+        while positions and aliases use month codes (TMFL6, TXFR1): both are
+        reduced to the product (TMF, TXF). Every month of a product matches,
+        on purpose. Stocks match by their code.
+        """
+        symbol = str(symbol or "").strip().upper()
+        if not futures:
+            return symbol
+        month = re.fullmatch(r"([A-Z0-9]+?)\d{6}(?:\d{2})?", symbol)
+        if month:
+            return month.group(1)
+        coded = re.fullmatch(r"([A-Z0-9]+?)(?:[A-X]\d|R[123])", symbol)
+        return coded.group(1) if coded else symbol
+
     def exit_conditions(self, account, codes):
         """Broker 條件單 on these products that may still fire.
 
         A 平倉／反手 must not go out while one could still close the position
         again (it would open the other side). Both futures sessions are read;
-        a failed read raises, and the caller then sends nothing.
+        a failed read raises, and the caller then sends nothing. The official
+        sandbox has no night 條件單 service ("期貨WebAPI URL錯誤"): there, and
+        only there, that reply counts as none.
         """
         if not self.config.broker_orders:
             return []
-        wanted = {str(c).strip().upper() for c in codes if str(c).strip()}
+        futures = account["account_type"] == "F"
+        wanted = {self._condition_product(c, futures) for c in codes if str(c).strip()}
         if not wanted:
             raise ValueError("缺少商品代碼，無法確認條件單")
-        futures = account["account_type"] == "F"
         with self.lock:
             self.ready()
             raw = self.raw_account(account)
@@ -1541,8 +1561,10 @@ class Broker:
             for params in sessions:
                 ACCOUNT_READS.wait()
                 result = client.get_condition_order(raw, **params)
-                if (not field(result, "is_success", False)
-                        and str(field(result, "message", "") or "").strip() in _EMPTY_ORDER_REPLIES):
+                reply = str(field(result, "message", "") or "").strip()
+                if not field(result, "is_success", False) and (
+                        reply in _EMPTY_ORDER_REPLIES
+                        or (self.config.mode == "sandbox" and "Night" in str(params.get("market_type")) and reply == "期貨WebAPI URL錯誤")):
                     continue
                 part = unwrap(result)
                 if part is None:
@@ -1552,8 +1574,7 @@ class Broker:
                 rows += part
         live = []
         for row in rows:
-            symbols = {str(field(row, key, "") or "").strip().upper() for key in ("symbol", "condition_symbol")}
-            if not symbols & wanted:
+            if self._condition_product(field(row, "symbol", ""), futures) not in wanted:
                 continue
             status = str(field(row, "status", "") or "").strip()
             if status and any(word in status for word in self._ENDED_CONDITION_WORDS):
