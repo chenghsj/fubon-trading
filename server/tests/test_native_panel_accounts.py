@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from fubon_bridge.app import create_app
 from fubon_bridge.broker import Broker
 from fubon_bridge.config import Config
+from fubon_bridge.native_panels import FILLS_BISECT_THRESHOLD
 from fubon_bridge.mapping import TAIPEI
 from fubon_bridge.native_models import NativeQuery
 from fubon_bridge.native_panels import NativePanels, native_json, result_view
@@ -771,7 +772,7 @@ def test_futopt_matched_pnl_bisects_capped_batches_backfills_gaps_and_skips_spre
         NS(date='2026/11/10', symbol='TMF', expiry_date='202611', buy_sell='Buy',
            filled_no='00000000000', order_no='', filled_lots=1, filled_price=23000.0,
            order_type='New', filled_time=f'09:{i // 60:02d}:{i % 60:02d}')
-        for i in range(200)
+        for i in range(FILLS_BISECT_THRESHOLD)
     ]
     left_rows = [
         NS(date='2026/11/10', symbol='TMF', expiry_date='202611', buy_sell='Buy',

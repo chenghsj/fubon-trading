@@ -299,6 +299,7 @@ def live_runtime(tmp_path, monkeypatch):
         clock.seconds += seconds
 
     monkeypatch.setattr('fubon_bridge.broker.time', NS(monotonic=lambda: clock.seconds, sleep=wait))
+    monkeypatch.setattr('fubon_bridge.account_rate.time', NS(monotonic=lambda: clock.seconds, sleep=wait))
     for runtime in remote_runtime(tmp_path, 'live'):
         yield (*runtime, clock)
 

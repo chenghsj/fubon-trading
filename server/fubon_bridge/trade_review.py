@@ -15,6 +15,8 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .account_rate import ACCOUNT_READS, ACCOUNT_WINDOW_SECONDS
+from .history_cache import cached_read
 from .chart_analysis import (
     AiProvider,
     ChartAnalysisError,
@@ -31,7 +33,6 @@ from .native_panels import native_json
 from .portfolio_data import PortfolioData, trading_date
 
 
-_ACCOUNT_WINDOW_SECONDS = 1.05
 _SNAPSHOT_CACHE_TTL = 60.0
 _MAX_PROMPT_ROUND_TRIPS = 60
 _MAX_PROMPT_FILLS = 80
@@ -1591,8 +1592,6 @@ class TradeReviewService:
         self.store = store
         self.clock = clock or now
         self.dto_loader = dto_loader
-        self._rate_lock = threading.Lock()
-        self._reads = deque(maxlen=5)
         self._cache_lock = threading.Lock()
         self._cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
         self._symbol_cache: dict[tuple[Any, ...], tuple[str, str]] = {}
@@ -1607,19 +1606,15 @@ class TradeReviewService:
         return getattr(constant.FutOptMarketType, name)
 
     def _wait_rate_slot(self) -> None:
-        while True:
-            with self._rate_lock:
-                mono = time.monotonic()
-                if len(self._reads) < self._reads.maxlen:
-                    self._reads.append(mono)
-                    return
-                delay = self._reads[0] + _ACCOUNT_WINDOW_SECONDS - mono
-                if delay <= 0:
-                    self._reads.append(mono)
-                    return
-            time.sleep(delay)
+        ACCOUNT_READS.wait()
 
     def _read_sdk(self, fn, *args, allow_empty: bool = True, **kwargs):
+        if kwargs:
+            return self._read_sdk_uncached(fn, *args, allow_empty=allow_empty, **kwargs)
+        # Finished days cannot change; skip spending the shared quota on them again.
+        return cached_read(self.broker, fn, (*args, f'allow_empty={allow_empty}'), lambda: self._read_sdk_uncached(fn, *args, allow_empty=allow_empty))
+
+    def _read_sdk_uncached(self, fn, *args, allow_empty: bool = True, **kwargs):
         for attempt in range(2):
             self._wait_rate_slot()
             with self.broker.lock:
@@ -1632,7 +1627,7 @@ class TradeReviewService:
                 return native_json(data)
             msg = str(field(result, "message", "富邦 API 請求失敗") or "富邦 API 請求失敗")
             if "業務系統流量控管" in msg and attempt == 0:
-                time.sleep(_ACCOUNT_WINDOW_SECONDS)
+                time.sleep(ACCOUNT_WINDOW_SECONDS)
                 continue
             if allow_empty and _is_empty_message(msg):
                 return []

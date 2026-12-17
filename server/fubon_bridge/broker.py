@@ -1,4 +1,3 @@
-from collections import deque
 from copy import deepcopy
 from datetime import date, datetime, time as datetime_time, timedelta
 import json
@@ -10,6 +9,7 @@ import threading
 import time
 import uuid
 
+from .account_rate import ACCOUNT_READS, ACCOUNT_WINDOW_SECONDS
 from .config import Config, SANDBOX_URL
 from .mapping import (TAIPEI, contract_from_ticker, enum_name, field, market_events, market_trades,
                       normalize_trade, now, number, snapshot, stamp, symbol_alias, unwrap)
@@ -36,7 +36,6 @@ def _masked_trade_id(ident):
 
 
 # Allow for small differences between request and arrival times at Fubon.
-_ACCOUNT_WINDOW_SECONDS = 1.05
 
 
 class Broker:
@@ -73,9 +72,6 @@ class Broker:
         self._retry_clock = time.monotonic
         self.error = None
         self.transitioning = False
-        # Fubon allows five account queries per second across stocks and futures.
-        # Keep the window across consecutive attempts under the broker lock.
-        self._switch_reads = deque(maxlen=5)
         self.paper = PaperBook(emit,paper_store,costs=config.mode=='paper')
         self.instance_id = uuid.uuid4().hex
         self.options = OptionCatalog(self)
@@ -1480,14 +1476,9 @@ class Broker:
 
         def read(query, raw):
             nonlocal retried
-            window = self._switch_reads
             while True:
-                if len(window) == window.maxlen:
-                    delay = window[0] + _ACCOUNT_WINDOW_SECONDS - time.monotonic()
-                    if delay > 0:
-                        time.sleep(delay)
+                ACCOUNT_READS.wait()
                 self.ready()
-                window.append(time.monotonic())
                 result = query(raw)
                 if field(result, 'is_success', False) or '業務系統流量控管' not in str(field(result, 'message', '')):
                     return unwrap(result)
@@ -1496,7 +1487,7 @@ class Broker:
                 if retried:
                     raise ValueError("富邦帳務查詢仍受流量控管，無法確認委託與持倉。設定未變更，請稍後再試")
                 retried = True
-                time.sleep(_ACCOUNT_WINDOW_SECONDS)
+                time.sleep(ACCOUNT_WINDOW_SECONDS)
 
         for account in self.account_rows():
             raw = self.raw_account(account)

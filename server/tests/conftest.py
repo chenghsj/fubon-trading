@@ -30,3 +30,12 @@ def isolated_default_research_root(monkeypatch, tmp_path):
     for name in ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(chart_analysis_module, '_DISABLE_LIVE_MODEL_DISCOVERY', True)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_account_quota():
+    # The Fubon quota limiter is process-wide; give each test an empty window.
+    from fubon_bridge.account_rate import ACCOUNT_READS
+    ACCOUNT_READS.reset()
+    yield
+    ACCOUNT_READS.reset()
