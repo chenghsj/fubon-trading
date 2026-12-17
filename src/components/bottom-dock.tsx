@@ -10,6 +10,7 @@ import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 
 import { useEffect, useState } from 'react';
 import { RefreshButton } from './refresh-button';
+import { legRows, mergedRows } from '../lib/position-rows';
 import {
     ensureAccounts,
     selectAccount,
@@ -195,8 +196,10 @@ export function BottomDock({
         remainingWorkingOrderQuantity(t) > 0,
     ).length;
 
+    // 計數跟持倉清單看同一份：同一部位拆成多筆時算一列
+    const positionRowCount = (viewMode === 'grouped' ? legRows : mergedRows)(positions).length;
     const tabs: { key: TabKey; label: string }[] = [
-        { key: 'positions', label: broker ? TAB_LABELS.positions : `持倉 [${positionsStatus === 'ready' ? positions.length : positions.length > 0 ? `${positions.length}+` : '…'}]` },
+        { key: 'positions', label: broker ? TAB_LABELS.positions : `持倉 [${positionsStatus === 'ready' ? positionRowCount : positions.length > 0 ? `${positionRowCount}+` : '…'}]` },
         {
             key: 'orders',
             label: broker ? TAB_LABELS.orders : `委託／成交 [${ordersStatus === 'ready' ? `${activeOrders}/${scopedTrades.length}` : trades.length > 0 ? `${activeOrders}/${scopedTrades.length}+` : '…'}]`,

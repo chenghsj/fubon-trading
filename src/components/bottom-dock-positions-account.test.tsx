@@ -111,3 +111,13 @@ it('合併列跨兩個帳戶：平倉逐帳戶各送一筆，口數是各自的�
     await click('平');
     expect(mocks.place.mock.calls.map(c => [c[3], c[4].account.account_id])).toEqual([[3, 'OWNER'], [1, 'OTHER']]);
 });
+it('跨帳戶的合併列不能一鍵反手', async () => {
+    const other = { ...selected, account_id: 'OTHER' };
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+    const rows: AccountedPosition[] = [{ ...position, id: 1, account: owner }, { ...position, id: 2, account: other }];
+    await act(async () => { view = create(createElement(PositionsPane, { positions: rows, initialStatus: 'ready', mode: 'merged', market: 'all', scopeKey: '', fallback: { stock: null, futures: selected }, onChanged: vi.fn(), onSelectCode: vi.fn() })); });
+    await act(async () => { view!.root.findAllByType(ArmLockButton)[0]!.props.onToggle(); });
+    const reverse = view!.root.findAllByType('button').find(b => b.children.join('').trim() === '反')!;
+    expect(reverse.props.disabled).toBe(true);
+});

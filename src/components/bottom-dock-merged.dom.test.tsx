@@ -201,3 +201,9 @@ it('狀態只顯示燈號與時間，細節在 tooltip', () => {
     expect(status.textContent).not.toContain('即時估算');
     expect(status.getAttribute('title')).toContain('串流已連線');
 });
+
+it('持倉計數跟清單一致：同一部位拆成兩筆只算一列', () => {
+    const p = (id: number) => ({ id, code: 'TMFA7', direction: 'Sell' as const, quantity: 1, price: 1, last_price: 1, pnl: 0, account: fut('PAPER-F') });
+    render(<BottomDock positions={[p(1), p(2)]} trades={[]} onTradesChanged={() => {}} onSelectCode={() => {}} />);
+    expect(screen.getByRole('button', { name: /^持倉/ }).textContent).toMatch(/\[1\+?\]/);
+});

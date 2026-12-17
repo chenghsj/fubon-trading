@@ -884,6 +884,12 @@ export const sortTh = style({
     ':hover': { color: vars.color.foreground },
 });
 
+export const sortBtn = style({
+    all: 'unset',
+    cursor: 'pointer',
+    ':focus-visible': { outline: `1px solid ${vars.color.accent}`, outlineOffset: 2 },
+});
+
 export const sortMark = style({
     marginLeft: '2px',
     fontSize: '0.56rem',

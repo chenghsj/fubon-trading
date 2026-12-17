@@ -73,6 +73,9 @@ function sortRows(rows: PositionRow[], sort: SortState | null): PositionRow[] {
     });
 }
 
+const NARROW_SORTS = ['value:desc', 'pnl:desc', 'code:asc'];
+const SORT_LABELS: Record<SortKey, string> = { code: '代碼', qty: '數量', pnl: '損益', ret: '報酬率', value: '市值' };
+
 interface PosGroup {
     key: string;
     label: string;
@@ -288,13 +291,13 @@ export function PositionsPane({
             className={`${styles.th} ${styles.sortTh}`}
             style={style}
             aria-sort={sort?.key === k ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
-            title='點擊排序'
-            onClick={() => setSort((cur) => nextSort(cur, k))}
         >
-            {label}
-            {sort?.key === k && (
-                <span className={styles.sortMark}>{sort.dir === 'asc' ? '▲' : '▼'}</span>
-            )}
+            <button type='button' className={styles.sortBtn} title='點擊排序' onClick={() => setSort((cur) => nextSort(cur, k))}>
+                {label}
+                {sort?.key === k && (
+                    <span className={styles.sortMark}>{sort.dir === 'asc' ? '▲' : '▼'}</span>
+                )}
+            </button>
         </TableHead>
     );
 
@@ -317,8 +320,10 @@ export function PositionsPane({
             </Button>{' '}
             <Button size="compact" variant="outline"
                 className={styles.cancelBtn}
-                disabled={busyKey === r.key || busy !== null || !live || !armed}
-                title={!live
+                disabled={busyKey === r.key || busy !== null || !live || !armed || r.legs.length > 1}
+                title={r.legs.length > 1
+                    ? `跨 ${r.legs.length} 個帳戶的合併列不能一鍵反手 — 請切到「分帳戶」逐帳戶操作`
+                    : !live
                     ? '行情或交易狀態未連線，暫停下單'
                     : !armed
                       ? '已鎖定 — 點上方鎖頭解鎖平/反'
@@ -575,6 +580,11 @@ export function PositionsPane({
                     <SelectOption value='value:desc'>市值</SelectOption>
                     <SelectOption value='pnl:desc'>損益</SelectOption>
                     <SelectOption value='code:asc'>代碼</SelectOption>
+                    {sort && !NARROW_SORTS.includes(`${sort.key}:${sort.dir}`) && (
+                        <SelectOption value={`${sort.key}:${sort.dir}`}>
+                            {SORT_LABELS[sort.key]}{sort.dir === 'asc' ? '↑' : '↓'}
+                        </SelectOption>
+                    )}
                 </SelectControl>
             )}
         </div>
