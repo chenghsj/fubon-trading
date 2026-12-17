@@ -1,4 +1,5 @@
 // src/components/chart-ai-mtf-overview.tsx — AI 面板頂部「多週期總覽」：同商品各週期結論一次看，並可把各週期價位疊到圖上
+// 週期來源有兩種：版面上開著的 K 線圖，以及同一組畫線先前分析過、圖已切走或關閉的週期（取自結果快取）。
 
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Layers } from 'lucide-react';
@@ -49,10 +50,13 @@ function rowLevels(row: MtfRow): { short: string; full: string } {
     return { short: parts(nearEdge), full: parts((l) => levelPrice(l)) };
 }
 
-/** 同商品開了兩個以上週期的 K 線圖時才顯示。 */
+const CACHED_PREFIX = 'cached:';
+
+/** 同商品有兩個以上週期（開著的圖或先前分析過的）時才顯示。 */
 export function ChartAiMtfOverview({ sources, activeSource, cachedByKey, now: nowProp }: ChartAiMtfOverviewProps) {
     const [open, setOpen] = useState(true);
     const [message, setMessage] = useState('');
+    const [expanded, setExpanded] = useState<string | null>(null);
     const [tick, setTick] = useState(() => Date.now());
     useEffect(() => {
         if (nowProp !== undefined || !open) return;
@@ -68,28 +72,57 @@ export function ChartAiMtfOverview({ sources, activeSource, cachedByKey, now: no
         [sources, group],
     );
     const sourceById = useMemo(() => new Map(siblings.map((s) => [s.id, s])), [siblings]);
-    const rows = useMemo(() => buildMtfRows(siblings.map((s) => {
-        const entry = cachedByKey.get(s.contextKey);
-        return {
-            sourceId: s.id,
-            interval: s.interval,
-            sessionMode: s.sessionMode,
-            summary: entry?.result.summary ?? null,
-            generatedAt: entry?.result.generated_at ?? null,
-        };
-    }), now), [siblings, cachedByKey, now]);
+    // 圖已切到別的週期或已關閉，但同一組畫線先前分析過的週期
+    const cachedOnly = useMemo(() => {
+        const openKeys = new Set(siblings.map((s) => s.contextKey));
+        // 連續月共用畫線時，不同月份合約價差不同，只收同一檔合約的結果
+        return [...cachedByKey.values()].filter((e) => e.origin && e.result.summary && !openKeys.has(e.key)
+            && e.origin.symbol === activeSource.symbol
+            && (e.origin.levelGroup ?? e.origin.symbol) === group);
+    }, [siblings, cachedByKey, group, activeSource.symbol]);
+    const cachedById = useMemo(() => new Map(cachedOnly.map((e) => [CACHED_PREFIX + e.key, e])), [cachedOnly]);
+    const rows = useMemo(() => buildMtfRows([
+        // 開著的圖排前面：同週期同盤別時以開著的圖為準
+        ...siblings.map((s) => {
+            const entry = cachedByKey.get(s.contextKey);
+            return {
+                sourceId: s.id,
+                interval: s.interval,
+                sessionMode: s.sessionMode,
+                summary: entry?.result.summary ?? null,
+                generatedAt: entry?.result.generated_at ?? null,
+            };
+        }),
+        // 快取依舊到新排列，同週期留最新的一筆
+        ...[...cachedOnly].reverse().map((e) => ({
+            sourceId: CACHED_PREFIX + e.key,
+            interval: e.origin!.interval,
+            sessionMode: e.origin!.sessionMode,
+            summary: e.result.summary ?? null,
+            generatedAt: e.result.generated_at ?? null,
+        })),
+    ], now), [siblings, cachedOnly, cachedByKey, now]);
 
     if (rows.length < 2) return null;
 
-    const verdict = mtfVerdict(rows);
+    // 圖已切走、結果又已過時的週期不拿來下結論，只留在表格裡供參考
+    const verdict = mtfVerdict(rows.filter((r) => !(r.stale && cachedById.has(r.sourceId))));
     const showSession = new Set(rows.map((r) => r.sessionMode)).size > 1;
-    const withLevels = rows.filter((r) => r.summary?.levels?.length && sourceById.get(r.sourceId)?.setAiLevels);
+    const applyLevels = (row: MtfRow, levels: Parameters<NonNullable<ChartAiSource['setAiLevels']>>[0]): boolean | undefined => {
+        const open = sourceById.get(row.sourceId);
+        if (open) return open.setAiLevels?.(levels);
+        return activeSource.setAiLevelsForInterval?.(levels, row.interval, row.sessionMode);
+    };
+    const canApply = (row: MtfRow) => (sourceById.has(row.sourceId)
+        ? Boolean(sourceById.get(row.sourceId)!.setAiLevels)
+        : Boolean(activeSource.setAiLevelsForInterval));
+    const withLevels = rows.filter((r) => r.summary?.levels?.length && canApply(r));
     const anyApplied = siblings.some((s) => s.hasAnyAiLevels ?? s.hasAiLevels);
 
     const applyAll = () => {
         let ok = 0;
         for (const row of withLevels) {
-            if (sourceById.get(row.sourceId)?.setAiLevels?.(row.summary!.levels!)) ok += 1;
+            if (applyLevels(row, row.summary!.levels!)) ok += 1;
         }
         setMessage(ok === withLevels.length
             ? `已疊加 ${ok} 個週期的價位`
@@ -99,7 +132,7 @@ export function ChartAiMtfOverview({ sources, activeSource, cachedByKey, now: no
         // 一次清掉整組畫線的 AI 價位，包括已關閉圖表留下的
         const cleared = activeSource.clearAllAiLevels
             ? activeSource.clearAllAiLevels()
-            : rows.every((r) => sourceById.get(r.sourceId)?.setAiLevels?.(null) ?? true);
+            : rows.every((r) => applyLevels(r, null) ?? true);
         setMessage(cleared ? '已清除各週期 AI 價位' : '清除失敗，請從畫線清單移除');
     };
 
@@ -125,16 +158,23 @@ export function ChartAiMtfOverview({ sources, activeSource, cachedByKey, now: no
                         {rows.map((row) => {
                             const active = row.sourceId === activeSource.id;
                             const bias = row.summary?.bias;
+                            const cached = cachedById.get(row.sourceId);
+                            const isExpanded = cached !== undefined && expanded === row.sourceId;
                             return (
+                                <div key={row.sourceId} className={styles.rowGroup}>
                                 <button
-                                    key={row.sourceId}
                                     type="button"
                                     aria-current={active || undefined}
+                                    aria-expanded={cached ? isExpanded : undefined}
                                     className={styles.row[active ? 'active' : 'normal']}
-                                    title={row.summary ? '切換到此週期的完整分析' : '分析此週期'}
-                                    onClick={() => (row.summary
-                                        ? setActiveChartAiSource(row.sourceId)
-                                        : triggerChartAiAnalysis(row.sourceId))}
+                                    title={cached
+                                        ? '展開此週期先前的分析（圖已切到其他週期）'
+                                        : row.summary ? '切換到此週期的完整分析' : '分析此週期'}
+                                    onClick={() => (cached
+                                        ? setExpanded(isExpanded ? null : row.sourceId)
+                                        : row.summary
+                                            ? setActiveChartAiSource(row.sourceId)
+                                            : triggerChartAiAnalysis(row.sourceId))}
                                 >
                                     <span className={styles.interval}>
                                         {active && <span className={styles.activeMark} aria-hidden>›</span>}
@@ -157,6 +197,15 @@ export function ChartAiMtfOverview({ sources, activeSource, cachedByKey, now: no
                                         </span>
                                     )}
                                 </button>
+                                {isExpanded && row.summary && (
+                                    <div className={styles.detail} data-testid="chart-ai-mtf-detail">
+                                        <div>{row.summary.direction.replace(/\*\*/g, '')}</div>
+                                        {row.summary.long_plan && <div><b>做多：</b>{row.summary.long_plan.replace(/\*\*/g, '')}</div>}
+                                        {row.summary.short_plan && <div><b>做空：</b>{row.summary.short_plan.replace(/\*\*/g, '')}</div>}
+                                        {rowLevels(row).full && <div>{rowLevels(row).full}</div>}
+                                    </div>
+                                )}
+                                </div>
                             );
                         })}
                     </div>

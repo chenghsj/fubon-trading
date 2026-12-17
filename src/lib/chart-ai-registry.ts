@@ -38,11 +38,20 @@ export interface ChartAiCachedMeta {
     quote_change_rate: number | null;
 }
 
+/** 快取結果來自哪張圖的哪個週期；圖切換週期或關閉後，多週期總覽仍靠它把結果歸回同一組。 */
+export interface ChartAiCachedOrigin {
+    symbol: string;
+    interval: string;
+    sessionMode: 'all' | 'day';
+    levelGroup?: string;
+}
+
 export interface ChartAiCachedEntry {
     key: string;
     result: ChartAnalysisResponse;
     screenshot: string | null;
     meta?: ChartAiCachedMeta;
+    origin?: ChartAiCachedOrigin;
 }
 
 export interface ChartAiSourceMeta {
@@ -67,8 +76,16 @@ export interface ChartAiSource extends ChartAiSourceMeta {
     clearAllAiLevels?: () => boolean;
     applyFib?: (fib: ChartAiFibProposal) => boolean;
     setAiLevels?: SetChartLevels;
+    /** 把指定週期的 AI 價位畫到這組畫線上（該週期的圖不必開著）。 */
+    setAiLevelsForInterval?: SetIntervalLevels;
     clearAiFib?: () => number;
 }
+
+export type SetIntervalLevels = (
+    levels: Parameters<SetChartLevels>[0],
+    interval: string,
+    sessionMode: 'all' | 'day',
+) => boolean;
 
 export interface ChartAiTrigger {
     seq: number;
@@ -91,6 +108,7 @@ interface SourceRecord {
     captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
     applyFib?: (fib: ChartAiFibProposal) => boolean;
     setAiLevels?: SetChartLevels;
+    setAiLevelsForInterval?: SetIntervalLevels;
     clearAiFib?: () => number;
     clearAllAiLevels?: () => boolean;
     sourceObj: ChartAiSource;
@@ -174,10 +192,12 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
             Boolean(existing.sourceObj.setAiLevels) !== Boolean(source.setAiLevels) ||
             Boolean(existing.sourceObj.applyFib) !== Boolean(source.applyFib) ||
             Boolean(existing.sourceObj.clearAiFib) !== Boolean(source.clearAiFib) ||
-            Boolean(existing.sourceObj.clearAllAiLevels) !== Boolean(source.clearAllAiLevels);
+            Boolean(existing.sourceObj.clearAllAiLevels) !== Boolean(source.clearAllAiLevels) ||
+            Boolean(existing.sourceObj.setAiLevelsForInterval) !== Boolean(source.setAiLevelsForInterval);
         existing.token = token;
         existing.captureSnapshot = source.captureSnapshot;
         existing.setAiLevels = source.setAiLevels;
+        existing.setAiLevelsForInterval = source.setAiLevelsForInterval;
         existing.applyFib = source.applyFib;
         existing.clearAiFib = source.clearAiFib;
         existing.clearAllAiLevels = source.clearAllAiLevels;
@@ -197,6 +217,9 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
             ...meta,
             captureSnapshot: (options) => existing.captureSnapshot(options),
             ...(source.setAiLevels ? { setAiLevels: (levels) => existing.setAiLevels?.(levels) ?? false } : {}),
+            ...(source.setAiLevelsForInterval
+                ? { setAiLevelsForInterval: (levels, iv, mode) => existing.setAiLevelsForInterval?.(levels, iv, mode) ?? false }
+                : {}),
             ...(source.applyFib ? { applyFib: (fib) => existing.applyFib?.(fib) ?? false } : {}),
             ...(source.clearAiFib ? { clearAiFib: () => existing.clearAiFib?.() ?? 0 } : {}),
             ...(source.clearAllAiLevels ? { clearAllAiLevels: () => existing.clearAllAiLevels?.() ?? false } : {}),
@@ -207,6 +230,7 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
             meta,
             captureSnapshot: source.captureSnapshot,
             setAiLevels: source.setAiLevels,
+            setAiLevelsForInterval: source.setAiLevelsForInterval,
             applyFib: source.applyFib,
             clearAiFib: source.clearAiFib,
             clearAllAiLevels: source.clearAllAiLevels,
@@ -214,6 +238,9 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
                 ...meta,
                 captureSnapshot: (options) => record.captureSnapshot(options),
                 ...(source.setAiLevels ? { setAiLevels: (levels) => record.setAiLevels?.(levels) ?? false } : {}),
+                ...(source.setAiLevelsForInterval
+                    ? { setAiLevelsForInterval: (levels, iv, mode) => record.setAiLevelsForInterval?.(levels, iv, mode) ?? false }
+                    : {}),
                 ...(source.applyFib ? { applyFib: (fib) => record.applyFib?.(fib) ?? false } : {}),
                 ...(source.clearAiFib ? { clearAiFib: () => record.clearAiFib?.() ?? 0 } : {}),
                 ...(source.clearAllAiLevels ? { clearAllAiLevels: () => record.clearAllAiLevels?.() ?? false } : {}),
@@ -269,7 +296,23 @@ export function getCachedChartAiResult(key: string): ChartAiCachedEntry | null {
     return cachedMap.get(key) ?? null;
 }
 
+/** 以目前開著的同 key 圖為準（畫線組可能已變），沒有才沿用上一筆的來源。 */
+function originOf(key: string): ChartAiCachedOrigin | undefined {
+    for (const { meta } of sourceMap.values()) {
+        if (meta.contextKey !== key) continue;
+        return {
+            symbol: meta.symbol,
+            interval: meta.interval,
+            sessionMode: meta.sessionMode,
+            ...(meta.levelGroup !== undefined ? { levelGroup: meta.levelGroup } : {}),
+        };
+    }
+    return cachedMap.get(key)?.origin;
+}
+
 export function setCachedChartAiResult(entry: ChartAiCachedEntry): void {
+    const origin = entry.origin ?? originOf(entry.key);
+    if (origin && !entry.origin) entry = { ...entry, origin };
     if (cachedMap.has(entry.key)) {
         cachedMap.delete(entry.key);
     }

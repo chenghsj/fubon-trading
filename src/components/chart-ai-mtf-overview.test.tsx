@@ -4,7 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChartAnalysisResponse, ChartAiSummary } from '../lib/chart-ai';
 import {
+    getCachedChartAiResult,
     resetChartAiRegistryForTest,
+    setCachedChartAiResult,
     useChartAiRegistry,
     registerChartAiSource,
     type ChartAiCachedEntry,
@@ -103,5 +105,41 @@ describe('ChartAiMtfOverview', () => {
         expect(screen.getByTestId('probe').textContent).toBe('chart-4h|');
         await user.click(rows[2]!);
         expect(screen.getByTestId('probe').textContent).toBe('chart-3m|chart-3m');
+    });
+
+    it('同一張圖切過的週期也列進總覽：可展開結果、疊加到目前的圖', async () => {
+        const user = userEvent.setup();
+        const setAiLevelsForInterval = vi.fn(() => true);
+        // 同一張圖先在 15m 分析，結果寫入快取時記下來源週期
+        const chart15 = source('15m', { id: 'chart-1', levelGroup: 'TMF' });
+        const unregister = registerChartAiSource(chart15);
+        setCachedChartAiResult(entry('15m', { bias: 'bullish', direction: '**多頭**延續', short_plan: '不做空', long_plan: '回測 23,000 接多', levels: [support] }));
+        unregister();
+        expect(getCachedChartAiResult('ctx-15m')?.origin).toEqual({ symbol: 'TXF', interval: '15m', sessionMode: 'all', levelGroup: 'TMF' });
+
+        // 再切到 3m 分析；另一組商品的快取不能混進來
+        const chart3 = source('3m', { id: 'chart-1', levelGroup: 'TMF', setAiLevelsForInterval });
+        registerChartAiSource(chart3);
+        setCachedChartAiResult(entry('3m', { bias: 'bullish', direction: '突破前高', short_plan: '', long_plan: '', levels: [] }));
+        setCachedChartAiResult({ ...entry('1h', { bias: 'bearish', direction: '空', short_plan: '', long_plan: '', levels: [] }), origin: { symbol: 'MXF', interval: '1h', sessionMode: 'all', levelGroup: 'MXF' } });
+        // 連續月共用同一組畫線，但不同月份合約的結果不混進來
+        setCachedChartAiResult({ ...entry('1D', { bias: 'bearish', direction: '空', short_plan: '', long_plan: '', levels: [] }), key: 'ctx-1D', origin: { symbol: 'TXG', interval: '1D', sessionMode: 'all', levelGroup: 'TMF' } });
+        // 圖已切走且過時的週期留在表上，但不參與結論
+        setCachedChartAiResult({ ...entry('5m', { bias: 'bearish', direction: '舊的', short_plan: '', long_plan: '', levels: [] }), key: 'ctx-5m', result: { generated_at: new Date(NOW - 3 * 3600_000).toISOString(), summary: { bias: 'bearish', direction: '舊的', short_plan: '', long_plan: '' } } as ChartAnalysisResponse, origin: { symbol: 'TXF', interval: '5m', sessionMode: 'all', levelGroup: 'TMF' } });
+
+        const cached = new Map([...['ctx-15m', 'ctx-3m', 'ctx-1h', 'ctx-1D', 'ctx-5m']].map((k) => [k, getCachedChartAiResult(k)!]));
+        render(<><ChartAiMtfOverview sources={[chart3]} activeSource={chart3} cachedByKey={cached} now={NOW} /><ActiveProbe /></>);
+        const overview = screen.getByTestId('chart-ai-mtf-overview');
+        const rows = within(overview).getAllByRole('button', { name: /^›?\d/ });
+        expect(rows.map((r) => r.textContent?.slice(0, 4))).toEqual(['15m偏', '5m偏空', '›3m偏']);
+        expect(rows[1]!.textContent).toContain('可能過時');
+        expect(screen.getByTestId('chart-ai-mtf-verdict').textContent).toBe('→ 各週期同向偏多：可順勢操作，進場看最小週期收盤確認');
+
+        await user.click(rows[0]!);
+        expect(screen.getByTestId('chart-ai-mtf-detail').textContent).toContain('回測 23,000 接多');
+        expect(screen.getByTestId('probe').textContent).toBe('null|');
+
+        await user.click(within(overview).getByRole('button', { name: /疊加價位/ }));
+        expect(setAiLevelsForInterval).toHaveBeenCalledWith([support], '15m', 'all');
     });
 });
