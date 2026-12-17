@@ -296,9 +296,8 @@ export function getCachedChartAiResult(key: string): ChartAiCachedEntry | null {
     return cachedMap.get(key) ?? null;
 }
 
+/** 以目前開著的同 key 圖為準（畫線組可能已變），沒有才沿用上一筆的來源。 */
 function originOf(key: string): ChartAiCachedOrigin | undefined {
-    const previous = cachedMap.get(key)?.origin;
-    if (previous) return previous;
     for (const { meta } of sourceMap.values()) {
         if (meta.contextKey !== key) continue;
         return {
@@ -308,7 +307,7 @@ function originOf(key: string): ChartAiCachedOrigin | undefined {
             ...(meta.levelGroup !== undefined ? { levelGroup: meta.levelGroup } : {}),
         };
     }
-    return undefined;
+    return cachedMap.get(key)?.origin;
 }
 
 export function setCachedChartAiResult(entry: ChartAiCachedEntry): void {

@@ -75,9 +75,11 @@ export function ChartAiMtfOverview({ sources, activeSource, cachedByKey, now: no
     // 圖已切到別的週期或已關閉，但同一組畫線先前分析過的週期
     const cachedOnly = useMemo(() => {
         const openKeys = new Set(siblings.map((s) => s.contextKey));
+        // 連續月共用畫線時，不同月份合約價差不同，只收同一檔合約的結果
         return [...cachedByKey.values()].filter((e) => e.origin && e.result.summary && !openKeys.has(e.key)
+            && e.origin.symbol === activeSource.symbol
             && (e.origin.levelGroup ?? e.origin.symbol) === group);
-    }, [siblings, cachedByKey, group]);
+    }, [siblings, cachedByKey, group, activeSource.symbol]);
     const cachedById = useMemo(() => new Map(cachedOnly.map((e) => [CACHED_PREFIX + e.key, e])), [cachedOnly]);
     const rows = useMemo(() => buildMtfRows([
         // 開著的圖排前面：同週期同盤別時以開著的圖為準
@@ -103,7 +105,8 @@ export function ChartAiMtfOverview({ sources, activeSource, cachedByKey, now: no
 
     if (rows.length < 2) return null;
 
-    const verdict = mtfVerdict(rows);
+    // 圖已切走、結果又已過時的週期不拿來下結論，只留在表格裡供參考
+    const verdict = mtfVerdict(rows.filter((r) => !(r.stale && cachedById.has(r.sourceId))));
     const showSession = new Set(rows.map((r) => r.sessionMode)).size > 1;
     const applyLevels = (row: MtfRow, levels: Parameters<NonNullable<ChartAiSource['setAiLevels']>>[0]): boolean | undefined => {
         const open = sourceById.get(row.sourceId);

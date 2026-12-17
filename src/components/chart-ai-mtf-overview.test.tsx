@@ -122,12 +122,17 @@ describe('ChartAiMtfOverview', () => {
         registerChartAiSource(chart3);
         setCachedChartAiResult(entry('3m', { bias: 'bullish', direction: '突破前高', short_plan: '', long_plan: '', levels: [] }));
         setCachedChartAiResult({ ...entry('1h', { bias: 'bearish', direction: '空', short_plan: '', long_plan: '', levels: [] }), origin: { symbol: 'MXF', interval: '1h', sessionMode: 'all', levelGroup: 'MXF' } });
+        // 連續月共用同一組畫線，但不同月份合約的結果不混進來
+        setCachedChartAiResult({ ...entry('1D', { bias: 'bearish', direction: '空', short_plan: '', long_plan: '', levels: [] }), key: 'ctx-1D', origin: { symbol: 'TXG', interval: '1D', sessionMode: 'all', levelGroup: 'TMF' } });
+        // 圖已切走且過時的週期留在表上，但不參與結論
+        setCachedChartAiResult({ ...entry('5m', { bias: 'bearish', direction: '舊的', short_plan: '', long_plan: '', levels: [] }), key: 'ctx-5m', result: { generated_at: new Date(NOW - 3 * 3600_000).toISOString(), summary: { bias: 'bearish', direction: '舊的', short_plan: '', long_plan: '' } } as ChartAnalysisResponse, origin: { symbol: 'TXF', interval: '5m', sessionMode: 'all', levelGroup: 'TMF' } });
 
-        const cached = new Map([...['ctx-15m', 'ctx-3m', 'ctx-1h']].map((k) => [k, getCachedChartAiResult(k)!]));
+        const cached = new Map([...['ctx-15m', 'ctx-3m', 'ctx-1h', 'ctx-1D', 'ctx-5m']].map((k) => [k, getCachedChartAiResult(k)!]));
         render(<><ChartAiMtfOverview sources={[chart3]} activeSource={chart3} cachedByKey={cached} now={NOW} /><ActiveProbe /></>);
         const overview = screen.getByTestId('chart-ai-mtf-overview');
         const rows = within(overview).getAllByRole('button', { name: /^›?\d/ });
-        expect(rows.map((r) => r.textContent?.slice(0, 4))).toEqual(['15m偏', '›3m偏']);
+        expect(rows.map((r) => r.textContent?.slice(0, 4))).toEqual(['15m偏', '5m偏空', '›3m偏']);
+        expect(rows[1]!.textContent).toContain('可能過時');
         expect(screen.getByTestId('chart-ai-mtf-verdict').textContent).toBe('→ 各週期同向偏多：可順勢操作，進場看最小週期收盤確認');
 
         await user.click(rows[0]!);
