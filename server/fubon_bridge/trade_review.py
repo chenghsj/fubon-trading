@@ -141,6 +141,34 @@ class TradeReviewRequest(BaseModel):
         return validate_model_name(value)
 
 
+# 一筆檢討最多追問幾輪；組提示時只帶最近幾輪問答，避免提示無限變長
+MAX_FOLLOW_UPS = 20
+_FOLLOW_UP_HISTORY_ROUNDS = 6
+_FOLLOW_UP_ANSWER_PROMPT_CHARS = 2000
+
+
+class TradeReviewFollowUpRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    question: str = Field(min_length=1, max_length=1000)
+    provider: AiProvider = "auto"
+    model: str = Field(default="", max_length=80)
+    effort: Literal["low", "medium", "high", "xhigh"] = "low"
+
+    @field_validator("question")
+    @classmethod
+    def _strip_question(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("問題不可為空白")
+        return stripped
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, value: str) -> str:
+        return validate_model_name(value)
+
+
 def _safe_float(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
@@ -1341,6 +1369,46 @@ def build_trade_review_prompt(
     return system_prompt, "\n\n".join(sections)
 
 
+def build_follow_up_prompt(record: dict[str, Any], question: str) -> tuple[str, str]:
+    """追問的提示詞：沿用檢討當時存下的交易資料（已匿名）、先前的檢討結果與最近幾輪問答。"""
+    system_prompt = (
+        "你是專業、客觀且直言不諱的台股與台指期交易檢討教練，請全程使用繁體中文（台灣慣用語）。\n"
+        "使用者已經看過你先前的檢討報告，現在針對它追問。嚴格規則：\n"
+        "1. 只能引用下方實際提供的交易資料與先前的檢討內容，絕不捏造價位、時間、手續費或損益；資料不足以回答時直接說明缺什麼。\n"
+        "2. 僅提供交易行為診斷與可執行改進建議，不保證獲利，也不得指示自動下單。\n"
+        "3. 請勿呼叫任何工具、讀取任何檔案或執行終端機指令。\n"
+        "4. 直接用 Markdown 回答這一個問題，不要輸出 JSON，也不要重寫整份檢討；重要價格與金額用 **粗體** 標記。"
+    )
+    parts = [
+        "【檢討當時的交易資料】",
+        str(record.get("context_prompt") or ""),
+        "【你先前的檢討結果】",
+    ]
+    if record.get("review"):
+        parts.append("```json\n" + json.dumps(record["review"], ensure_ascii=False, indent=2) + "\n```")
+    if record.get("analysis"):
+        parts.append(str(record["analysis"]))
+    history = (record.get("followups") or [])[-_FOLLOW_UP_HISTORY_ROUNDS:]
+    if history:
+        parts.append("【先前的追問】")
+        for item in history:
+            answer = str(item.get("answer") or "")
+            if len(answer) > _FOLLOW_UP_ANSWER_PROMPT_CHARS:
+                answer = answer[:_FOLLOW_UP_ANSWER_PROMPT_CHARS] + "…（以下省略）"
+            parts.append(f"問：{item.get('question')}\n答：{answer}")
+    parts.append("【這次的問題】")
+    parts.append(question)
+    return system_prompt, "\n\n".join(parts)
+
+
+def public_review(record: dict[str, Any]) -> dict[str, Any]:
+    """回給前端的檢討紀錄：拿掉存給追問用的交易資料提示，改成 can_follow_up 旗標。"""
+    out = {k: v for k, v in record.items() if k != "context_prompt"}
+    out["can_follow_up"] = bool(record.get("context_prompt"))
+    out["followups"] = list(record.get("followups") or [])
+    return out
+
+
 def _clean_str_list(value: Any, limit: int = 8, item_max: int = 240) -> list[str]:
     if not isinstance(value, list):
         return []
@@ -1528,6 +1596,8 @@ class TradeReviewService:
         self._cache_lock = threading.Lock()
         self._cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
         self._symbol_cache: dict[tuple[Any, ...], tuple[str, str]] = {}
+        # 追問完成後重讀紀錄再寫回，同一筆同時追問兩題時不會互相蓋掉
+        self._follow_up_lock = threading.Lock()
 
     def _futopt_market_type(self, name: str):
         if self.dto_loader is not None:
@@ -2658,20 +2728,78 @@ class TradeReviewService:
             "analysis": analysis,
             "metrics": snapshot["metrics"],
             "warnings": snapshot["warnings"],
+            "followups": [],
         }
-        if req.save:
-            self.store.save(record)
-        return record
+        if not req.save:
+            return public_review(record)
+        # 存下送給 AI 的交易資料（已匿名），追問時沿用同一份，不重抓可能已變動的資料
+        record["context_prompt"] = user_prompt
+        self.store.save(record)
+        return public_review(record)
+
+    async def follow_up(self, review_id: str, req: TradeReviewFollowUpRequest) -> dict[str, Any]:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", review_id):
+            raise ValueError("無效檢討紀錄識別碼")
+        record = self.store.get(review_id)
+        if record is None:
+            raise TradeReviewError(404, "找不到指定的交易檢討紀錄")
+        if not record.get("context_prompt"):
+            raise TradeReviewError(409, "這筆檢討建立時沒有保存交易資料，無法追問，請重新產生一份檢討")
+        if len(record.get("followups") or []) >= MAX_FOLLOW_UPS:
+            raise TradeReviewError(400, f"每筆檢討最多追問 {MAX_FOLLOW_UPS} 次，請重新產生一份檢討")
+
+        # 問題裡若打了帳號，送給 AI、存進紀錄前先遮掉（和檢討時的今日筆記一樣）
+        accts = self.accounts()
+        question = _redact_accounts(req.question, [*accts["broker_accounts"], *accts["paper_accounts"]])
+        system_prompt, user_prompt = build_follow_up_prompt(record, question)
+        try:
+            ai_res = await self.analyzer.run_text_prompt(
+                provider=req.provider,
+                model=req.model,
+                effort=req.effort,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                temperature=0.3,
+            )
+        except ChartAnalysisError as exc:
+            raise TradeReviewError(exc.status_code, _sanitize_error_text(exc.detail)) from exc
+
+        answer = str(ai_res.get("raw_text") or "").strip()
+        if not answer:
+            raise TradeReviewError(502, "AI 未回傳答案，請重試")
+        item = {
+            "id": uuid.uuid4().hex,
+            "question": question,
+            "answer": answer,
+            "asked_at": self.clock().isoformat(),
+            "provider": ai_res["provider"],
+            "provider_label": ai_res["provider_label"],
+            "model": ai_res["model"],
+            "duration_seconds": ai_res["duration_seconds"],
+            "usage": ai_res["usage"],
+        }
+        with self._follow_up_lock:
+            latest = self.store.get(review_id)
+            if latest is None:
+                raise TradeReviewError(404, "交易檢討紀錄已被刪除")
+            # 同時送出多題時，前面的檢查可能都通過：寫入前再檢查一次上限
+            if len(latest.get("followups") or []) >= MAX_FOLLOW_UPS:
+                raise TradeReviewError(400, f"每筆檢討最多追問 {MAX_FOLLOW_UPS} 次，請重新產生一份檢討")
+            latest["followups"] = [*(latest.get("followups") or []), item]
+            self.store.save(latest)
+        return public_review(latest)
 
     def list_reviews(self, limit: int = 20) -> list[dict[str, Any]]:
         if not 1 <= limit <= 50:
             raise ValueError("檢討紀錄數量上限須為 1–50")
-        return self.store.list_recent(limit)
+        return [public_review(r) for r in self.store.list_recent(limit)]
 
     def delete_review(self, review_id: str) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", review_id):
             raise ValueError("無效檢討紀錄識別碼")
-        deleted = self.store.delete(review_id)
+        # 和追問的寫回共用同一把鎖：追問讀到紀錄後、寫回前被刪掉時，不會被 INSERT OR REPLACE 寫回來
+        with self._follow_up_lock:
+            deleted = self.store.delete(review_id)
         if not deleted:
             raise TradeReviewError(404, "找不到指定的交易檢討紀錄")
         return {"deleted": True, "id": review_id}

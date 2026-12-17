@@ -330,3 +330,30 @@ globalStyle(`.${costFields} input`, {
     minHeight: '1.85rem',
     padding: '0 8px',
 });
+
+// 追問區：每輪問答之間一條分隔線，問題用粗體、答案沿用 markdownBody
+export const followUpItem = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '4px',
+    paddingBottom: vars.space.xs,
+    borderBottom: `1px solid ${vars.color.border}`,
+});
+
+export const followUpQuestion = style({
+    fontSize: '0.8rem',
+    fontWeight: 700,
+    color: vars.color.foreground,
+    whiteSpace: 'pre-wrap',
+});
+
+export const followUpMeta = style({
+    fontSize: '0.68rem',
+    color: vars.color.mutedForeground,
+});
+
+export const followUpChips = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: vars.space.xs,
+});

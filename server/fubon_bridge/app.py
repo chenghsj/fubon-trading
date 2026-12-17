@@ -47,6 +47,7 @@ from .chart_analysis_store import ChartAnalysisRecordCreate, ChartAnalysisRecord
 from .trade_review import (
     DailyTradeSummaryRequest,
     TradeReviewError,
+    TradeReviewFollowUpRequest,
     TradeReviewRequest,
     TradeReviewService,
     TradeReviewStore,
@@ -791,6 +792,10 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     @app.get('/api/v1/ai/trade-reviews')
     def ai_trade_reviews(limit: int = 20):
         return reviewer.list_reviews(limit)
+
+    @app.post('/api/v1/ai/trade-reviews/{review_id}/ask')
+    async def ask_ai_trade_review(review_id: str, body: TradeReviewFollowUpRequest):
+        return await reviewer.follow_up(review_id, body)
 
     @app.delete('/api/v1/ai/trade-reviews/{review_id}')
     def delete_ai_trade_review(review_id: str):

@@ -24,6 +24,7 @@ import { AiProviderOptions } from './ai-provider-options';
 import { FuturesCostFields } from './futures-cost-fields';
 import { useTradeReviewCost } from '../lib/costs';
 import { TerminalDialog } from './terminal-dialog';
+import { TradeReviewFollowUps } from './trade-review-followups';
 import { cn } from '@/lib/utils';
 import {
     CHART_AI_EFFORT_OPTIONS,
@@ -40,6 +41,7 @@ import {
     type ChartAiProvidersResponse,
 } from '../lib/chart-ai';
 import {
+    askTradeReview,
     deleteTradeReview,
     fetchDailyTradeSummary,
     fetchTradeReviewAccounts,
@@ -168,6 +170,10 @@ export interface TradeReviewController {
     history: TradeReviewResponse[];
     loadingHistory: boolean;
     removeHistoryItem: (id: string) => void;
+    asking: boolean;
+    askError: string | null;
+    // 對目前這份檢討追問一題；成功時回傳 true（呼叫端清空輸入框）
+    askQuestion: (question: string) => Promise<boolean>;
 }
 
 export function useTradeReviewController({ active }: { active: boolean }): TradeReviewController {
@@ -200,6 +206,10 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
     const [history, setHistory] = useState<TradeReviewResponse[]>([]);
     const [loadingHistory, setLoadingHistory] = useState(false);
 
+    const [asking, setAsking] = useState(false);
+    const [askError, setAskError] = useState<string | null>(null);
+    const askAbortRef = useRef<AbortController | null>(null);
+
     const summaryAbortRef = useRef<AbortController | null>(null);
     const reviewAbortRef = useRef<AbortController | null>(null);
     const sourceInitializedRef = useRef(false);
@@ -211,6 +221,10 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         summaryAbortRef.current = null;
         reviewAbortRef.current?.abort();
         reviewAbortRef.current = null;
+        askAbortRef.current?.abort();
+        askAbortRef.current = null;
+        setAsking(false);
+        setAskError(null);
         setSnapshot(null);
         setSummaryError(null);
         setAnalyzing(false);
@@ -378,6 +392,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
     useEffect(() => () => {
         summaryAbortRef.current?.abort();
         reviewAbortRef.current?.abort();
+        askAbortRef.current?.abort();
     }, []);
 
     const cancelReview = useCallback(() => {
@@ -385,11 +400,8 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         setAnalyzing(false);
     }, []);
 
-    const runReview = useCallback((overrideProvider?: ChartAiProviderId) => {
-        reviewAbortRef.current?.abort();
-        const controller = new AbortController();
-        reviewAbortRef.current = controller;
-
+    // 引擎、模型、思考強度：檢討與追問都用同一組 AI 設定
+    const resolveAiRequest = useCallback((overrideProvider?: ChartAiProviderId) => {
         const requestedProvider = overrideProvider ?? prefs.provider;
         const concreteProviderId: ChartAiConcreteProviderId | null = requestedProvider === 'auto'
             ? (providersResp?.default_provider ?? null)
@@ -402,6 +414,15 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
             concreteProviderId ? (prefs.modelByProvider[concreteProviderId] ?? '') : '',
             prefs.effort,
         );
+        return { requestedProvider, concreteProviderId, resolved };
+    }, [prefs, providersResp]);
+
+    const runReview = useCallback((overrideProvider?: ChartAiProviderId) => {
+        reviewAbortRef.current?.abort();
+        const controller = new AbortController();
+        reviewAbortRef.current = controller;
+
+        const { requestedProvider, concreteProviderId, resolved } = resolveAiRequest(overrideProvider);
 
         setAnalyzing(true);
         setReviewError(null);
@@ -425,6 +446,11 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         )
             .then((result) => {
                 if (reviewAbortRef.current !== controller) return;
+                // 新的檢討取代畫面上那份：前一份還在跑的追問不再顯示在新的這份上
+                askAbortRef.current?.abort();
+                askAbortRef.current = null;
+                setAsking(false);
+                setAskError(null);
                 setReview(result);
                 setHistory((prev) => [result, ...prev.filter((item) => item.id !== result.id)].slice(0, 20));
                 setAnalyzing(false);
@@ -436,7 +462,44 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 setFailedProvider(concreteProviderId);
                 setAnalyzing(false);
             });
-    }, [cost, date, focus, includeMarketContext, prefs, providersResp, selectedAccount, source, userNotes]);
+    }, [cost, date, focus, includeMarketContext, resolveAiRequest, selectedAccount, source, userNotes]);
+
+    const selectReview = useCallback((item: TradeReviewResponse) => {
+        askAbortRef.current?.abort();
+        askAbortRef.current = null;
+        setAsking(false);
+        setAskError(null);
+        setReview(item);
+    }, []);
+
+    const askQuestion = useCallback(async (question: string): Promise<boolean> => {
+        const trimmed = question.trim();
+        if (!review || !trimmed) return false;
+        askAbortRef.current?.abort();
+        const controller = new AbortController();
+        askAbortRef.current = controller;
+        const { requestedProvider, resolved } = resolveAiRequest();
+        setAsking(true);
+        setAskError(null);
+        try {
+            const updated = await askTradeReview(
+                review.id,
+                { question: trimmed, provider: requestedProvider, model: resolved.model, effort: resolved.effectiveEffort },
+                controller.signal,
+            );
+            if (askAbortRef.current !== controller) return false;
+            setReview((prev) => (prev?.id === updated.id ? updated : prev));
+            setHistory((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+            setAsking(false);
+            return true;
+        } catch (err) {
+            if (askAbortRef.current !== controller) return false;
+            if (err instanceof Error && err.name === 'AbortError') return false;
+            setAskError(err instanceof Error ? err.message : String(err));
+            setAsking(false);
+            return false;
+        }
+    }, [resolveAiRequest, review]);
 
     const removeHistoryItem = useCallback((id: string) => {
         void deleteTradeReview(id)
@@ -475,7 +538,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         summaryError,
         refreshSummary: loadSummary,
         review,
-        selectReview: setReview,
+        selectReview,
         analyzing,
         elapsedSec,
         reviewError,
@@ -485,6 +548,9 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         history,
         loadingHistory,
         removeHistoryItem,
+        asking,
+        askError,
+        askQuestion,
     };
 }
 
@@ -563,6 +629,9 @@ export function TradeReviewView({
         history,
         loadingHistory,
         removeHistoryItem,
+        asking,
+        askError,
+        askQuestion,
     } = controller;
 
     const knownAccountIds = useMemo(() => {
@@ -1382,6 +1451,17 @@ export function TradeReviewView({
                             </div>
                         )}
                     </>
+                )}
+
+                {review && !analyzing && (
+                    <TradeReviewFollowUps
+                        key={review.id}
+                        review={review}
+                        asking={asking}
+                        error={askError}
+                        onAsk={askQuestion}
+                        sanitizeText={sanitizeText}
+                    />
                 )}
 
                 {!analyzing && !review && !reviewError && hasSnapshotActivity(snapshot) && (

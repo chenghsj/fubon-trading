@@ -282,6 +282,29 @@ export interface TradeReviewResponse {
     analysis: string;
     metrics: DailyTradeMetrics;
     warnings: string[];
+    // 有存交易資料、可以追問（舊紀錄或 save=false 時為 false；舊版後端沒有這兩欄）
+    can_follow_up?: boolean;
+    followups?: TradeReviewFollowUp[];
+}
+
+export interface TradeReviewFollowUp {
+    id: string;
+    question: string;
+    answer: string;
+    asked_at: string;
+    provider: ChartAiConcreteProviderId;
+    provider_label: string;
+    model: string;
+    duration_seconds: number;
+}
+
+export const TRADE_REVIEW_MAX_FOLLOW_UPS = 20;
+
+export interface TradeReviewFollowUpPayload {
+    question: string;
+    provider: ChartAiProviderId;
+    model: string;
+    effort: ChartAiEffort;
 }
 
 export interface DailyTradeSummaryRequestPayload {
@@ -359,6 +382,22 @@ export async function requestTradeReview(
     return res.json() as Promise<TradeReviewResponse>;
 }
 
+// 追問一題：回傳加上這輪問答後的整筆檢討紀錄
+export async function askTradeReview(
+    reviewId: string,
+    payload: TradeReviewFollowUpPayload,
+    signal?: AbortSignal,
+): Promise<TradeReviewResponse> {
+    const res = await fetch(`${getApiBase()}/api/v1/ai/trade-reviews/${encodeURIComponent(reviewId)}/ask`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+    });
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res, 'AI 追問失敗'));
+    return res.json() as Promise<TradeReviewResponse>;
+}
+
 export async function fetchTradeReviews(
     limit = 20,
     signal?: AbortSignal,
@@ -415,6 +454,11 @@ export function formatTradeReviewForCopy(result: TradeReviewResponse): string {
     }
     if (result.analysis.trim()) {
         lines.push('', result.analysis.trim());
+    }
+    const followups = result.followups ?? [];
+    if (followups.length > 0) {
+        lines.push('', '## 追問');
+        for (const f of followups) lines.push('', `**問：${f.question}**`, '', f.answer.trim());
     }
     return lines.join('\n');
 }
