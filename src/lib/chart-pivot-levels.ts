@@ -179,16 +179,19 @@ class PivotRenderer implements IPrimitivePaneRenderer {
                     ctx.stroke();
                 }
             });
-            // 最新一天在右緣標價：「上關 39,261」
+            // 最新一天在右緣標價：「上關 39,261」；超出畫面的貼在上下緣並加 ▲／▼，
+            // 才不會以為某一關不存在
             const latest = segments.at(-1)!;
             ctx.setLineDash([]);
             ctx.globalAlpha = 1;
             ctx.font = FONT;
             ctx.textBaseline = 'middle';
             for (const line of LINES) {
-                const y = series.priceToCoordinate(latest.levels[line.key]);
-                if (y === null || y < 8 || y > mediaSize.height - 8) continue;
-                const text = `${line.word} ${style.format(latest.levels[line.key])}`;
+                const raw = series.priceToCoordinate(latest.levels[line.key]);
+                if (raw === null) continue;
+                const above = raw < 8, below = raw > mediaSize.height - 8;
+                const y = Math.min(mediaSize.height - 8, Math.max(8, raw));
+                const text = `${above ? '▲ ' : below ? '▼ ' : ''}${line.word} ${style.format(latest.levels[line.key])}`;
                 const w = ctx.measureText(text).width + 8;
                 const x = mediaSize.width - w - 4;
                 ctx.fillStyle = style.labelBg;
@@ -221,6 +224,7 @@ export class PivotLayer implements ISeriesPrimitive<Time> {
     private readonly _views: PivotPaneView[];
     private _cacheKey = '';
     private _cache: PivotSegment[] = [];
+    private _cacheBars: readonly PivotBar[] | null = null;
 
     constructor(
         style: PivotStyle,
@@ -267,8 +271,10 @@ export class PivotLayer implements ISeriesPrimitive<Time> {
         if (!opts || !bars.length) return [];
         // 三關價只看「已收完」的前一天：K 棒數、頭尾時間沒變就沿用
         const key = `${bars.length}|${bars[0]!.time}|${bars.at(-1)!.time}|${opts.minutes}|${opts.dayEnd}|${opts.hasNight}`;
-        if (key !== this._cacheKey) {
+        // 重新載入歷史會換成新陣列：形狀相同也要重算
+        if (key !== this._cacheKey || bars !== this._cacheBars) {
             this._cacheKey = key;
+            this._cacheBars = bars;
             this._cache = pivotSegments(bars, opts);
         }
         return this._cache;
