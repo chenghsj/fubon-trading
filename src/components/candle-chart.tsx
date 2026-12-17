@@ -71,9 +71,7 @@ import {
 } from '../lib/workspace';
 import {
     chartHasFocus,
-    inOrderLabelArea,
     isTypingTarget,
-    orderLineMayTakePointer,
     orderLockKeyOf,
     useChartDrawings,
     type ChartDrawingsApi,
@@ -85,6 +83,9 @@ import {
     useDrawingsSaveFailed,
 } from '../lib/chart-drawings';
 import { useQuote } from '../hooks/use-stream';
+import { useChartPointer, type ChartPointer } from '../hooks/use-chart-pointer';
+import { useOrderLineDrag } from '../hooks/use-order-line-drag';
+import { pointerOwnerMayClickChart } from '../lib/chart-pointer-owner';
 import {
     colorWithOpacity,
     DEF_BY_TYPE,
@@ -121,9 +122,8 @@ import {
 import { subscribeCustoms } from '../lib/custom-indicators';
 import type { IndicatorPoint } from '../lib/indicators';
 import { setHoverPickedPrice, setPickedPrice } from '../lib/price-sync';
-import { cancelOrder, updateOrderPrice } from '../lib/shioaji';
+import { cancelOrder } from '../lib/shioaji';
 import { canUpdateOrderPrice } from '../lib/odd-lot';
-import { resetEscCancelArm } from '../lib/esc-cancel-arm';
 import { activeCustom, baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
 import { chartGridOptions, nextChartGridStyle, setChartGridStyle, useChartGridStyle } from '../lib/chart-grid-prefs';
 import { THEME_PALETTES } from '../lib/theme-palette';
@@ -660,6 +660,8 @@ export function CandleChart({
     const modeRef = useRef(mode);
     modeRef.current = mode;
     const armedDrawingSequenceRef = useRef<number | null>(null);
+    // 圖表點擊時查這一下按下的指標擁有者（見 useChartPointer）
+    const chartPointerRef = useRef<ChartPointer | null>(null);
     // 武裝時的商品與委託條件：任何一項改變（含外部改變，例如切換版面）就在
     // 同一次 render 解除點價／停損停利，不等 effect（同閃電）
     const tradeKey = `${contract.security_type}:${contract.code}:${conditionKey}`;
@@ -668,6 +670,8 @@ export function CandleChart({
         modeRef.current = next;
         armedTradeKeyRef.current = tradeKey;
         armedDrawingSequenceRef.current = next === 'observe' ? null : drawingsRef.current?.interactionSequence() ?? null;
+        // 武裝是新的授權：之前那一下按下的擁有者與之後的點擊無關
+        chartPointerRef.current?.forgetPress();
         setMode(next);
     };
     if (mode !== 'observe' && mode !== 'alert' && armedTradeKeyRef.current !== tradeKey) {
@@ -783,6 +787,10 @@ export function CandleChart({
         highLowRef.current = highLow;
 
         chart.subscribeClick((param) => {
+            // 這一下按下時的指標擁有者不是點價下單／圖表（畫圖、委託線、武裝中
+            // 按在委託線上）：不下單也不帶入價格
+            const owner = chartPointerRef.current?.takePressOwner() ?? null;
+            if (owner !== null && !pointerOwnerMayClickChart(owner)) return;
             // 第二道防線：畫圖選取／草稿／拖曳／文字／量測均不能進入下單路徑。
             if (drawingsRef.current?.drawingBusy()) return;
             const m = modeRef.current;
@@ -2121,230 +2129,27 @@ export function CandleChart({
         };
     }, [orderKey, themeKey, contract.code, orderLineLock, ordersUnverified]);
 
-    // 畫圖工具武裝中（下方 useChartDrawings 每次 render 更新）。委託線的
-    // 拖曳 effect 宣告在畫圖 hook 之前，靠這個 ref 讀最新狀態
-    const drawingArmedRef = useRef(false);
     const drawingsRef = useRef<ChartDrawingsApi | null>(null);
-    const cancelOrderDragRef = useRef<() => boolean>(() => false);
     const orderDragContext = `${contract.security_type}:${contract.code}:${tf.minutes}:${dayOnly}:${historySeq}:${marketSession}`;
     const orderDragContextRef = useRef(orderDragContext);
     orderDragContextRef.current = orderDragContext;
+    // 拖曳委託線改價（CONTEXT.md「委託線」）；這一下歸不歸它由指標擁有者決定
+    const orderLine = useOrderLineDrag({
+        hostRef,
+        chartRef,
+        seriesRef: candleSeriesRef,
+        workingOrdersRef,
+        orderLinesRef,
+        contractRef,
+        contextRef: orderDragContextRef,
+        drawingsRef,
+        onOrdersChangedRef,
+    });
     // 舊委託線被重建前也要還原／解除拖曳；render 後、effect 前的事件由 context 核對阻擋。
-    useLayoutEffect(() => { cancelOrderDragRef.current(); }, [orderDragContext, orderKey, themeKey, orderLineLock]);
+    useLayoutEffect(() => { orderLine.cancel(); }, [orderLine, orderDragContext, orderKey, themeKey, orderLineLock]);
 
-    // drag an order line to modify its price
-    useEffect(() => {
-        const host = hostRef.current;
-        if (!host) return;
-        let sequence = 0;
-        let dragging: { trade: Trade; line: IPriceLine; price: number; originalPrice: number; sequence: number; drawingSequence: number; context: string } | null =
-            null;
-        // active document listeners — removed on unmount if a drag is live
-        let activeMove: ((e: MouseEvent) => void) | null = null;
-        let activeUp: ((e: MouseEvent) => void) | null = null;
-
-        const releasePointer = () => {
-            if (activeMove) document.removeEventListener('mousemove', activeMove, true);
-            if (activeUp) document.removeEventListener('mouseup', activeUp, true);
-            activeMove = null;
-            activeUp = null;
-            window.removeEventListener('keydown', escape, true);
-            chartRef.current?.applyOptions({ handleScroll: true, handleScale: true });
-            if (host.style.cursor === 'ns-resize') host.style.cursor = '';
-        };
-        const cancel = () => {
-            sequence++;
-            const d = dragging;
-            dragging = null;
-            if (!d) return false;
-            // cleanup 時圖表可能已移除；仍必須釋放 document listeners。
-            try { d.line.applyOptions({ price: d.originalPrice }); } catch { /* series 已釋放 */ }
-            releasePointer();
-            return true;
-        };
-        cancelOrderDragRef.current = cancel;
-        const current = (d: NonNullable<typeof dragging>) => dragging === d && d.sequence === sequence &&
-            d.drawingSequence === drawingsRef.current?.interactionSequence() && d.context === orderDragContextRef.current;
-        const escape = (e: KeyboardEvent) => {
-            if (e.key !== 'Escape' || !dragging) return;
-            drawingsRef.current?.onInteraction();
-            cancel();
-            e.preventDefault();
-            resetEscCancelArm();
-        };
-
-        const yOf = (e: MouseEvent) =>
-            e.clientY - host.getBoundingClientRect().top;
-
-        // includeFixed：連不能改價的線（零股）也算 — 鎖定時「點在線上不下單」要涵蓋圖上每一條委託線
-        const findNear = (y: number, includeFixed = false) => {
-            const height = chartRef.current?.paneSize(0).height;
-            if (typeof height === 'number' && (y < 0 || y >= height)) return null;
-            const series = candleSeriesRef.current;
-            if (!series) return null;
-            // 兩條線很近時抓離游標最近的那條；距離相同取先出現的
-            let best: { trade: Trade; line: IPriceLine; coord: number } | null = null;
-            for (const t of workingOrdersRef.current) {
-                // 零股委託不能改價（#204）：委託線不可拖曳
-                if (!includeFixed && !canUpdateOrderPrice(t.order)) continue;
-                const line = orderLinesRef.current.get(t.order.id);
-                if (!line) continue;
-                const coord = series.priceToCoordinate(line.options().price);
-                if (coord !== null && Math.abs(coord - y) <= 6 &&
-                    (!best || Math.abs(coord - y) < Math.abs(best.coord - y))) {
-                    best = { trade: t, line, coord };
-                }
-            }
-            return best;
-        };
-
-        // 畫圖的浮動工具列／文字框蓋在委託線上時，那一下屬於它們
-        const onOverlay = (e: MouseEvent) =>
-            !!(e.target as HTMLElement | null)?.closest?.('[data-drawing-overlay]');
-
-        // 委託線能不能接手這一下（見 orderLineMayTakePointer）。右側把手
-        // 區＝價格軸上委託線自己的價格標籤（不含繪圖區）
-        const mayTake = (e: MouseEvent) => {
-            const d = drawingsRef.current;
-            const rect = host.getBoundingClientRect();
-            const axis = chartRef.current?.priceScale('right').width() ?? 60;
-            const onLabel = inOrderLabelArea(e.clientX - rect.left, rect.width, axis);
-            // 交易模式武裝中，畫布上的畫圖物件讓出滑鼠給點價下單與鎖定委託線防呆
-            const tradeArmed = modeRef.current !== 'observe';
-            return orderLineMayTakePointer({
-                drawingLabelAtPointer: !tradeArmed && onLabel && (d?.drawingLabelAt(e.clientY) ?? false),
-                drawingArmed: drawingArmedRef.current,
-                defaultPrevented: e.defaultPrevented,
-                // 價格軸上沒有畫圖物件（只畫在繪圖區）；線端的命中容差不算
-                drawingHit: tradeArmed || onLabel ? null : (d?.drawingAt(e) ?? null),
-                drawingBusy: d?.drawingBusy() ?? false,
-                inGrip: onLabel,
-            });
-        };
-
-        const hover = (e: MouseEvent) => {
-            if (dragging || onOverlay(e)) return;
-            // 防拖中、點價武裝中委託線都不能拖：不找線，下面一併清掉改價游標
-            const near = getRiskSettings().orderLineLock || modeRef.current !== 'observe' ? null : findNear(yOf(e));
-            // 武裝畫圖工具、或這個位置歸畫圖物件時委託線不接手，游標交給畫圖
-            if (!near || !mayTake(e)) {
-                if (host.style.cursor === 'ns-resize') host.style.cursor = '';
-                return;
-            }
-            host.style.cursor = 'ns-resize';
-        };
-
-        const down = (e: MouseEvent) => {
-            const locked = getRiskSettings().orderLineLock;
-            const armed = modeRef.current !== 'observe';
-            if (locked && !armed) return;
-            if (e.button !== 0 || onOverlay(e)) return;
-            // 「委託線優先」只在瀏覽模式：武裝畫圖工具時這一下屬於畫圖，
-            // 在委託價附近畫線不能變成改價；別的 handler 已經接手的一下
-            // 也不能同時拖畫圖又送出改價
-            const hit = findNear(yOf(e), locked || armed);
-            if (!hit || !mayTake(e)) return;
-            if (locked || armed) {
-                // 防拖或點價武裝中（CONTEXT.md「點價武裝」）：委託線不能拖，
-                // 按在線上也不穿透成新委託；武裝維持有效（不經 prepareOrderDrag，
-                // 不使武裝作廢）
-                e.preventDefault();
-                e.stopPropagation();
-                return;
-            }
-            // 價格軸把手可接手，但不能與未結束的畫圖拖曳／文字／量測共存。
-            drawingsRef.current?.prepareOrderDrag();
-            e.preventDefault();
-            e.stopPropagation();
-            chartRef.current?.applyOptions({
-                handleScroll: false,
-                handleScale: false,
-            });
-            dragging = {
-                trade: hit.trade,
-                line: hit.line,
-                price: hit.line.options().price,
-                originalPrice: hit.line.options().price,
-                sequence: ++sequence,
-                drawingSequence: drawingsRef.current?.interactionSequence() ?? -1,
-                context: orderDragContextRef.current,
-            };
-            const session = dragging;
-
-            const move = (ev: MouseEvent) => {
-                const series = candleSeriesRef.current;
-                if (!series || dragging !== session) return;
-                if (!current(session)) { cancel(); return; }
-                const raw = series.coordinateToPrice(yOf(ev));
-                if (raw === null) return;
-                const np = roundToTick(contractRef.current, Number(raw));
-                // 拖出圖外會外推到 0 以下：保留上一個有效價
-                if (!(np > 0)) return;
-                dragging.price = np;
-                dragging.line.applyOptions({ price: np });
-            };
-            const up = (ev: MouseEvent) => {
-                // 遲到的舊 mouseup 不得接手新拖曳，更不能送出舊的改價。
-                if (dragging !== session) return;
-                if (!current(session)) { cancel(); return; }
-                // 在主窗格外放開視為取消（host 還含副圖與時間軸）：窗格外的價格
-                // 是外推的，送出可能遠離市價而成交。
-                const rect = (chartRef.current?.panes()[0]?.getHTMLElement() ?? host).getBoundingClientRect();
-                if (ev.clientX < rect.left || ev.clientX > rect.right || ev.clientY < rect.top || ev.clientY > rect.bottom) {
-                    cancel();
-                    return;
-                }
-                releasePointer();
-                const d = dragging;
-                dragging = null;
-                sequence++;
-                if (!d) return;
-                const orig =
-                    d.trade.status.modified_price || d.trade.order.price;
-                if (d.price === orig) return;
-                updateOrderPrice(d.trade.order.id, d.price)
-                    .then(() => {
-                        notify({
-                            kind: 'ok',
-                            title: '✏️ 改價已送出',
-                            body: `${d.trade.contract.code} ${fmtPrice(orig)} → ${fmtPrice(d.price)}`,
-                        });
-                        onOrdersChangedRef.current?.();
-                    })
-                    .catch((err) => {
-                        // 失敗時委託價沒變，orderKey 不變，畫線 effect 不會重跑。
-                        if (orderLinesRef.current.get(d.trade.order.id) === d.line) {
-                            // 正在拖同一條線：只改取消時的還原目標，不搶游標下的線。
-                            if (dragging?.line === d.line) dragging.originalPrice = orig;
-                            else try { d.line.applyOptions({ price: orig }); } catch { /* series 已釋放 */ }
-                        }
-                        reportOrderError('改價', err, notify);
-                        onOrdersChangedRef.current?.();
-                    });
-            };
-            document.addEventListener('mousemove', move, true);
-            document.addEventListener('mouseup', up, true);
-            activeMove = move;
-            activeUp = up;
-            window.addEventListener('keydown', escape, true);
-        };
-
-        host.addEventListener('mousedown', down, true); // capture: beat chart pan
-        host.addEventListener('mousemove', hover, true);
-        return () => {
-            cancel();
-            cancelOrderDragRef.current = () => false;
-            host.removeEventListener('mousedown', down, true);
-            host.removeEventListener('mousemove', hover, true);
-            window.removeEventListener('keydown', escape, true);
-        };
-    }, []);
-
-    // 畫圖工具（issue #122 二／三）。宣告位置有兩個前提（同一個元件的
-    // effect 依宣告順序執行）：
-    // - 在建立圖表的 effect 之後 — 掛 primitive 時 candleSeriesRef 才有值
-    // - 在委託線拖曳的 effect 之後 — host 上的 mousedown／mousemove 由
-    //   委託線先處理：真實委託優先於畫圖物件，游標也由它先決定
+    // 畫圖工具（issue #122 二／三）。宣告在建立圖表的 effect 之後（同一個
+    // 元件的 effect 依宣告順序執行）— 掛 primitive 時 candleSeriesRef 才有值
     const barTimesRef = useRef<number[]>([]);
     useEffect(() => {
         barTimesRef.current = barsRef.current.map((b) => b.time);
@@ -2365,7 +2170,7 @@ export function CandleChart({
                 armedDrawingSequenceRef.current = null;
                 setMode('observe');
             }
-            return cancelOrderDragRef.current();
+            return orderLine.cancel();
         },
         onEnterDrawingMode: () => {
             modeRef.current = 'observe';
@@ -2378,8 +2183,15 @@ export function CandleChart({
         pnlPerPoint: drawingPnlPerPoint(contract, orderMarket, orderSettings),
         chartBackground: colors.labelBg,
     });
-    drawingArmedRef.current = drawings.tool !== null;
     drawingsRef.current = drawings;
+    // K 線圖滑鼠的唯一入口：依指標擁有者分派給委託線、畫圖、點價下單或圖表
+    const chartPointer = useChartPointer({
+        hostRef,
+        drawings: () => drawingsRef.current?.pointer ?? null,
+        orderLine: () => orderLine,
+        tradeArmed: () => modeRef.current !== 'observe',
+    });
+    chartPointerRef.current = chartPointer;
 
     // 畫圖存不進 localStorage（配額滿）— 畫面上的物件還在，但關掉就沒了。
     // 多張圖同時訂閱，notice 只由第一張拿到的圖發出
