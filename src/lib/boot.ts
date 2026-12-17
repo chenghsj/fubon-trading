@@ -591,6 +591,11 @@ export function subscribeTradeReports(): Promise<void> {
         });
     }
     if (tradeSubscriptionInFlight) return tradeSubscriptionInFlight;
+    // Boot can start this before the first /info answer. Learning the mode
+    // then bumps the mode version and discards the check, but the mode
+    // listener above queues a recheck that owns the outcome: not a failure.
+    const modeKnownAtStart = typeof knownServerInfo()?.simulation === 'boolean';
+    const versionAtStart = getServerModeVersion();
     const run = (async () => {
         try {
             const accounts = await loadAccountsShared();
@@ -610,7 +615,10 @@ export function subscribeTradeReports(): Promise<void> {
                 if (!subscribed) await subscribeTradeEvents(current);
             }
         } catch (error) {
-            notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });
+            const supersededByFirstMode = !modeKnownAtStart
+                && getServerModeVersion() !== versionAtStart
+                && typeof knownServerInfo()?.simulation === 'boolean';
+            if (!supersededByFirstMode) notify({ kind: 'err', title: '委託回報訂閱失敗', body: '資料可能過期；請使用委託分頁右側的更新圖示重試。' });
             throw error;
         }
     })();
