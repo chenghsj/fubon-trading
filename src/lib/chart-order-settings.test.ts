@@ -46,9 +46,9 @@ describe('chart order settings', () => {
     });
 
     it('maps to the order and trigger parameters that are actually sent', () => {
-        expect(chartPlaceOptions(normalizeChartOrder({ lot: 'IntradayOdd' }, 'S'), 'S')).toEqual({ orderLot: 'IntradayOdd' });
-        expect(chartPlaceOptions(normalizeChartOrder({ orderType: 'IOC' }, 'S'), 'S')).toEqual({ orderType: 'IOC' });
-        expect(chartPlaceOptions(normalizeChartOrder({ octype: 'New', orderType: 'FOK' }, 'F'), 'F')).toEqual({ orderType: 'FOK', ocType: 'New' });
+        expect(chartPlaceOptions(normalizeChartOrder({ lot: 'IntradayOdd' }, 'S'), 'S', 'Sell')).toEqual({ orderLot: 'IntradayOdd' });
+        expect(chartPlaceOptions(normalizeChartOrder({ orderType: 'IOC' }, 'S'), 'S', 'Sell')).toEqual({ orderType: 'IOC' });
+        expect(chartPlaceOptions(normalizeChartOrder({ octype: 'New', orderType: 'FOK' }, 'F'), 'F', 'Sell')).toEqual({ orderType: 'FOK', ocType: 'New' });
         expect(chartTriggerFields(normalizeChartOrder({ lot: 'IntradayOdd' }, 'S'), 'S')).toEqual({ orderLot: 'IntradayOdd' });
         expect(chartTriggerFields(normalizeChartOrder({ octype: 'Cover' }, 'F'), 'F')).toEqual({ octype: 'Cover' });
         expect(chartTriggerFields(normalizeChartOrder({}, 'S'), 'S')).toEqual({});
@@ -79,7 +79,7 @@ describe('chart order credit and day-trade conditions', () => {
         const odd = normalizeChartOrder({ lot: 'IntradayOdd', orderType: 'IOC', credit: { cond: 'MarginTrading', daytradeShort: false } }, 'S');
         expect(odd.orderType).toBe('IOC');
         expect(chartEffective(odd, 'S')).toEqual({ orderType: 'ROD', octype: undefined, credit: { cond: 'Cash', daytradeShort: false } });
-        expect(chartPlaceOptions(odd, 'S')).toEqual({ orderLot: 'IntradayOdd' });
+        expect(chartPlaceOptions(odd, 'S', 'Sell')).toEqual({ orderLot: 'IntradayOdd' });
         const back = normalizeChartOrder({ ...odd, lot: 'Common' }, 'S');
         expect(chartEffective(back, 'S')).toEqual({ orderType: 'IOC', octype: undefined, credit: { cond: 'MarginTrading', daytradeShort: false } });
     });
@@ -88,7 +88,7 @@ describe('chart order credit and day-trade conditions', () => {
         expect(OCTYPES.map(o => o.value)).toEqual(['Auto', 'New', 'Cover', 'DayTrade']);
         const dt = normalizeChartOrder({ octype: 'DayTrade' }, 'F');
         expect(dt.octype).toBe('DayTrade');
-        expect(chartPlaceOptions(dt, 'F')).toEqual({ ocType: 'DayTrade' });
+        expect(chartPlaceOptions(dt, 'F', 'Sell')).toEqual({ ocType: 'DayTrade' });
         expect(chartTriggerFields(dt, 'F')).toEqual({ octype: 'DayTrade' });
         expect(chartOrderChipLabel(dt, 'F')).toBe('1 口·當沖');
     });
@@ -103,10 +103,12 @@ describe('chart order credit and day-trade conditions', () => {
     });
 
     it('sends the credit condition with 點價 orders (整股 only)', () => {
-        expect(chartPlaceOptions(normalizeChartOrder({ credit: { cond: 'MarginTrading', daytradeShort: false } }, 'S'), 'S'))
+        expect(chartPlaceOptions(normalizeChartOrder({ credit: { cond: 'MarginTrading', daytradeShort: false } }, 'S'), 'S', 'Sell'))
             .toEqual({ orderCond: 'MarginTrading' });
-        expect(chartPlaceOptions(normalizeChartOrder({ credit: { cond: 'Cash', daytradeShort: true }, orderType: 'IOC' }, 'S'), 'S'))
+        expect(chartPlaceOptions(normalizeChartOrder({ credit: { cond: 'Cash', daytradeShort: true }, orderType: 'IOC' }, 'S'), 'S', 'Sell'))
             .toEqual({ orderType: 'IOC', daytradeShort: true });
+        // 現沖的買進是現股回補，不帶當沖先賣
+        expect(chartPlaceOptions(normalizeChartOrder({ credit: { cond: 'Cash', daytradeShort: true } }, 'S'), 'S', 'Buy')).toEqual({});
         // 停損停利不帶信用條件（觸價單只送現股）
         expect(chartTriggerFields(normalizeChartOrder({ credit: { cond: 'MarginTrading', daytradeShort: false } }, 'S'), 'S')).toEqual({});
     });

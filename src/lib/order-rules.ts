@@ -68,20 +68,27 @@ const problem = (rule: OrderRule, message: string): OrderRuleProblem => ({ rule,
 
 const isFutures = (c: { security_type?: string | null }) => c.security_type === 'FUT' || c.security_type === 'OPT';
 
-// 台北日期（YYYYMMDD）；update_date 有 2026-09-24 與 2026/09/24 兩種寫法
-const taipeiDay = (now: Date) => new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10).replace(/-/g, '');
+// 台北時間；update_date 有 2026-09-24 與 2026/09/24 兩種寫法
+const taipei = (now: Date) => new Date(now.getTime() + 8 * 3600_000);
 const dayOf = (v: string | undefined) => (v ?? '').replace(/\D/g, '').slice(0, 8);
+const fx = (v: number) => Math.round(v * 10_000);
 
 /**
- * 今天的漲跌停價；不知道就回 null（不擋）。只用在現貨：合約快取不會過期，
- * App 開過夜會留著昨天的漲跌停；期貨夜盤的漲跌停屬於哪一天也不明確。
+ * 今天的漲跌停價；不確定就回 null（不擋）。只在確定是今天盤中的資料時用：
+ * - 只用一般股票（4 碼）：期貨夜盤歸屬不明；ETF（可能含國外成分、無漲跌幅）
+ *   與權證的漲跌停由交易所另算，不拿來擋
+ * - 只在平日 08:30–13:30（台北）：盤後、週末送的是下一個交易日的預約單，
+ *   漲跌停會換；合約快取不會過期，富邦的 update_date 是抓取日不是資料日
  */
 function todaysLimits(c: RuleContract, now: Date): { up: number; down: number } | null {
-    if (isFutures(c)) return null;
+    if (isFutures(c) || isWarrantContract(c) || !/^\d{4}$/.test(c.code) || c.code.startsWith('00')) return null;
     const up = Number(c.limit_up);
     const down = Number(c.limit_down);
     if (!(up > 0) || !(down > 0) || up < down) return null;
-    if (dayOf(c.update_date) !== taipeiDay(now)) return null;
+    const t = taipei(now);
+    const minutes = t.getUTCHours() * 60 + t.getUTCMinutes();
+    if (t.getUTCDay() === 0 || t.getUTCDay() === 6 || minutes < 8 * 60 + 30 || minutes > 13 * 60 + 30) return null;
+    if (dayOf(c.update_date) !== t.toISOString().slice(0, 10).replace(/-/g, '')) return null;
     return { up, down };
 }
 
@@ -94,7 +101,7 @@ function priceProblem(c: RuleContract, price: number, now: Date): OrderRuleProbl
             : `價格 ${fmtPrice(price)} 不在跳動檔位上（此價位每檔 ${fmtPrice(tick)}），未送出`);
     }
     const limits = todaysLimits(c, now);
-    if (limits && (price > limits.up || price < limits.down)) {
+    if (limits && (fx(price) > fx(limits.up) || fx(price) < fx(limits.down))) {
         return problem('outsideLimit', `價格 ${fmtPrice(price)} 超出今日漲跌停（${fmtPrice(limits.down)}～${fmtPrice(limits.up)}），未送出`);
     }
     return null;

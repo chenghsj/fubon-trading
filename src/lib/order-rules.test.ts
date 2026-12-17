@@ -48,6 +48,8 @@ describe('下單規則：一筆下單意圖能不能送出', () => {
         ['超出今日漲停', stk, lmt(1105), shioaji, 'outsideLimit'],
         ['低於今日跌停', stk, lmt(895), shioaji, 'outsideLimit'],
         ['漲跌停是昨天的資料：不擋', { ...stk, update_date: '2026-12-16' }, lmt(1105), shioaji, null],
+        ['剛好在漲停（浮點誤差）：可送', { ...stk, limit_up: 1100.0000000001 }, lmt(1100), shioaji, null],
+        ['ETF 不以漲跌停擋（可能含國外成分）', { ...etf, limit_up: 190 }, lmt(200), shioaji, null],
         ['漲跌停未知（0）：不擋', { ...stk, limit_up: 0, limit_down: 0 }, lmt(1105), shioaji, null],
         ['期貨不以漲跌停擋（夜盤歸屬不明）', { ...fut, limit_up: 100, limit_down: 50, update_date: TODAY }, lmt(23001), shioaji, null],
         ['限價沒有價格', stk, { ...lmt(0), price: null }, shioaji, 'limitPrice'],
@@ -79,6 +81,13 @@ describe('下單規則：一筆下單意圖能不能送出', () => {
     ];
     it.each(cases)('%s', (_name, c, intent, info, rule) => {
         expect(ruleOf(c, intent, info)).toBe(rule);
+    });
+
+    it('盤後、週末是下一個交易日的預約單：不以今天的漲跌停擋', () => {
+        const evening = new Date('2026-12-17T10:00:00Z'); // 18:00 台北
+        const saturday = new Date('2026-12-19T02:00:00Z'); // 週六 10:00，富邦 update_date 是抓取日
+        expect(checkOrder(asContract(stk), lmt(1105), shioaji, evening)).toBeNull();
+        expect(checkOrder(asContract({ ...stk, update_date: '2026-12-19' }), lmt(1105), shioaji, saturday)).toBeNull();
     });
 
     it('每個問題都附完整說明', () => {
