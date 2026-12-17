@@ -23,6 +23,7 @@ from fubon_bridge.research import ResearchStore
 from fubon_bridge.trade_review import (
     DailyTradeSummaryRequest,
     TradeReviewError,
+    TradeReviewFollowUpRequest,
     TradeReviewRequest,
     TradeReviewService,
     TradeReviewStore,
@@ -38,6 +39,7 @@ from fubon_bridge.trade_review import (
     _load_future_products,
     _match_bar_index,
     _multi_day_sort_key,
+    build_follow_up_prompt,
     build_trade_review_prompt,
     extract_trade_review_response,
     match_futopt_range_pnl,
@@ -1465,3 +1467,84 @@ def test_fill_datetime_from_date_and_time():
     at = _fill_datetime({"date": "2026-12-15", "time": "00:30:15"}, date(2026, 12, 14))
     assert at == datetime(2026, 12, 15, 0, 30, 15, tzinfo=TAIPEI)
     assert _fill_datetime({"time": ""}, date(2026, 12, 14)) is None
+
+
+def test_follow_up_questions_reuse_stored_context_and_persist(monkeypatch, tmp_path):
+    broker, write_guard = _build_paper_broker_with_readonly_sdk(monkeypatch)
+    analyzer = ChartAnalyzer(binary_finder=lambda _n, _e: None)
+    calls: list[dict] = []
+    replies = iter([
+        "```json\n" + json.dumps({"grade": "B", "verdict": "穩健", "action_items": ["位階過高不追空"]}, ensure_ascii=False) + "\n```",
+        "09:00 那筆位階 **85%**，屬於追高。",
+        "第二題的答案。",
+    ])
+
+    async def fake_run(**kwargs):
+        calls.append(kwargs)
+        return {"provider": "claude", "provider_label": "Claude CLI", "model": "m", "duration_seconds": 1.0,
+                "usage": None, "raw_text": next(replies)}
+
+    monkeypatch.setattr(analyzer, "run_text_prompt", fake_run)
+    research = ResearchStore(tmp_path / "research.db")
+    store = TradeReviewStore(research)
+    service = TradeReviewService(broker, analyzer, store, clock=lambda: NOW_AT)
+    app = create_app(
+        Config(mode="demo"),
+        research_store=research,
+        passkey_store=PasskeyStore(tmp_path / "passkeys.db"),
+        chart_analyzer=analyzer,
+        trade_reviewer=service,
+    )
+
+    with TestClient(app) as client:
+        ask_url = "/api/v1/ai/trade-reviews/{}/ask"
+        assert client.post(ask_url.format("abcd12345"), json={"question": "x"}).status_code == 401
+        auth = {"Authorization": f"Bearer {app.state.session.issue()}"}
+
+        created = client.post("/api/v1/ai/trade-review", headers=auth, json={"source": "broker", "provider": "claude"}).json()
+        # 送給 AI 的交易資料存在紀錄裡，但不回給前端
+        assert "context_prompt" not in created
+        assert created["can_follow_up"] is True and created["followups"] == []
+        review_prompt = calls[0]["user_prompt"]
+
+        res = client.post(ask_url.format(created["id"]), headers=auth, json={"question": "  09:00 那筆算追高嗎？ ", "provider": "claude"})
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert "context_prompt" not in body
+        assert [f["question"] for f in body["followups"]] == ["09:00 那筆算追高嗎？"]
+        assert "**85%**" in body["followups"][0]["answer"]
+        # 追問沿用同一份交易資料與先前的檢討，且不要求 JSON
+        assert review_prompt in calls[1]["user_prompt"]
+        assert "位階過高不追空" in calls[1]["user_prompt"]
+        assert calls[1]["user_prompt"].endswith("09:00 那筆算追高嗎？")
+        assert "不要輸出 JSON" in calls[1]["system_prompt"]
+
+        client.post(ask_url.format(created["id"]), headers=auth, json={"question": "第二題"})
+        # 第二輪帶入第一輪問答
+        assert "問：09:00 那筆算追高嗎？" in calls[2]["user_prompt"]
+        listed = client.get("/api/v1/ai/trade-reviews", headers=auth).json()
+        assert [f["question"] for f in listed[0]["followups"]] == ["09:00 那筆算追高嗎？", "第二題"]
+        assert "context_prompt" not in listed[0]
+
+        assert client.post(ask_url.format("missing12345"), headers=auth, json={"question": "x"}).status_code == 404
+        assert client.post(ask_url.format(created["id"]), headers=auth, json={"question": "   "}).status_code in (400, 422)
+
+    # 沒存交易資料的舊紀錄不能追問
+    store.save({"id": "legacy12345", "date": "2026-12-14", "source": "broker", "account_scope": "all",
+                "focus": "comprehensive", "generated_at": NOW_AT.isoformat(), "review": None, "analysis": "舊"})
+    with pytest.raises(TradeReviewError) as exc:
+        asyncio.run(service.follow_up("legacy12345", TradeReviewFollowUpRequest(question="x")))
+    assert exc.value.status_code == 409
+    write_guard.assert_not_called()
+
+
+def test_follow_up_prompt_trims_old_rounds_and_long_answers():
+    record = {
+        "context_prompt": "資料",
+        "review": None,
+        "analysis": "檢討",
+        "followups": [{"question": f"Q{i}", "answer": "A" * 5000 if i == 9 else f"A{i}"} for i in range(10)],
+    }
+    _, user = build_follow_up_prompt(record, "新問題")
+    assert "問：Q3" not in user and "問：Q4" in user
+    assert "…（以下省略）" in user

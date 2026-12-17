@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
     requestReview: vi.fn(),
     fetchReviews: vi.fn(),
     deleteReview: vi.fn(),
+    askReview: vi.fn(),
 }));
 
 vi.mock('../lib/chart-ai', async (importOriginal) => {
@@ -37,6 +38,7 @@ vi.mock('../lib/trade-review', async (importOriginal) => {
         requestTradeReview: (...args: unknown[]) => mocks.requestReview(...args),
         fetchTradeReviews: (...args: unknown[]) => mocks.fetchReviews(...args),
         deleteTradeReview: (...args: unknown[]) => mocks.deleteReview(...args),
+        askTradeReview: (...args: unknown[]) => mocks.askReview(...args),
     };
 });
 
@@ -259,6 +261,7 @@ beforeEach(() => {
     mocks.requestReview.mockReset().mockResolvedValue(reviewFixture);
     mocks.fetchReviews.mockReset().mockResolvedValue([]);
     mocks.deleteReview.mockReset().mockResolvedValue({ deleted: true, id: reviewFixture.id });
+    mocks.askReview.mockReset();
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     Element.prototype.scrollIntoView = vi.fn();
     Element.prototype.hasPointerCapture = () => false;
@@ -311,6 +314,45 @@ describe('TradeReviewWorkspace', () => {
         await user.click(screen.getByRole('button', { name: /歷史檢討紀錄 \(1\)/ }));
         await user.click(screen.getByRole('button', { name: '刪除檢討紀錄' }));
         await waitFor(() => expect(mocks.deleteReview).toHaveBeenCalledWith(reviewFixture.id));
+    });
+
+    it('asks follow-up questions about a saved review and keeps the thread', async () => {
+        const user = userEvent.setup();
+        const answered: TradeReviewResponse = {
+            ...reviewFixture,
+            can_follow_up: true,
+            followups: [{
+                id: 'fu1', question: '09:00 那筆算追高嗎？', answer: '不算，位階 **40%**。',
+                asked_at: '2026-12-14T14:30:00+08:00', provider: 'agy', provider_label: 'AGY (Antigravity CLI)',
+                model: 'gemini-4-neon-low', duration_seconds: 2,
+            }],
+        };
+        mocks.requestReview.mockResolvedValue({ ...reviewFixture, can_follow_up: true, followups: [] });
+        mocks.askReview.mockResolvedValue(answered);
+        render(<TradeReviewWorkspace active={true} />);
+        await screen.findByTestId('trade-review-kpis');
+        await user.click(screen.getByRole('button', { name: '開始 AI 檢討' }));
+        await screen.findByTestId('trade-review-verdict');
+
+        const input = screen.getByRole('textbox', { name: '追問問題' });
+        await user.type(input, '09:00 那筆算追高嗎？{Enter}');
+        await waitFor(() => expect(mocks.askReview).toHaveBeenCalledTimes(1));
+        const [id, payload] = mocks.askReview.mock.calls[0];
+        expect(id).toBe(reviewFixture.id);
+        expect(payload).toMatchObject({ question: '09:00 那筆算追高嗎？', provider: expect.any(String) });
+        expect(await screen.findByText('問：09:00 那筆算追高嗎？')).toBeDefined();
+        expect(screen.getByText('40%')).toBeDefined();
+        expect((screen.getByRole('textbox', { name: '追問問題' }) as HTMLInputElement).value).toBe('');
+    });
+
+    it('explains why an old review without stored data cannot be followed up', async () => {
+        const user = userEvent.setup();
+        render(<TradeReviewWorkspace active={true} />);
+        await screen.findByTestId('trade-review-kpis');
+        await user.click(screen.getByRole('button', { name: '開始 AI 檢討' }));
+        await screen.findByTestId('trade-review-verdict');
+        expect(screen.getByText(/沒有保存交易資料，無法追問/)).toBeDefined();
+        expect(screen.queryByRole('textbox', { name: '追問問題' })).toBeNull();
     });
 
     it('masks account IDs and money amounts when privacy mode and privacy money are enabled', async () => {
