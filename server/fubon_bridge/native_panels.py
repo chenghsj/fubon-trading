@@ -508,6 +508,10 @@ class NativePanels:
         budget: dict[str, Any] = {'extra_calls': 14, 'deadline': time.monotonic() + 18.0}
         incomplete_warning = False
 
+        # Fubon stamps a night session with its opening day, even fills after midnight.
+        # Those 00:00–05:00 fills happened on q.start, so read night batches from the day before.
+        night_start = q.start - timedelta(days=1)
+
         sdk = self.broker.sdk
         day_mkt = self._constant('FutOptMarketType', 'Future')
         night_mkt = self._constant('FutOptMarketType', 'FutureNight')
@@ -544,17 +548,17 @@ class NativePanels:
         if include_active_night:
             try:
                 night_raw, night_warn = self._fetch_futopt_fills_complete(
-                    sdk, account, night_mkt, q.start, effective_end, budget=budget
+                    sdk, account, night_mkt, night_start, effective_end, budget=budget
                 )
             except ValueError:
                 effective_end = q.end
                 include_active_night = False
                 night_raw, night_warn = self._fetch_futopt_fills_complete(
-                    sdk, account, night_mkt, q.start, q.end, budget=budget
+                    sdk, account, night_mkt, night_start, q.end, budget=budget
                 )
         else:
             night_raw, night_warn = self._fetch_futopt_fills_complete(
-                sdk, account, night_mkt, q.start, q.end, budget=budget
+                sdk, account, night_mkt, night_start, q.end, budget=budget
             )
         incomplete_warning = incomplete_warning or night_warn
 
@@ -579,15 +583,15 @@ class NativePanels:
             if include_active_night:
                 try:
                     opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
-                        sdk, account, opt_night_mkt, q.start, effective_end, budget=budget
+                        sdk, account, opt_night_mkt, night_start, effective_end, budget=budget
                     )
                 except ValueError:
                     opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
-                        sdk, account, opt_night_mkt, q.start, q.end, budget=budget
+                        sdk, account, opt_night_mkt, night_start, q.end, budget=budget
                     )
             else:
                 opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
-                    sdk, account, opt_night_mkt, q.start, q.end, budget=budget
+                    sdk, account, opt_night_mkt, night_start, q.end, budget=budget
                 )
             incomplete_warning = incomplete_warning or opt_night_warn
 
@@ -704,8 +708,18 @@ class NativePanels:
                     skipped_invalid_count += 1
                     continue
                 rec_date = _parse_date_opt(row.get('date'))
-                if rec_date is not None and (rec_date < (lookback_start if lookback else q.start) or rec_date > batch_end):
-                    continue
+                time_str = _extract_hms(row.get('filled_time') or row.get('time') or '')
+                actual_date = _actual_futopt_fill_date(rec_date, session_name, time_str)
+                if rec_date is not None:
+                    if rec_date > batch_end or rec_date < (lookback_start if lookback else night_start):
+                        continue
+                    # Both ends follow when the fill happened (Taipei time), so a post-midnight
+                    # night fill is in the range or in the look-back, never both.
+                    happened = actual_date or rec_date
+                    if happened > batch_end:
+                        continue
+                    if (happened >= q.start) == lookback:
+                        continue
                 if row.get('symbol_leg2'):
                     skipped_spread_count += not lookback
                     continue
@@ -719,8 +733,6 @@ class NativePanels:
                 raw_filled_no = str(row.get('filled_no') or '').strip()
                 filled_no = '' if not raw_filled_no or not raw_filled_no.strip('0') else raw_filled_no
                 order_no = str(row.get('order_no') or '').strip()
-                time_str = _extract_hms(row.get('filled_time') or row.get('time') or '')
-                actual_date = _actual_futopt_fill_date(rec_date, session_name, time_str)
                 date_iso = actual_date.isoformat() if actual_date else q.start.isoformat()
                 side = str(row.get('buy_sell') or '')
                 dkey = (
