@@ -257,7 +257,8 @@ export function checkTriggerOrder(
         priceType: limit ? 'LMT' : send.type,
         price: knownPrice,
         quantity: t.quantity,
-        orderType: limit ? (t.group && t.ocoMode === 'fill' ? 'IOC' : 'ROD') : 'IOC',
+        // 零股一律限價 ROD（二擇一的「成交量」模式也是）；整股的「成交量」模式送 IOC
+        orderType: limit ? (!odd && t.group && t.ocoMode === 'fill' ? 'IOC' : 'ROD') : 'IOC',
         ...(isFutures(contract) ? { ocType: t.octype ?? 'Auto' } : { orderLot: t.orderLot ?? 'Common' }),
         ...(t.orderCond ? { orderCond: t.orderCond } : {}),
         ...(t.daytradeShort ? { daytradeShort: true } : {}),

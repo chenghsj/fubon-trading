@@ -898,7 +898,9 @@ function withContext(t: NewTrigger, contract?: ContractBase, account?: Account):
     if (warrant) return warrant;
     // 觸價單自己的信用規則（停損停利只以現股出場、不收借券）有更具體的說明：
     // 那些由建立流程的 storedCreditProblem 回報
-    const rule = triggerCreditProblem(t) ? null : checkTriggerOrder(contract, t, knownServerInfo());
+    // 新的觸價單此時還沒綁帳戶：以商品市場的帳戶類別判斷
+    const rule = triggerCreditProblem({ ...t, account: { account_type: futures ? 'F' : 'S' } as AccountRef })
+        ? null : checkTriggerOrder(contract, t, knownServerInfo());
     if (rule) return `${rule.message}，觸價單未建立`;
     const s = getAccountState();
     const selected = account

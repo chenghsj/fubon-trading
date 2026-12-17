@@ -26,6 +26,9 @@ describe('觸價單建立時以下單規則檢查觸發後要送的單', () => {
         expect(check({ ...base, daytradeShort: true }, fubon)).toContain('富邦');
         expect(check(base, fubon)).toBeNull();
     });
+    it('零股的二擇一「成交量」模式仍以限價 ROD 送出，建立時不擋', () => {
+        expect(check({ ...base, orderLot: 'IntradayOdd', quantity: 300, group: 'g', ocoMode: 'fill' })).toBeNull();
+    });
     it('到價警示不檢查', () => {
         expect(check({ ...base, kind: 'alert', price: 950.5, send: { type: 'LMT', ticks: 0 } })).toBeNull();
     });

@@ -43,6 +43,7 @@ const msToTaipeiMidnight = (now = Date.now()) => 86_400_000 - ((now + TAIPEI_OFF
 
 type ContractKey = Pick<ContractBase, 'code' | 'security_type' | 'exchange'>;
 const cache = new Map<string, Promise<CreditEnquire | undefined>>();
+export const CREDIT_ENQUIRE_TIMEOUT_MS = 5_000;
 
 /** 當日快取的 credit_enquire（同一檔同一天同一伺服器只查一次；失敗會 reject 且不快取）。 */
 /** 快取鍵：伺服器＋交易所＋代碼＋台北日期（任何一個變了就要重查） */
@@ -57,8 +58,9 @@ export function loadCreditEnquire(contract: ContractKey, opts?: { fresh?: boolea
     if (hit) return hit;
     const p = apiPost<CreditEnquire[]>('/api/v1/data/credit_enquire', {
         contracts: [{ security_type: contract.security_type, exchange: contract.exchange, code: contract.code }],
+    // 送單流程會等這個查詢：逾時當作無法確認（不擋、不快取），不讓委託卡住
     // 只採用這一檔的回覆：沒有對應的列＝無法確認（不拿別檔的 0 來擋）
-    }).then(rows => (Array.isArray(rows) ? rows.find(r => r?.stock_id === contract.code) : undefined));
+    }, { timeoutMs: CREDIT_ENQUIRE_TIMEOUT_MS }).then(rows => (Array.isArray(rows) ? rows.find(r => r?.stock_id === contract.code) : undefined));
     cache.set(key, p);
     p.catch(() => { if (cache.get(key) === p) cache.delete(key); });
     // 重新查到的結果通知畫面（例如點擊時重查發現額度已恢復）

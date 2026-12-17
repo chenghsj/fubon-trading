@@ -90,6 +90,22 @@ it('確認之後不用快取再查一次：確認期間變成 0 就不送', asyn
     expect(m.stock).not.toHaveBeenCalled();
 });
 
+it('沒有確認視窗（觸價單觸發）：確認後不再重查', async () => {
+    await placeQuickOrder(stock, 'Buy', 100, 1, { account, orderCond: 'MarginTrading', source: 'system' });
+    expect(m.confirm).not.toHaveBeenCalled();
+    expect(m.post).toHaveBeenCalledOnce();
+    expect(m.sent).toBe(1);
+});
+
+it('查詢逾時當作無法確認：不擋', async () => {
+    m.post.mockImplementation(async (_p: string, _b: unknown, o?: { timeoutMs?: number }) => {
+        expect(o?.timeoutMs).toBeGreaterThan(0);
+        throw new Error('timeout');
+    });
+    await placeQuickOrder(stock, 'Buy', 100, 1, { account, orderCond: 'MarginTrading' });
+    expect(m.sent).toBe(1);
+});
+
 it('查詢期間換了伺服器：不送', async () => {
     m.post.mockImplementation(async () => { m.base = 'http://b.invalid'; return row(); });
     await expect(placeQuickOrder(stock, 'Buy', 100, 1, { account, orderCond: 'MarginTrading' })).rejects.toMatchObject({ mutationNotStarted: true });

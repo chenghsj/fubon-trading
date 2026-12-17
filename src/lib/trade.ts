@@ -386,7 +386,8 @@ async function runSubmission(
             throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
         }
     }
-    if (orderNeedsConfirmation(source)) {
+    const confirmShown = orderNeedsConfirmation(source);
+    if (confirmShown) {
         // 開始時模式未知（冷啟動）：在按下確認的當下，以確認視窗顯示的模式為準
         const approved = await requestOrderConfirm(
             confirmPayload(contract, action, prepared, opts, credit, odd),
@@ -400,7 +401,8 @@ async function runSubmission(
         if (!sameServerMode()) throw mutationNotStartedError(SERVER_MODE_CHANGED_MESSAGE);
     };
     gatesAfterConfirm();
-    if (creditGate?.afterConfirm) {
+    // 確認後重查只在真的開過確認視窗時（觸價單、免確認點價不重複查）
+    if (confirmShown && creditGate?.afterConfirm) {
         try {
             await creditGate.afterConfirm();
         } catch (e) {
