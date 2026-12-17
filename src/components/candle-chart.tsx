@@ -1,5 +1,6 @@
 import { getTradingState, subscribeTradingState } from '../lib/trading-state';
 import { ZoneLayer, type ZoneLayerItem } from '../lib/chart-zone-layer';
+import { headerInsetPx, withHeaderInset, type AutoscaleProvider } from '../lib/pane-header-inset';
 import { msUntilClosed } from '../lib/chart-structures';
 import { Button } from '@/components/ui/button';
 import { brokerExitBlock, planBrokerExit } from '../lib/broker-exit';
@@ -1908,15 +1909,37 @@ export function CandleChart({
             // pane API differences must never take the chart down
         }
         paneAssignRef.current = paneAssign;
-        // Reserve an opaque information strip above each pane's data. Keep
-        // its position and price-scale inset in sync when panes are resized.
+        // Reserve an opaque information strip above each pane's data. The
+        // inset is a pixel margin read on every autoscale pass, so it follows
+        // the pane's current height without a measure → ratio round trip
+        // (which read stale heights during rebuilds and hid the tallest bars).
+        const insetPanes = new Set<number>();
+        for (const series of indSeriesRef.current) {
+            // per series: one failure must not leave other panes uninset
+            try {
+                const seriesPane = series.getPane();
+                const idx = seriesPane.paneIndex();
+                if (idx === 0) continue;
+                const prev = series.options().autoscaleInfoProvider as AutoscaleProvider | undefined;
+                series.applyOptions({
+                    autoscaleInfoProvider: withHeaderInset(prev,
+                        () => headerInsetPx(paneInfoHeight + 6, seriesPane.getHeight())),
+                });
+                if (!insetPanes.has(idx)) {
+                    insetPanes.add(idx);
+                    seriesPane.priceScale('right').applyOptions({ scaleMargins: { top: 0, bottom: 0.06 } });
+                }
+            } catch {
+                // pane API differences must never take the chart down
+            }
+        }
+        // Keep the strip's DOM position in sync when panes are resized.
         let disposed = false;
         let measureFrame: number | undefined;
         let stopSizeTracking = () => {};
         try {
             const host = hostRef.current;
             const observed = new Set<HTMLElement>();
-            const margins = new Map<number, number>();
             let pendingFrames = 0;
             const schedule = () => {
                 if (!disposed && measureFrame === undefined) measureFrame = requestAnimationFrame(measure);
@@ -1936,7 +1959,6 @@ export function CandleChart({
                 panes.forEach(pane => observe(pane.getHTMLElement()));
                 const hostTop = host?.getBoundingClientRect().top ?? 0;
                 const layouts: Record<string, { top: number; height: number; axisWidth: number }> = {};
-                let changedMargin = false;
                 paneAssign.forEach((paneIdx, instId) => {
                     const pane = panes[paneIdx];
                     const el = pane?.getHTMLElement();
@@ -1944,18 +1966,12 @@ export function CandleChart({
                         const height = pane.getHeight();
                         layouts[instId] = { top: el.getBoundingClientRect().top - hostTop,
                             height, axisWidth: pane.priceScale('right').width() };
-                        const margin = Math.min(0.86, (paneInfoHeight + 6) / height);
-                        if (height > 0 && margins.get(paneIdx) !== margin) {
-                            margins.set(paneIdx, margin);
-                            pane.priceScale('right').applyOptions({ scaleMargins: { top: margin, bottom: 0.06 } });
-                            changedMargin = true;
-                        }
                     }
                 });
                 setPaneLayouts(previous => Object.keys(previous).length === Object.keys(layouts).length
                     && Object.entries(layouts).every(([id, layout]) => previous[id]?.top === layout.top
                         && previous[id]?.height === layout.height && previous[id]?.axisWidth === layout.axisWidth) ? previous : layouts);
-                if (changedMargin || (Object.keys(layouts).length < paneAssign.size && pendingFrames++ < 4)) schedule();
+                if (Object.keys(layouts).length < paneAssign.size && pendingFrames++ < 4) schedule();
             };
             observe(host);
             paneRoRef.current = ro;
