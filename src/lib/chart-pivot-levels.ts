@@ -5,8 +5,8 @@
 //   中關 = (H + L) / 2
 //   下關 = H − (H − L) × 1.382
 //
-// 資料直接取圖上已載入的 K 棒，依交易日分組，每一天畫一段水平線（最新一天
-// 延伸到主圖右緣）。期貨／選擇權只用日盤 K 棒算高低點；夜盤依期交所慣例
+// 資料直接取圖上已載入的 K 棒，依交易日分組；圖上只畫最新一個交易日的三條線，
+// 橫跨整個主圖。期貨／選擇權只用日盤 K 棒算高低點；夜盤依期交所慣例
 // 歸入下一個交易日（同一天的三關價從前一晚夜盤開始適用）。
 //
 // 時間是台灣牆上時間當 UTC 秒；K 棒標籤是區間收盤那一刻（close-label-right），
@@ -23,7 +23,6 @@ import type {
     SeriesAttachedParameter,
     SeriesType,
     Time,
-    UTCTimestamp,
 } from 'lightweight-charts';
 
 export const PIVOT_RATIO = 1.382;
@@ -152,33 +151,24 @@ class PivotRenderer implements IPrimitivePaneRenderer {
         if (!layer.style.visible || !series || !chart) return;
         const segments = layer.segments();
         if (!segments.length) return;
-        const ts = chart.timeScale();
-        // 每段左右各延伸半根 K 棒，相鄰兩天的線才會接得起來
-        const half = ts.options().barSpacing / 2;
         const style = layer.style;
         target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
             ctx.save();
             ctx.strokeStyle = style.color;
             ctx.lineWidth = 1;
-            segments.forEach((seg, index) => {
-                const last = index === segments.length - 1;
-                const x1 = ts.timeToCoordinate(seg.from as UTCTimestamp);
-                const x2 = last ? mediaSize.width : ts.timeToCoordinate(seg.to as UTCTimestamp);
-                if (x1 === null || x2 === null) return;
-                const left = Math.max(0, x1 - half);
-                const right = last ? x2 : Math.min(mediaSize.width, x2 + half);
-                if (right <= 0 || left >= mediaSize.width) return;
-                for (const line of LINES) {
-                    const y = series.priceToCoordinate(seg.levels[line.key]);
-                    if (y === null || y < 0 || y > mediaSize.height) continue;
-                    ctx.globalAlpha = last ? 0.9 : 0.55;
-                    ctx.setLineDash(line.dash);
-                    ctx.beginPath();
-                    ctx.moveTo(left, Math.round(y) + 0.5);
-                    ctx.lineTo(right, Math.round(y) + 0.5);
-                    ctx.stroke();
-                }
-            });
+            // 只畫最新一天的三關，橫跨整個主圖（像水平價位線）；舊日子的關價不畫，
+            // 免得與全寬線疊在一起
+            const current = segments.at(-1)!;
+            for (const line of LINES) {
+                const y = series.priceToCoordinate(current.levels[line.key]);
+                if (y === null || y < 0 || y > mediaSize.height) continue;
+                ctx.globalAlpha = 0.9;
+                ctx.setLineDash(line.dash);
+                ctx.beginPath();
+                ctx.moveTo(0, Math.round(y) + 0.5);
+                ctx.lineTo(mediaSize.width, Math.round(y) + 0.5);
+                ctx.stroke();
+            }
             // 最新一天在右緣標價：「上關 39,261」；超出畫面的貼在上下緣並加 ▲／▼，
             // 才不會以為某一關不存在
             const latest = segments.at(-1)!;
