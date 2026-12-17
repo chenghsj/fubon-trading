@@ -29,6 +29,7 @@ import {
     getChartAiFocusLabel,
     stripInlineMarkdown,
     updateChartAnalysisRecord,
+    UNPINNED_QUOTA_WARN_RATIO,
     type ChartAiFibProposal,
     type ChartAnalysisRecordDetail,
     type ChartAnalysisRecordSummary,
@@ -84,6 +85,7 @@ export function ChartAiHistory({
 
     const [items, setItems] = useState<ChartAnalysisRecordSummary[]>([]);
     const [listTotal, setListTotal] = useState(0);
+    const [unpinnedQuota, setUnpinnedQuota] = useState<{ total: number; limit: number } | null>(null);
     const [listLoading, setListLoading] = useState(false);
     const [listError, setListError] = useState<string | null>(null);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -152,6 +154,11 @@ export function ChartAiHistory({
                 if (controller.signal.aborted) return;
                 setItems(data.items);
                 setListTotal(data.total);
+                setUnpinnedQuota(
+                    typeof data.unpinned_total === 'number' && typeof data.unpinned_limit === 'number' && data.unpinned_limit > 0
+                        ? { total: data.unpinned_total, limit: data.unpinned_limit }
+                        : null,
+                );
                 if (isUnfiltered) {
                     setChartAiRecords(data.items, data.total);
                 }
@@ -208,6 +215,10 @@ export function ChartAiHistory({
         setActionError(null);
         try {
             const updated = await updateChartAnalysisRecord(record.id, { pinned: !record.pinned });
+            if (updated.pinned !== record.pinned) {
+                const delta = updated.pinned ? -1 : 1;
+                setUnpinnedQuota((prev) => (prev ? { ...prev, total: Math.max(0, prev.total + delta) } : prev));
+            }
             patchChartAiRecord(record.id, {
                 pinned: updated.pinned,
                 note: updated.note,
@@ -231,7 +242,12 @@ export function ChartAiHistory({
         setBusyId(recordId);
         setActionError(null);
         try {
+            const deletedRecord = items.find((item) => item.id === recordId)
+                ?? (detail?.id === recordId ? detail : undefined);
             await deleteChartAnalysisRecord(recordId);
+            if (deletedRecord && !deletedRecord.pinned) {
+                setUnpinnedQuota((prev) => (prev ? { ...prev, total: Math.max(0, prev.total - 1) } : prev));
+            }
             setConfirmDeleteId(null);
             setConfirmDetailDelete(false);
             setItems((prev) => prev.filter((item) => item.id !== recordId));
@@ -246,7 +262,7 @@ export function ChartAiHistory({
         } finally {
             setBusyId(null);
         }
-    }, [onRecordDeleted, onSelectRecordId]);
+    }, [items, detail, onRecordDeleted, onSelectRecordId]);
 
     const handleSaveNote = useCallback(async () => {
         if (!detail) return;
@@ -650,6 +666,21 @@ export function ChartAiHistory({
                 >
                     <RefreshCw size={12} aria-hidden />
                 </Button>
+
+                {unpinnedQuota && (() => {
+                    const nearLimit = unpinnedQuota.total >= unpinnedQuota.limit * UNPINNED_QUOTA_WARN_RATIO;
+                    return (
+                        <div
+                            className={cn(styles.historyQuota, nearLimit && styles.historyQuotaWarn)}
+                            data-testid="chart-ai-history-quota"
+                            data-near-limit={nearLimit ? 'true' : undefined}
+                            title="未加星標的紀錄超過上限時，會自動刪除最舊的；加星標的紀錄不受影響。"
+                        >
+                            未加星標 {unpinnedQuota.total} / {unpinnedQuota.limit}
+                            {nearLimit ? ' · 即將達上限，最舊的未加星標紀錄會被自動刪除，想保留請加星標' : ' · 超過上限會自動刪除最舊的'}
+                        </div>
+                    );
+                })()}
             </div>
 
             <div className={cn(styles.body, compact && styles.panelBody, expanded && styles.expandedBody)}>

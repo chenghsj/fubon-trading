@@ -636,6 +636,10 @@ class ChartAnalysisStore:
                 params,
             ).fetchone()
             total = int(total_row[0]) if total_row else 0
+            unpinned_row = db.execute(
+                "SELECT COUNT(*) FROM chart_analysis_records WHERE pinned = 0"
+            ).fetchone()
+            unpinned_total = int(unpinned_row[0]) if unpinned_row else 0
             rows = db.execute(
                 f"""SELECT {self._SUMMARY_COLUMNS}
                     FROM chart_analysis_records
@@ -648,6 +652,9 @@ class ChartAnalysisStore:
         return {
             "total": total,
             "items": [_row_to_summary(row) for row in rows],
+            # Global (unfiltered) count so the UI can warn before auto-pruning.
+            "unpinned_total": unpinned_total,
+            "unpinned_limit": self.max_unpinned,
         }
 
     def get(self, record_id: str) -> dict[str, Any] | None:
