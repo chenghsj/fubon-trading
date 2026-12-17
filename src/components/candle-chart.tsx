@@ -1913,9 +1913,10 @@ export function CandleChart({
         // inset is a pixel margin read on every autoscale pass, so it follows
         // the pane's current height without a measure → ratio round trip
         // (which read stale heights during rebuilds and hid the tallest bars).
-        try {
-            const insetPanes = new Set<number>();
-            for (const series of indSeriesRef.current) {
+        const insetPanes = new Set<number>();
+        for (const series of indSeriesRef.current) {
+            // per series: one failure must not leave other panes uninset
+            try {
                 const seriesPane = series.getPane();
                 const idx = seriesPane.paneIndex();
                 if (idx === 0) continue;
@@ -1928,9 +1929,9 @@ export function CandleChart({
                     insetPanes.add(idx);
                     seriesPane.priceScale('right').applyOptions({ scaleMargins: { top: 0, bottom: 0.06 } });
                 }
+            } catch {
+                // pane API differences must never take the chart down
             }
-        } catch {
-            // pane API differences must never take the chart down
         }
         // Keep the strip's DOM position in sync when panes are resized.
         let disposed = false;
