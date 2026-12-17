@@ -338,6 +338,10 @@ function BlockBody({
                         onShowVolProfileChange={(show) =>
                             onSessionConfigChange(block.id, { chartVolProfile: show ? true : undefined })
                         }
+                        showPivot={block.chartPivot === true}
+                        onShowPivotChange={(show) =>
+                            onSessionConfigChange(block.id, { chartPivot: show ? true : undefined })
+                        }
                     />
                 </>
             ) : (

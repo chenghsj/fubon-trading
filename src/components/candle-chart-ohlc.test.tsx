@@ -436,4 +436,25 @@ describe('CandleChart K 棒讀值（#240）', () => {
         act(() => vp(popout).props.onClick());
         expect(vp(popout).props['aria-pressed']).toBe(true);
     });
+
+    it('三關價：預設隱藏，開關跟面板設定，日 K 以上停用', async () => {
+        setNow('2026-10-08T09:16:00');
+        fetchMock.mockResolvedValue(DATA);
+        const pv = (r: ReactTestRenderer) =>
+            r.root.findAll((n) => n.type === 'button' && n.props['aria-label'] === '三關價')[0]!;
+        let shown: boolean | undefined;
+        const onShowPivotChange = (v: boolean) => (shown = v);
+        const r = mount({ contract: fut, onShowPivotChange });
+        await flush();
+        expect(pv(r).props['aria-pressed']).toBe(false);
+        expect(pv(r).props.disabled).toBe(false);
+        act(() => pv(r).props.onClick());
+        expect(shown).toBe(true);
+        act(() => r.update(createElement(CandleChart, { contract: fut, showPivot: true, onShowPivotChange } as any)));
+        expect(pv(r).props['aria-pressed']).toBe(true);
+        act(() => r.update(createElement(CandleChart, { contract: fut, showPivot: true, onShowPivotChange, interval: '1D', onIntervalChange: () => {} } as any)));
+        await flush();
+        expect(pv(r).props.disabled).toBe(true);
+        expect(pv(r).props['aria-pressed']).toBe(false);
+    });
 });
