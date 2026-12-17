@@ -198,3 +198,17 @@ describe('decideTick：移動停損', () => {
         expect(r.fired).toEqual(['s']);
     });
 });
+
+describe('decideTick：觸發時的副作用改了清單', () => {
+    it('fire 回傳的清單（例如監聽器移除了後面的觸價單）會用在同一筆行情的後續判斷', () => {
+        const list = [base({ id: 'a' }), base({ id: 'b' }), base({ id: 'c' })];
+        const fired: string[] = [];
+        const r = decideTick(list, { code: '2330', feed: 'trade', price: 99 }, ctx(), (t, cur) => {
+            fired.push(t.id);
+            // 觸發 a 時，其他地方（括號單監聽器）移除了 b
+            return cur.filter(x => x.id !== t.id && (t.id !== 'a' || x.id !== 'b'));
+        });
+        expect(fired).toEqual(['a', 'c']);
+        expect(r.triggers).toEqual([]);
+    });
+});
