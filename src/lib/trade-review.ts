@@ -85,10 +85,12 @@ export interface DailyTradeFill {
 }
 
 // 成交明細的「位階 / 較開」欄：位階整數百分比，較開盤帶正負號
-export function fillPositionText(f: Pick<DailyTradeFill, 'range_pct' | 'vs_open'>): string {
+// 較開盤的小數位跟 fmtPrice 一樣依價位決定：500 以上（指數期、高價股）取整數，以下留兩位
+export function fillPositionText(f: Pick<DailyTradeFill, 'range_pct' | 'vs_open' | 'price'>): string {
     if (f.range_pct === undefined) return '—';
     const pct = `${Math.round(f.range_pct)}%`;
-    return f.vs_open === undefined ? pct : `${pct} / ${fmtSigned(f.vs_open, 0)}`;
+    if (f.vs_open === undefined) return pct;
+    return `${pct} / ${fmtSigned(f.vs_open, Math.abs(f.price) >= 500 ? 0 : 2)}`;
 }
 
 export function fillPositionTitle(f: Pick<DailyTradeFill, 'range_pct' | 'session_open' | 'vs_open'>): string | undefined {

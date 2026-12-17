@@ -95,10 +95,12 @@ describe('trade-review client helpers', () => {
 
 describe('fill intraday position', () => {
     it('formats position with change vs session open', () => {
-        expect(fillPositionText({ range_pct: 85.4, vs_open: 120 })).toBe('85% / +120');
-        expect(fillPositionText({ range_pct: 12, vs_open: -35.5 })).toBe('12% / -36');
-        expect(fillPositionText({ range_pct: 50 })).toBe('50%');
-        expect(fillPositionText({})).toBe('—');
+        expect(fillPositionText({ range_pct: 85.4, vs_open: 120, price: 23120 })).toBe('85% / +120');
+        expect(fillPositionText({ range_pct: 12, vs_open: -35.5, price: 23000 })).toBe('12% / -36');
+        // 低價股保留小數，+0.3 不會被取整成 +0
+        expect(fillPositionText({ range_pct: 45, vs_open: 0.3, price: 50.3 })).toBe('45% / +0.30');
+        expect(fillPositionText({ range_pct: 50, price: 100 })).toBe('50%');
+        expect(fillPositionText({ price: 100 })).toBe('—');
     });
 
     it('explains the point-in-time definition in the tooltip', () => {

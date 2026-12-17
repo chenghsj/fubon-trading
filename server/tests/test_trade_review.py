@@ -1429,10 +1429,35 @@ def test_intraday_position_none_outside_any_session_or_flat_range():
     bars = [_bar(_at(8, 50), 100, 100, 100, 100)]
     assert _intraday_position_at_fill(bars, _at(8, 50), 100.0) is None
     assert _intraday_position_at_fill(bars, _at(14, 0), 100.0) is None
-    # 最後一根之後一根以內仍算同一盤（還沒發佈的 K 線），再往後就不算
-    moving = [_bar(_at(8, 50), 100, 110, 95, 108)]
-    assert _intraday_position_at_fill(moving, _at(8, 54), 100.0) is not None
-    assert _intraday_position_at_fill(moving, _at(8, 56), 100.0) is None
+    # 股票盤後定價時段不算盤中
+    stk = [_bar(_at(9, 5), 50, 52, 49, 51)]
+    assert _intraday_position_at_fill(stk, _at(14, 10), 51.0, "STK") is None
+    assert _intraday_position_at_fill(stk, _at(9, 7), 51.0, "STK") is not None
+
+
+def test_intraday_position_keeps_the_session_through_long_no_trade_gaps():
+    # 冷門商品 09:00–09:40 有成交、之後 40 分鐘沒有：空 K 不在資料裡，仍要算同一盤
+    bars = [
+        _bar(_at(9, 5), 50.0, 52.0, 49.0, 51.0),
+        _bar(_at(9, 40), 51.0, 53.0, 50.5, 52.0),
+        _bar(_at(10, 20), 51.0, 51.5, 50.8, 51.2),
+    ]
+    pos = _intraday_position_at_fill(bars, _at(10, 17), 51.0, "STK")
+    assert pos is not None
+    assert pos["session_open"] == 50.0
+    assert pos["range_pct"] == 50.0  # (51-49)/(53-49)
+
+
+def test_intraday_position_night_session_spans_midnight():
+    night = [
+        _bar(_at(15, 5, 13), 300, 310, 290, 305),
+        _bar(_at(23, 0, 13), 305, 330, 300, 320),
+        _bar(_at(0, 35), 320, 325, 315, 318),
+    ]
+    pos = _intraday_position_at_fill(night, _at(0, 40), 320.0)
+    assert pos is not None
+    assert pos["session_open"] == 300
+    assert pos["range_pct"] == 75.0  # (320-290)/(330-290)
     assert _intraday_position_at_fill([], _at(9, 0), 100.0) is None
 
 
