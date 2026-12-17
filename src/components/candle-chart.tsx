@@ -2475,17 +2475,6 @@ export function CandleChart({
                 >
                     <Maximize2 size={12} />
                 </Button>
-                <Button size="compact" variant="outline"
-                    className={styles.tfBtn[includeIndicatorsInScale ? 'active' : 'normal']}
-                    aria-label="自動縮放持續包含主圖指標"
-                    aria-pressed={includeIndicatorsInScale}
-                    title={includeIndicatorsInScale
-                        ? '自動縮放：含主圖指標（開啟中）。捲動、縮放或有新行情時，Y 軸持續把 MA200 等指標留在畫面內。點擊改回只依 K 棒縮放'
-                        : '自動縮放：只依 K 棒（目前）。開啟後，捲動、縮放或有新行情時，Y 軸會持續把 MA200 等主圖指標留在畫面內；較遠的指標會使 K 棒變小'}
-                    onClick={toggleIndicatorScale}
-                >
-                    含指標
-                </Button>
                 <Button size="compact" variant="ghost"
                     className={styles.iconBtnToggle[showOhlc ? 'on' : 'off']}
                     onClick={toggleOhlc}
@@ -2682,15 +2671,28 @@ export function CandleChart({
                 </div>}
             <div ref={hostRef} className={styles.chartHost} data-chart-canvas="true">
                 {/* data-drawing-overlay：host 上的畫圖與委託線 capture handler 都會略過這一下 */}
-                <button type="button" data-drawing-overlay
-                    className={priceAutoScale ? styles.priceAutoBtn.auto : styles.priceAutoBtn.manual}
-                    aria-pressed={priceAutoScale}
-                    title={priceAutoScale
-                        ? '價格軸自動縮放中｜價格軸上滾輪或 Alt（⌥）＋滾輪：垂直縮放'
-                        : '價格軸已手動縮放，點此恢復自動（或雙擊價格軸）'}
-                    onClick={restorePriceAutoScale}>
-                    自動
-                </button>
+                {/* 價格軸右下角：「含指標」決定自動縮放框住哪些東西，「自動」表示／恢復自動縮放 */}
+                <div className={styles.priceAxisCorner}>
+                    <button type="button" data-drawing-overlay
+                        className={styles.priceScaleOptBtn[includeIndicatorsInScale ? 'on' : 'off']}
+                        aria-label="自動縮放持續包含主圖指標"
+                        aria-pressed={includeIndicatorsInScale}
+                        title={includeIndicatorsInScale
+                            ? '自動縮放：含主圖指標（開啟中）。捲動、縮放或有新行情時，Y 軸持續把 MA200 等指標留在畫面內。點擊改回只依 K 棒縮放'
+                            : '自動縮放：只依 K 棒（目前）。開啟後，捲動、縮放或有新行情時，Y 軸會持續把 MA200 等主圖指標留在畫面內；較遠的指標會使 K 棒變小'}
+                        onClick={toggleIndicatorScale}>
+                        含指標
+                    </button>
+                    <button type="button" data-drawing-overlay
+                        className={priceAutoScale ? styles.priceAutoBtn.auto : styles.priceAutoBtn.manual}
+                        aria-pressed={priceAutoScale}
+                        title={priceAutoScale
+                            ? '價格軸自動縮放中｜價格軸上滾輪或 Alt（⌥）＋滾輪：垂直縮放'
+                            : '價格軸已手動縮放，點此恢復自動（或雙擊價格軸）'}
+                        onClick={restorePriceAutoScale}>
+                        自動
+                    </button>
+                </div>
                 {loading && (
                     <div className={styles.emptyMsg}>
                         <AsyncStatus phase='loading' text={`載入 ${interval} K 線…`} className={panel.mono} />
