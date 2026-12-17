@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    fillPositionText,
+    fillPositionTitle,
     deleteTradeReview,
     formatTradeReviewForCopy,
     type TradeReviewResponse,
@@ -88,5 +90,22 @@ describe('trade-review client helpers', () => {
         expect(text).toContain('評等：B');
         expect(text).toContain('[佳] TMFL6 09:05：順勢進出');
         expect(text).toContain('結語補充。');
+    });
+});
+
+describe('fill intraday position', () => {
+    it('formats position with change vs session open', () => {
+        expect(fillPositionText({ range_pct: 85.4, vs_open: 120 })).toBe('85% / +120');
+        expect(fillPositionText({ range_pct: 12, vs_open: -35.5 })).toBe('12% / -36');
+        expect(fillPositionText({ range_pct: 50 })).toBe('50%');
+        expect(fillPositionText({})).toBe('—');
+    });
+
+    it('explains the point-in-time definition in the tooltip', () => {
+        const title = fillPositionTitle({ range_pct: 85.4, session_open: 23000, vs_open: 120 });
+        expect(title).toContain('成交當下日內位階 85.4%');
+        expect(title).toContain('不含之後才出現的高低點');
+        expect(title).toContain('較開盤 +120.00');
+        expect(fillPositionTitle({})).toBeUndefined();
     });
 });

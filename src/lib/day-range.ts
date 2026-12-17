@@ -149,6 +149,14 @@ export function railTicks(r: DayRange, scale: number | null): number[] {
 }
 
 // 滑過提示：開高低與平盤價（軌道變窄時數字列會收起，這裡一定看得到）、看板上沒有的資訊，以及粗細兩段怎麼看
+// 日內位階：現價在今日最低到最高之間的位置（0 最低、100 最高）。試撮價可能落在高低之外，夾在 0–100；
+// 還沒有區間（高等於低）時回傳 null
+export function rangePosition(r: Pick<DayRange, 'high' | 'low' | 'close'>): number | null {
+    if (!(r.high > r.low)) return null;
+    const pct = ((r.close - r.low) / (r.high - r.low)) * 100;
+    return Math.min(100, Math.max(0, pct));
+}
+
 export function railTitle(r: DayRange, scale: number | null, fmt: (v: number) => string,
     edges: 'limits' | 'distance' = 'limits', fmtPoints: (v: number) => string = fmt): string {
     const pct = (to: number, from: number) => fmtPct(((to - from) / from) * 100);
@@ -159,9 +167,11 @@ export function railTitle(r: DayRange, scale: number | null, fmt: (v: number) =>
     const distances = edges === 'distance'
         ? `距低 ${fmtPoints(r.close - r.low)} 點｜距高 ${fmtPoints(r.high - r.close)} 點${scale === null ? `｜${toLimits}` : ''}`
         : toLimits;
+    const pos = rangePosition(r);
+    const position = pos === null ? '' : `位階 ${Math.round(pos)}%｜`;
     return (
         `開 ${fmt(r.open)}｜高 ${fmt(r.high)}（${pct(r.high, r.reference)}）｜低 ${fmt(r.low)}（${pct(r.low, r.reference)}）｜平盤 ${fmt(r.reference)}（幅度對平盤）\n` +
-        `較開盤 ${pct(r.close, r.open)}（${kind}）｜${distances}｜${ruler}\n` +
+        `較開盤 ${pct(r.close, r.open)}（${kind}）｜${position}${distances}｜${ruler}\n` +
         '粗：開到現價｜細：最低到最高'
     );
 }

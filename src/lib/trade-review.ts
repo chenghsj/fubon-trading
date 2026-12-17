@@ -5,6 +5,7 @@ import {
     type ChartAiProviderId,
 } from './chart-ai';
 import { getApiBase } from './runtime';
+import { fmtPrice, fmtSigned } from './utils/format';
 
 export type TradeSource = 'broker' | 'paper';
 export type TradeReviewFocus = 'comprehensive' | 'discipline' | 'entry_exit' | 'risk_cost';
@@ -74,9 +75,31 @@ export interface DailyTradeFill {
     order_no: string;
     fee: number | null;
     tax: number | null;
+    // 成交當下的日內位階（0–100）：只用該盤開盤到成交那一刻的價格算，不含之後的高低點
     range_pct?: number;
+    // 該盤開盤價、成交價減開盤價
+    session_open?: number;
+    vs_open?: number;
     after_15m_move?: number;
     after_30m_move?: number;
+}
+
+// 成交明細的「位階 / 較開」欄：位階整數百分比，較開盤帶正負號
+export function fillPositionText(f: Pick<DailyTradeFill, 'range_pct' | 'vs_open'>): string {
+    if (f.range_pct === undefined) return '—';
+    const pct = `${Math.round(f.range_pct)}%`;
+    return f.vs_open === undefined ? pct : `${pct} / ${fmtSigned(f.vs_open, 0)}`;
+}
+
+export function fillPositionTitle(f: Pick<DailyTradeFill, 'range_pct' | 'session_open' | 'vs_open'>): string | undefined {
+    if (f.range_pct === undefined) return undefined;
+    const lines = [
+        `成交當下日內位階 ${f.range_pct}%：成交價在該盤開盤到成交那一刻的高低區間中的位置（0% 最低、100% 最高），不含之後才出現的高低點`,
+    ];
+    if (f.session_open !== undefined && f.vs_open !== undefined) {
+        lines.push(`該盤開盤 ${fmtPrice(f.session_open)}，成交價較開盤 ${fmtSigned(f.vs_open, 2)}`);
+    }
+    return lines.join('\n');
 }
 
 export interface DailyRoundTrip {

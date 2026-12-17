@@ -1044,6 +1044,57 @@ def _match_bar_index(bars: list[dict[str, Any]], fill: dict[str, Any], target_da
     return candidates[0][1]
 
 
+# 相鄰兩根 K 線間隔超過這個秒數就視為不同盤別（日盤 13:45 → 夜盤 15:00、夜盤 05:00 → 日盤 08:45、隔日）
+_SESSION_GAP_SECONDS = 30 * 60
+
+
+def _fill_datetime(fill: dict[str, Any], target_date: Date) -> datetime | None:
+    ts = _safe_float(fill.get("ts"))
+    if ts is not None:
+        return stamp(ts * 1_000_000)
+    match = re.match(r"^(\d{2}):(\d{2})(?::(\d{2}))?", str(fill.get("time") or ""))
+    if not match:
+        return None
+    fill_date = _parse_date_opt(fill.get("date")) or target_date
+    hh, mm, ss = int(match.group(1)), int(match.group(2)), int(match.group(3) or 0)
+    return datetime(fill_date.year, fill_date.month, fill_date.day, hh, mm, ss, tzinfo=TAIPEI)
+
+
+def _intraday_position_at_fill(
+    bars: list[dict[str, Any]], fill_at: datetime, price: float, bar_seconds: int = 300
+) -> dict[str, float] | None:
+    """成交當下的日內位階：只用成交那一刻已經知道的價格，不看之後才出現的高低點。
+
+    bars 依時間排序、以收盤時間標記（broker.kbars 的慣例）。所屬盤別由 K 線間隔切出；
+    已知價格＝該盤開盤價＋成交前已收完的 K 線高低＋成交價本身。
+    回傳 range_pct（0–100）、session_open、vs_open（成交價減開盤價）；找不到所屬盤別或區間為零時回傳 None。
+    """
+    if not bars:
+        return None
+    fill_ts = fill_at.timestamp()
+    session: list[dict[str, Any]] = []
+    for bar in bars:
+        if session and bar["ts"] - session[-1]["ts"] > _SESSION_GAP_SECONDS:
+            if session[0]["ts"] - bar_seconds <= fill_ts <= session[-1]["ts"] + bar_seconds:
+                break
+            session = []
+        session.append(bar)
+    # 最後一根之後再放寬一根：盤中檢討時，成交所在的那根 K 線可能還沒收完、還沒發佈
+    if not session or not (session[0]["ts"] - bar_seconds <= fill_ts <= session[-1]["ts"] + bar_seconds):
+        return None
+    session_open = session[0]["open"]
+    known = [b for b in session if b["ts"] <= fill_ts]
+    high = max([session_open, price, *(b["high"] for b in known)])
+    low = min([session_open, price, *(b["low"] for b in known)])
+    if high <= low:
+        return None
+    return {
+        "range_pct": round((price - low) / (high - low) * 100.0, 1),
+        "session_open": session_open,
+        "vs_open": round(price - session_open, 4),
+    }
+
+
 def _redact_accounts(text: str, accounts: list[dict[str, Any]]) -> str:
     cleaned = text
     tokens = sorted(
@@ -1184,11 +1235,18 @@ def build_trade_review_prompt(
     fills = snapshot.get("fills") or []
     if fills:
         fill_lines = [f"【成交明細時間軸（共 {len(fills)} 筆，列示前 {min(len(fills), _MAX_PROMPT_FILLS)} 筆）】"]
+        if any(f.get("range_pct") is not None for f in fills):
+            fill_lines.append(
+                "（成交當下日內位階＝(成交價−該盤已知最低)÷(已知最高−已知最低)，"
+                "只用該盤開盤到成交那一刻的價格，不含之後才出現的高低點；較開盤＝成交價減該盤開盤價）"
+            )
         for i, f in enumerate(fills[:_MAX_PROMPT_FILLS], 1):
             side_zh = "買進" if f.get("side") == "Buy" else "賣出"
             ctx_parts = []
             if f.get("range_pct") is not None:
-                ctx_parts.append(f"日內位階 {f['range_pct']}%")
+                ctx_parts.append(f"成交當下日內位階 {f['range_pct']}%")
+            if f.get("vs_open") is not None:
+                ctx_parts.append(f"較開盤 {_fmt_signed(f['vs_open'], 2)}")
             if f.get("after_15m_move") is not None:
                 ctx_parts.append(f"15m後 {_fmt_signed(f['after_15m_move'], 2)}")
             if f.get("after_30m_move") is not None:
@@ -2381,10 +2439,13 @@ class TradeReviewService:
             for fill in fills:
                 if fill.get("code") != code:
                     continue
-                fill_date = _parse_date_opt(fill.get("date")) or target_date
-                if day_bars and fill_date == target_date and day_high > day_low:
-                    pct = (float(fill["price"]) - day_low) / (day_high - day_low) * 100.0
-                    fill["range_pct"] = round(max(0.0, min(100.0, pct)), 1)
+                fill_at = _fill_datetime(fill, target_date)
+                position = (
+                    _intraday_position_at_fill(bars, fill_at, float(fill["price"]))
+                    if fill_at is not None else None
+                )
+                if position is not None:
+                    fill.update(position)
                 idx = _match_bar_index(bars, fill, target_date)
                 if idx is not None:
                     sign = 1.0 if fill.get("side") == "Buy" else -1.0
