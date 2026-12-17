@@ -1144,7 +1144,7 @@ class Broker:
                 for end in dict.fromkeys(ends):
                     args = (raw_account, *((market,) if futures else ()), start.strftime("%Y%m%d"), end.strftime("%Y%m%d"))
                     try:
-                        rows = unwrap(client.filled_history(*args)) or []
+                        rows = unwrap(self._account_read(lambda: client.filled_history(*args))) or []
                         break
                     except Exception:
                         continue
@@ -1185,6 +1185,24 @@ class Broker:
                         self.order_deals[ident] = (filled, found)
                         trade["status"]["deals"] = deepcopy(found)
                         break
+
+    @staticmethod
+    def _account_read(query):
+        """One paced 帳務查詢. Fubon allows five a second per login, shared by
+        every account read in this process (ACCOUNT_READS: native panels, trade
+        review, mode switch). A 流量控管 reply is retried once after one window,
+        so a cancel's pre-check read is not refused by a passing burst. Reads
+        only: an order or a change is never sent through here.
+        """
+        result = None
+        for attempt in range(2):
+            ACCOUNT_READS.wait()
+            result = query()
+            if field(result, "is_success", False) or "業務系統流量控管" not in str(field(result, "message", "") or ""):
+                return result
+            if attempt == 0:
+                time.sleep(ACCOUNT_WINDOW_SECONDS)
+        return result
 
     @staticmethod
     def _order_result_markets(account, *, options=False):
@@ -1231,7 +1249,7 @@ class Broker:
                 client = self.sdk.futopt if account["account_type"] == "F" else self.sdk.stock
                 rows = []
                 for market in self._order_result_markets(account):
-                    rows += unwrap(self._order_results(client, raw_account, market)) or []
+                    rows += unwrap(self._account_read(lambda m=market: self._order_results(client, raw_account, m))) or []
                 seen = set()
                 contracts = [self._row_contract(row, account) for row in rows]
                 sessions = {}
@@ -1341,7 +1359,7 @@ class Broker:
         if self.config.mode != "sandbox":
             raise ValueError("自動交易僅支援官方 sandbox")
         with self.lock:
-            rows = unwrap(self.sdk.futopt.get_order_results(self.raw_account(account)))
+            rows = unwrap(self._account_read(lambda: self.sdk.futopt.get_order_results(self.raw_account(account))))
             if not isinstance(rows,list):
                 raise ValueError("委託查詢未回傳完整清單")
             fresh, ids = [],set()
@@ -1370,7 +1388,7 @@ class Broker:
             raise ValueError("自動交易僅支援官方 sandbox")
         from fubon_neo.constant import FutOptMarketType
         with self.lock:
-            rows = unwrap(self.sdk.futopt.filled_history(self.raw_account(account), FutOptMarketType.Future, day.replace("-", "")))
+            rows = unwrap(self._account_read(lambda: self.sdk.futopt.filled_history(self.raw_account(account), FutOptMarketType.Future, day.replace("-", ""))))
             if not isinstance(rows, list):
                 raise ValueError("成交明細尚未取得")
             fills = {}
@@ -1513,8 +1531,8 @@ class Broker:
             if not self.config.broker_orders:
                 return self.paper.position_rows(account, self.quote)
             if account["account_type"] == "S":
-                rows = unwrap(self.sdk.accounting.unrealized_gains_and_loses(self.raw_account(account))) or []
-                inventories = unwrap(self.sdk.accounting.inventories(self.raw_account(account))) or []
+                rows = unwrap(self._account_read(lambda: self.sdk.accounting.unrealized_gains_and_loses(self.raw_account(account)))) or []
+                inventories = unwrap(self._account_read(lambda: self.sdk.accounting.inventories(self.raw_account(account)))) or []
                 yesterday = {(str(field(row, "stock_no")), enum_name(field(row, "order_type"))):
                     int(field(row, "lastday_qty", 0)) + int(field(field(row, "odd", {}), "lastday_qty", 0))
                     for row in inventories}
@@ -1532,7 +1550,7 @@ class Broker:
                         pnl=number(field(row, "unrealized_profit"))-abs(number(field(row, "unrealized_loss"))),
                         yd_quantity=yesterday.get((contract["code"], "Stock" if enum_name(field(row, "order_type")) == "DayTrade" else enum_name(field(row, "order_type"))), 0), cond=cond))
                 return result
-            rows = unwrap(self.sdk.futopt_accounting.query_single_position(self.raw_account(account))) or []
+            rows = unwrap(self._account_read(lambda: self.sdk.futopt_accounting.query_single_position(self.raw_account(account)))) or []
             return [dict(id=i, code=self._row_contract(row, account)["code"], direction=enum_name(field(row, "buy_sell")),
                 quantity=int(field(row, "tradable_lot", field(row, "orig_lots", 0))), price=number(field(row, "price")),
                 last_price=number(field(row, "market_price")), pnl=number(field(row, "profit_or_loss"))) for i, row in enumerate(rows)]
@@ -1546,7 +1564,7 @@ class Broker:
             return dict(yesterday_balance=cash-daily['realizedNet'],today_balance=cash,equity=cash+unrealized,
                 equity_amount=cash+unrealized,available_margin=cash+unrealized,initial_margin=0,maintenance_margin=0,
                 fee=daily['fee'],tax=daily['tax'],future_open_position=unrealized,future_settle_profitloss=daily['realizedNet'])
-        rows = unwrap(self.sdk.futopt_accounting.query_margin_equity(self.raw_account(account))) or []
+        rows = unwrap(self._account_read(lambda: self.sdk.futopt_accounting.query_margin_equity(self.raw_account(account)))) or []
         row = next((x for x in rows if field(x, "currency") == "NTD"), None)
         if row is None:
             row = next((x for x in rows if field(x, "currency") == "TWD"), None)
@@ -1562,5 +1580,5 @@ class Broker:
     def balance(self, account):
         if not self.config.broker_orders:
             return dict(acc_balance=1_000_000+self.paper.overview(account['account_id'])['realizedNet'],date=now().date().isoformat(),errmsg="本機模擬資金，未模擬保證金占用")
-        row = unwrap(self.sdk.accounting.bank_remain(self.raw_account(account)))
+        row = unwrap(self._account_read(lambda: self.sdk.accounting.bank_remain(self.raw_account(account))))
         return dict(acc_balance=number(field(row, "balance")), date=now().date().isoformat(), errmsg="")
