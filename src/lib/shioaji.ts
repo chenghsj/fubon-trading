@@ -6,9 +6,7 @@ import { isAgentHarnessEnabled } from './agent-harness-state';
 import { isMainWindow } from './main-window-commands';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { noteMutationIntent } from './mutation-intent';
-import { isOddLot, ODD_LOT_NO_PRICE_UPDATE, stockOrderProblem } from './odd-lot';
-import { warrantOrderProblem } from './warrant-rules';
-import { futuresOrderProblem } from './order-conditions';
+import { checkOrder, checkPriceChange, STOCK_QTY_CHANGE_UNSUPPORTED } from './order-rules';
 import { markConfirmedCancellation, observeTradeMutation } from './trade-mutations';
 import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
 import { observeMarketSnapshots } from './market-snapshot-store';
@@ -908,12 +906,18 @@ export function placeStockOrder(
     account?: Account,
     opts?: { agentInitiated?: boolean; agentCallId?: string; agentAuto?: boolean; beforeDispatch?: () => void; onResponse?: (res: Response) => void },
 ) {
-    // 零股不支援的組合（融資券／當沖／市價／IOC／超過 999 股）與整股信用規則
-    // （融券買進、不可當沖的當沖先賣）一律在送出前擋下（#204）
-    // 權證：沒有零股、只能現股、外國標的不收市價（docs/qa/warrant-rules.md）
-    const problem = warrantOrderProblem(contract, order)
-        ?? stockOrderProblem({ ...order, day_trade: (contract as { day_trade?: string }).day_trade });
-    if (problem) return Promise.reject(Object.assign(new Error(problem), { mutationNotStarted: true as const }));
+    // 送到券商前的最後一道：與送單流程同一套下單規則（CONTEXT.md「下單規則」）
+    const problem = checkOrder(contract, {
+        action: order.action,
+        priceType: order.price_type,
+        price: order.price_type === 'LMT' ? order.price : null,
+        quantity: order.quantity,
+        orderType: order.order_type,
+        orderLot: order.order_lot,
+        orderCond: order.order_cond,
+        daytradeShort: order.daytrade_short,
+    }, knownServerInfo());
+    if (problem) return Promise.reject(Object.assign(new Error(problem.message), { mutationNotStarted: true as const }));
     const selected = account ?? accountFor('S');
     return sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: contractKey(contract),
@@ -931,9 +935,16 @@ export function placeFuturesOrder(
     account?: Account,
     opts?: { agentInitiated?: boolean; agentCallId?: string; agentAuto?: boolean; beforeDispatch?: () => void },
 ) {
-    // 倉別／效期／價別不在下單面板提供的範圍就不送（與下單面板、閃電同一套規則）
-    const problem = futuresOrderProblem(order);
-    if (problem) return Promise.reject(Object.assign(new Error(problem), { mutationNotStarted: true as const }));
+    // 送到券商前的最後一道：與送單流程同一套下單規則（CONTEXT.md「下單規則」）
+    const problem = checkOrder(contract, {
+        action: order.action,
+        priceType: order.price_type,
+        price: order.price_type === 'LMT' ? order.price : null,
+        quantity: order.quantity,
+        orderType: order.order_type,
+        ocType: order.octype,
+    }, knownServerInfo());
+    if (problem) return Promise.reject(Object.assign(new Error(problem.message), { mutationNotStarted: true as const }));
     const selected = account ?? accountFor('F');
     return sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: orderableKey(contract),
@@ -1176,8 +1187,9 @@ export function updateOrderPrice(tradeId: string, price: number) {
         const target = await prepareOrderMutation(tradeId, trace);
         traceEndpoint(trace, '/api/v1/order/update_price');
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
-        // 零股委託只能減量（#204）— 任何改價路徑都在送出前擋下
-        if (isOddLot(target.trade.order.order_lot)) throw Object.assign(new Error(ODD_LOT_NO_PRICE_UPDATE), { mutationNotStarted: true });
+        // 改價同樣經過下單規則：零股不能改價（#204）、新價格要在跳動檔位與漲跌停內
+        const problem = checkPriceChange(target.trade.contract, target.trade.order, price);
+        if (problem) throw Object.assign(new Error(problem.message), { mutationNotStarted: true });
         noteMutationIntent(tradeId, { kind: 'price', price });
         return sendOrderMutation<Trade>('/api/v1/order/update_price', {
         trade_id: target.tradeId,
@@ -1190,6 +1202,9 @@ export function updateOrderQty(tradeId: string, quantity: number) {
         const target = await prepareOrderMutation(tradeId, trace);
         traceEndpoint(trace, '/api/v1/order/update_qty');
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
+        if (target.account.account_type === 'S' && !brokerCapabilities(knownServerInfo()).stockQtyChange) {
+            throw Object.assign(new Error(STOCK_QTY_CHANGE_UNSUPPORTED), { mutationNotStarted: true });
+        }
         noteMutationIntent(tradeId, { kind: 'qty', quantity });
         return sendOrderMutation<Trade>('/api/v1/order/update_qty', {
         trade_id: target.tradeId,

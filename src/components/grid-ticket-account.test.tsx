@@ -21,7 +21,7 @@ vi.mock('../lib/trading-mirror-lease', () => ({ getTradingMirrorFresh: () => tru
 vi.mock('../lib/activity', () => ({ trackActivity: vi.fn() }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined, getStreamStatus: () => 'live' }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: () => ({ tick: { close: '100' } }), useTradingLive: () => true }));
-vi.mock('../lib/utils/ticksize', () => ({ stepPrice: (_c: unknown, p: number, step: number) => p + step }));
+vi.mock('../lib/utils/ticksize', async (orig) => ({ ...(await orig<typeof import('../lib/utils/ticksize')>()), stepPrice: (_c: unknown, p: number, step: number) => p + step }));
 import { GridTicket } from './grid-ticket';
 import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from '../lib/server-info-store';
 

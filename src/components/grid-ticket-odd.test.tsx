@@ -23,7 +23,7 @@ vi.mock('../lib/trading-mirror-lease', () => ({ getTradingMirrorFresh: () => tru
 vi.mock('../lib/activity', () => ({ trackActivity: vi.fn() }));
 vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined, getStreamStatus: () => 'live' }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null, o?: { oddLot?: boolean }) => (o?.oddLot ? (code ? h.odd : undefined) : { tick: { close: '100' } }), useTradingLive: () => true }));
-vi.mock('../lib/utils/ticksize', () => ({ stepPrice: (_c: unknown, p: number, step: number) => p + step, roundToTick: (_c: unknown, p: number) => Math.round(p) }));
+vi.mock('../lib/utils/ticksize', async (orig) => ({ ...(await orig<typeof import('../lib/utils/ticksize')>()), stepPrice: (_c: unknown, p: number, step: number) => p + step, roundToTick: (_c: unknown, p: number) => Math.round(p) }));
 import { GridTicket, gridBasePrice, gridOwnerOf, recordGridOwner } from './grid-ticket';
 import { saveOrderLotPreference } from '../lib/order-lot-preference';
 

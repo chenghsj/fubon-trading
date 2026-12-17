@@ -60,6 +60,17 @@ export interface BrokerCapabilities {
     nativeMarketData: boolean;
     /** AI 金鑰存在服務端 Keychain，並提供 CLI 登入設定 */
     serverKeyStore: boolean;
+    // ── 下單方式（CONTEXT.md「券商能力」；由 order-rules 同時用在選項與送單前檢查）
+    /** 信用委託（融資、融券、借券）：富邦 bridge 只收現股（Order.order_cond: Cash） */
+    creditOrders: boolean;
+    /** 現股當沖先賣：富邦 bridge 不收（Order.daytrade_short: False） */
+    daytradeShortOrders: boolean;
+    /** 市價／範圍市價可配 ROD：富邦 bridge 只收 IOC／FOK */
+    marketRodOrders: boolean;
+    /** 選擇權委託：富邦選擇權交易級距尚未完成，僅唯讀行情 */
+    optionOrders: boolean;
+    /** 股票改量：富邦尚未驗證，請刪單後重新委託 */
+    stockQtyChange: boolean;
 }
 
 export const AUTOMATION_UNAVAILABLE = '富邦成交驅動的自動交易尚未支援；請手動管理部位，未建立自動停損停利保護';
@@ -88,6 +99,11 @@ export function brokerCapabilities(info: CapabilityInfo | null | undefined): Bro
         serverMonitor: !fubon,
         nativeMarketData: fubon,
         serverKeyStore: fubon,
+        creditOrders: !fubon,
+        daytradeShortOrders: !fubon,
+        marketRodOrders: !fubon,
+        optionOrders: !fubon,
+        stockQtyChange: !fubon,
     };
 }
 

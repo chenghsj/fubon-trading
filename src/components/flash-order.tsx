@@ -1238,7 +1238,8 @@ export function FlashOrder({
                     ...(gate?.afterConfirm ? { afterConfirm: gate.afterConfirm } : {}),
                     beforeSend: guarded,
                     ...(oddLot ? { orderLot: 'IntradayOdd' as const } : {}),
-                    ...(creditOn ? { orderCond: clickCredit.cond, daytradeShort: clickCredit.daytradeShort } : {}),
+                    // 現沖面板的買進是現股回補：當沖先賣只帶在賣出那一邊
+                    ...(creditOn ? { orderCond: clickCredit.cond, daytradeShort: action === 'Sell' && clickCredit.daytradeShort } : {}),
                     // 委託條件：效期用於限價；期貨另帶倉別與市價鈕的價別
                     orderType: clickOrder.orderType,
                     ...(futures ? { ocType: clickOrder.octype ?? 'Auto', futuresPriceType: clickOrder.priceType } : {}),

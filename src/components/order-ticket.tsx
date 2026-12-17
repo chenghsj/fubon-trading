@@ -343,7 +343,7 @@ export function OrderTicket({
                 orderType,
                 account: orderAccount,
                 serverMode: sameServerMode,
-                ...(isFutures ? { ocType: octype } : { orderLot, orderCond, daytradeShort }),
+                ...(isFutures ? { ocType: octype } : { orderLot, orderCond, daytradeShort: action === 'Sell' && daytradeShort }),
                 ...(bracketOwner === 'background' ? { confirmNote: '括號單由背景執行保護（成交後才盯停損停利，只平倉已成交口數）' } : {}),
                 afterConfirm: async () => {
                     // 確認期間切換了單位：股數與張數不能混用，整筆不送（#204）
@@ -564,7 +564,7 @@ export function OrderTicket({
                     priceType: priceType as FuturesPriceType,
                     orderType,
                     serverMode: sameServerMode,
-                    ...(isFutures ? { ocType: octype } : { orderLot, orderCond, daytradeShort }),
+                    ...(isFutures ? { ocType: octype } : { orderLot, orderCond, daytradeShort: action === 'Sell' && daytradeShort }),
                     confirmNote: `分倉送出 ${allocation.length} 個帳戶`,
                     confirm: {
                         accountLabel: `分倉 ${allocation.length} 戶：${allocation

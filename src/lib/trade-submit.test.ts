@@ -243,10 +243,18 @@ describe('整批送單', () => {
 
 describe('送出的委託內容', () => {
     it('明確價別：市價也照用選的效期', async () => {
+        m.info = { broker: 'shioaji', mode: 'paper' }; // 富邦不收市價 ROD（券商能力）
         await trade.placeQuickOrder(stock, 'Buy', null, 2, { account: s1, priceType: 'MKT', orderType: 'FOK' });
         expect(m.stock.mock.calls[0]![1]).toMatchObject({ price: 0, price_type: 'MKT', order_type: 'FOK', quantity: 2 });
         await trade.placeQuickOrder(fut, 'Sell', null, 1, { account: f1, priceType: 'MKP', orderType: 'ROD', ocType: 'New' });
         expect(m.future.mock.calls[0]![1]).toMatchObject({ price: 0, price_type: 'MKP', order_type: 'ROD', octype: 'New' });
+    });
+
+    it('富邦：市價 ROD、信用委託在確認前就擋下', async () => {
+        await expect(trade.placeQuickOrder(stock, 'Buy', null, 1, { account: s1, priceType: 'MKT', orderType: 'ROD' })).rejects.toMatchObject({ mutationNotStarted: true });
+        await expect(trade.placeQuickOrder(stock, 'Buy', 100, 1, { account: s1, orderCond: 'MarginTrading' })).rejects.toMatchObject({ mutationNotStarted: true });
+        expect(m.confirm).not.toHaveBeenCalled();
+        expect(m.stock).not.toHaveBeenCalled();
     });
 
     it('沒給價別：沿用點價語意（null＝市價 IOC）', async () => {
@@ -260,6 +268,7 @@ describe('送出的委託內容', () => {
     });
 
     it('確認視窗寫出非預設效期與信用條件', async () => {
+        m.info = { broker: 'shioaji', mode: 'paper' }; // 富邦只收現股（券商能力）
         await trade.placeQuickOrder(stock, 'Sell', null, 1, { account: s1, priceType: 'MKT', orderType: 'ROD', orderCond: 'MarginTrading' });
         expect(m.confirm.mock.calls[0]![0]).toMatchObject({ note: '市價 ROD・融資', credit: '融資' });
         expect(m.stock.mock.calls[0]![1]).toMatchObject({ order_cond: 'MarginTrading', order_type: 'ROD' });
