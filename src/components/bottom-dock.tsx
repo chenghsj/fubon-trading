@@ -64,30 +64,39 @@ import { useOpenOrdersTabRequest } from '../lib/dock-events';
 import { useServerInfo } from '../lib/server-info-store';
 import { brokerCapabilities } from '../lib/broker-capabilities';
 import { FubonAccountQuery, type SharedNativeQuery } from './fubon-api-panel';
-import { PnlPanel } from './pnl-panel';
+import { defaultPnlRange, PnlPanel } from './pnl-panel';
 
 type TabKey = 'positions' | 'orders' | 'account' | 'pnl';
-type Source = 'local' | 'broker';
 type BrokerMarket = 'F' | 'S';
+/** 分頁項目：'local' 是本機即時資料，數字是券商唯讀查詢頁。 */
+type ItemKey = 'local' | number;
 
-// 富邦券商來源：各分頁對應的查詢頁（index 為 fubon-api-panel 的 fubonaccount views）
-const BROKER_VIEWS: Record<BrokerMarket, Record<TabKey, { view: number; label: string }[]>> = {
-    F: {
-        positions: [{ view: 6, label: '目前持倉' }],
-        orders: [{ view: 11, label: '今日委託' }, { view: 7, label: '成交明細' }],
-        account: [{ view: 5, label: '權益／當日損益' }],
-        pnl: [{ view: 4, label: '配對損益（估算）' }, { view: 2, label: '平倉紀錄' }],
-    },
-    S: {
-        positions: [{ view: 8, label: '目前持倉' }],
-        orders: [{ view: 10, label: '今日委託' }, { view: 9, label: '成交明細' }],
-        account: [{ view: 0, label: '交割明細' }, { view: 3, label: '信用維持率' }],
-        pnl: [{ view: 1, label: '已實現' }],
-    },
+// 各分頁的券商唯讀查詢項目（view 為 fubon-api-panel 的 fubonaccount views index），
+// 跟本機「即時」排在同一列；市場篩選決定顯示哪些
+const BROKER_ITEMS: Record<TabKey, { view: number; market: BrokerMarket; label: string }[]> = {
+    positions: [
+        { view: 6, market: 'F', label: '期貨持倉' },
+        { view: 8, market: 'S', label: '證券持倉' },
+    ],
+    orders: [
+        { view: 11, market: 'F', label: '期貨今日委託' },
+        { view: 7, market: 'F', label: '期貨成交明細' },
+        { view: 10, market: 'S', label: '證券今日委託' },
+        { view: 9, market: 'S', label: '證券成交明細' },
+    ],
+    account: [
+        { view: 5, market: 'F', label: '期權權益' },
+        { view: 0, market: 'S', label: '交割明細' },
+        { view: 3, market: 'S', label: '信用維持率' },
+    ],
+    pnl: [
+        { view: 4, market: 'F', label: '期權配對損益' },
+        { view: 2, market: 'F', label: '期權平倉紀錄' },
+        { view: 1, market: 'S', label: '證券已實現' },
+    ],
 };
 const TAB_LABELS: Record<TabKey, string> = { positions: '持倉', orders: '委託／成交', account: '資金', pnl: '損益' };
 const GROUPED_ALL = '__grouped';
-const MODE_LABELS: Record<string, string> = { paper: '模擬', demo: '展示', sandbox: '測試環境', live: '正式交易' };
 
 export function BottomDock({
     positions,
@@ -109,11 +118,9 @@ export function BottomDock({
     const info = useServerInfo();
     const caps = brokerCapabilities(info);
     const brokerAvailable = caps.nativePanels;
-    const [source, setSource] = useState<Source>('local');
-    const broker = brokerAvailable && source === 'broker';
-    const [brokerMarket, setBrokerMarket] = useState<BrokerMarket>('F');
-    const [brokerView, setBrokerView] = useState<Partial<Record<string, number>>>({});
-    const [sharedQuery, setSharedQuery] = useState<SharedNativeQuery>({});
+    const [itemPref, setItemPref] = useState<Partial<Record<TabKey, ItemKey>>>({});
+    // 日期區間：本機損益與券商查詢共用，切換項目不重設
+    const [sharedQuery, setSharedQuery] = useState<SharedNativeQuery>(() => defaultPnlRange());
     // 待確認卡「開啟委託查詢」(#201 ③)：委託分頁、全部狀態與帳戶、更新一次
     const [showAllOrders, setShowAllOrders] = useState(0);
     const [accountRefresh, setAccountRefresh] = useState<AccountRefreshControls | null>(null);
@@ -153,7 +160,7 @@ export function BottomDock({
     // 另外灰字列出。模擬模式允許未簽署帳戶。
     const [scope, setScope] = useState('');
     useOpenOrdersTabRequest(() => {
-        setSource('local');
+        setItemPref(old => ({ ...old, orders: 'local' }));
         setTab('orders');
         setMarket('all');
         setScope('');
@@ -183,6 +190,21 @@ export function BottomDock({
     const viewMode: ViewMode = !scope && tradable.length > 1 ? mode : 'merged';
     const scopeAccount =
         tradable.find((a) => refKey(accountToRef(a)) === scope) ?? null;
+
+    // ---- 分頁項目：本機「即時」＋符合市場篩選的券商查詢 ----
+    const accountMarkets = new Set(tradable.map(a => a.account_type));
+    const brokerMarkets = (['F', 'S'] as const).filter(m =>
+        market === 'all' ? accountMarkets.size === 0 || accountMarkets.has(m) : m === market);
+    // 只有券商紀錄的模式（live）沒有本機損益，損益分頁只列券商項目
+    const hasLocal = tab !== 'pnl' || caps.accountLedger !== 'native-only';
+    const items: { key: ItemKey; label: string }[] = [
+        ...(hasLocal ? [{ key: 'local' as const, label: '即時' }] : []),
+        ...(brokerAvailable ? BROKER_ITEMS[tab].filter(i => brokerMarkets.includes(i.market)).map(i => ({ key: i.view, label: i.label })) : []),
+    ];
+    const item = items.find(i => i.key === itemPref[tab]) ?? items[0];
+    const local = item?.key === 'local';
+    const brokerView = typeof item?.key === 'number' ? item.key : null;
+    const setItem = (key: ItemKey) => setItemPref(old => ({ ...old, [tab]: key }));
     const fallback = { stock: selectedStock, futures: selectedFutures };
 
     // 計數器必須跟委託清單看同一份（市場/帳戶範圍過濾後）— 否則
@@ -199,10 +221,10 @@ export function BottomDock({
     // 計數跟持倉清單看同一份：同一部位拆成多筆時算一列
     const positionRowCount = (viewMode === 'grouped' ? legRows : mergedRows)(positions).length;
     const tabs: { key: TabKey; label: string }[] = [
-        { key: 'positions', label: broker ? TAB_LABELS.positions : `持倉 [${positionsStatus === 'ready' ? positionRowCount : positions.length > 0 ? `${positionRowCount}+` : '…'}]` },
+        { key: 'positions', label: `持倉 [${positionsStatus === 'ready' ? positionRowCount : positions.length > 0 ? `${positionRowCount}+` : '…'}]` },
         {
             key: 'orders',
-            label: broker ? TAB_LABELS.orders : `委託／成交 [${ordersStatus === 'ready' ? `${activeOrders}/${scopedTrades.length}` : trades.length > 0 ? `${activeOrders}/${scopedTrades.length}+` : '…'}]`,
+            label: `委託／成交 [${ordersStatus === 'ready' ? `${activeOrders}/${scopedTrades.length}` : trades.length > 0 ? `${activeOrders}/${scopedTrades.length}+` : '…'}]`,
         },
         { key: 'account', label: TAB_LABELS.account },
         { key: 'pnl', label: TAB_LABELS.pnl },
@@ -293,6 +315,8 @@ export function BottomDock({
         { key: 'F', label: '期貨' },
     ];
 
+    const showFilters = items.length > 1 || hasBothMarkets || (local && tab !== 'pnl');
+
     return (
         <div className={styles.dock}>
             <div className={styles.tabBar}>
@@ -307,7 +331,7 @@ export function BottomDock({
                         </Button>
                     ))}
                 </div>
-                {!broker && tab !== 'pnl' && (
+                {local && tab !== 'pnl' && (
                     // 正常時只顯示燈號＋時間；要對帳或斷線時才展開文字。細節都在 tooltip
                     <span className={styles.queryStatus} role='status' title={statusDetail}>
                         <span className={styles.statusDot[statusLevel]} aria-hidden />
@@ -315,130 +339,30 @@ export function BottomDock({
                     </span>
                 )}
                 <span className={styles.tabSpacer} />
-                {!broker && tab !== 'pnl' && (
+                {local && tab !== 'pnl' && (
                     <RefreshButton label={`更新${tabLabel}`} loading={refreshing} onClick={refreshTab} />
                 )}
-                {brokerAvailable && (
-                    <span className={styles.ctrlGroup} role='group' aria-label='資料來源'>
-                        {([['local', MODE_LABELS[info?.mode ?? ''] ?? '目前模式'], ['broker', '富邦券商']] as const).map(([key, label]) => (
-                            <Button size="compact" variant="ghost" key={key}
-                                aria-pressed={source === key}
-                                className={styles.ctrlOpt[source === key ? 'on' : 'off']}
-                                onClick={() => setSource(key)}
+            </div>
+            {showFilters && <div className={styles.filters}>
+                {items.length > 1 && (
+                    <span className={styles.ctrlGroup} role='group' aria-label='查詢項目'>
+                        {items.map(i => (
+                            <Button size="compact" variant="ghost" key={i.key}
+                                aria-pressed={i === item}
+                                title={i.key === 'local' ? '本機即時資料（可操作）' : '富邦券商帳戶唯讀查詢'}
+                                className={styles.ctrlOpt[i === item ? 'on' : 'off']}
+                                onClick={() => setItem(i.key)}
                             >
-                                {label}
+                                {i.label}
                             </Button>
                         ))}
                     </span>
                 )}
-            </div>
-            {broker && (() => {
-                const views = BROKER_VIEWS[brokerMarket][tab];
-                const current = views.find(v => v.view === brokerView[`${brokerMarket}:${tab}`]) ?? views[0]!;
-                return (
-                    <>
-                        <div className={styles.filters}>
-                            <span className={styles.ctrlGroup} role='group' aria-label='市場'>
-                                {([['F', '期貨'], ['S', '證券']] as const).map(([key, label]) => (
-                                    <Button size="compact" variant="ghost" key={key}
-                                        aria-pressed={brokerMarket === key}
-                                        className={styles.ctrlOpt[brokerMarket === key ? 'on' : 'off']}
-                                        onClick={() => setBrokerMarket(key)}
-                                    >
-                                        {label}
-                                    </Button>
-                                ))}
-                            </span>
-                            <span className={styles.ctrlGroup} role='group' aria-label='查詢項目'>
-                                {views.map(v => (
-                                    <Button size="compact" variant="ghost" key={v.view}
-                                        aria-pressed={v === current}
-                                        className={styles.ctrlOpt[v === current ? 'on' : 'off']}
-                                        onClick={() => setBrokerView(old => ({ ...old, [`${brokerMarket}:${tab}`]: v.view }))}
-                                    >
-                                        {v.label}
-                                    </Button>
-                                ))}
-                            </span>
-                            <span className={styles.queryStatus}>富邦券商帳戶 · 唯讀查詢</span>
-                        </div>
-                        <div className={panel.panelBody}>
-                            <FubonAccountQuery
-                                key={current.view}
-                                tab={current.view}
-                                shared={sharedQuery}
-                                onShared={patch => setSharedQuery(old => ({ ...old, ...patch }))}
-                            />
-                        </div>
-                    </>
-                );
-            })()}
-            {!broker && tab === 'pnl' && (
-                <div className={panel.panelBody}>
-                    {caps.accountLedger === 'native-only' ? (
-                        <div role='status' style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start', fontSize: 12 }}>
-                            <span>這個模式沒有本機損益紀錄；已實現與配對損益請看富邦券商的資料。</span>
-                            {brokerAvailable && <Button size="compact" variant="outline" onClick={() => setSource('broker')}>改看富邦券商損益</Button>}
-                        </div>
-                    ) : <PnlPanel />}
-                </div>
-            )}
-            {!broker && tab !== 'pnl' && <>
-            <div className={styles.filters}>
-                <SelectControl
-                    className={styles.accountSelect}
-                    title='帳戶範圍（選個別帳戶會同步下單面板）'
-                    value={scope || (viewMode === 'grouped' ? GROUPED_ALL : '')}
-                    onValueChange={(selectedValue) => {
-                        if (selectedValue === GROUPED_ALL || selectedValue === '') {
-                            setScope('');
-                            setMode(selectedValue === GROUPED_ALL ? 'grouped' : 'merged');
-                            return;
-                        }
-                        const v = selectedValue;
-                        setScope(v);
-                        const acc = tradable.find(
-                            (a) => refKey(accountToRef(a)) === v,
-                        );
-                        if (acc) {
-                            // 個別帳戶：同步 account-store，下單面板跟著切
-                            selectAccount(acc);
-                            onTradesChanged();
-                        }
-                    }}
-                >
-                    <SelectOption value=''>{tradable.length > 1 ? '全部帳戶（合併）' : '全部帳戶'}</SelectOption>
-                    {tradable.length > 1 && <SelectOption value={GROUPED_ALL}>全部帳戶（分帳戶）</SelectOption>}
-                    {tradable.map((a) => {
-                        const key = refKey(accountToRef(a));
-                        return (
-                            <SelectOption key={key} value={key}>
-                                {a.account_type === 'S' ? '[證]' : '[期]'}{' '}
-                                {a.broker_id}-
-                                {maskAccountId(a.account_id, priv)}
-                            </SelectOption>
-                        );
-                    })}
-                    {unsigned.map((a) => {
-                        const key = refKey(accountToRef(a));
-                        return (
-                            <SelectOption
-                                key={key}
-                                value={key}
-                                disabled
-                                title={UNSIGNED_TITLE}
-                            >
-                                {a.account_type === 'S' ? '[證]' : '[期]'}{' '}
-                                {a.broker_id}-
-                                {maskAccountId(a.account_id, priv)} · {UNSIGNED_LABEL}
-                            </SelectOption>
-                        );
-                    })}
-                </SelectControl>
                 {hasBothMarkets && <span className={styles.ctrlGroup} role='group' aria-label='市場篩選'>
                     {marketChips.map((c) => (
                         <Button size="compact" variant="ghost"
                             key={c.key}
+                            aria-pressed={market === c.key}
                             className={
                                 styles.ctrlOpt[market === c.key ? 'on' : 'off']
                             }
@@ -448,7 +372,85 @@ export function BottomDock({
                         </Button>
                     ))}
                 </span>}
-            </div>
+                {local && tab !== 'pnl' && (
+                    <SelectControl
+                        className={styles.accountSelect}
+                        title='帳戶範圍（選個別帳戶會同步下單面板）'
+                        value={scope || (viewMode === 'grouped' ? GROUPED_ALL : '')}
+                        onValueChange={(selectedValue) => {
+                            if (selectedValue === GROUPED_ALL || selectedValue === '') {
+                                setScope('');
+                                setMode(selectedValue === GROUPED_ALL ? 'grouped' : 'merged');
+                                return;
+                            }
+                            const v = selectedValue;
+                            setScope(v);
+                            const acc = tradable.find(
+                                (a) => refKey(accountToRef(a)) === v,
+                            );
+                            if (acc) {
+                                // 個別帳戶：同步 account-store，下單面板跟著切
+                                selectAccount(acc);
+                                onTradesChanged();
+                            }
+                        }}
+                    >
+                        <SelectOption value=''>{tradable.length > 1 ? '全部帳戶（合併）' : '全部帳戶'}</SelectOption>
+                        {tradable.length > 1 && <SelectOption value={GROUPED_ALL}>全部帳戶（分帳戶）</SelectOption>}
+                        {tradable.map((a) => {
+                            const key = refKey(accountToRef(a));
+                            return (
+                                <SelectOption key={key} value={key}>
+                                    {a.account_type === 'S' ? '[證]' : '[期]'}{' '}
+                                    {a.broker_id}-
+                                    {maskAccountId(a.account_id, priv)}
+                                </SelectOption>
+                            );
+                        })}
+                        {unsigned.map((a) => {
+                            const key = refKey(accountToRef(a));
+                            return (
+                                <SelectOption
+                                    key={key}
+                                    value={key}
+                                    disabled
+                                    title={UNSIGNED_TITLE}
+                                >
+                                    {a.account_type === 'S' ? '[證]' : '[期]'}{' '}
+                                    {a.broker_id}-
+                                    {maskAccountId(a.account_id, priv)} · {UNSIGNED_LABEL}
+                                </SelectOption>
+                            );
+                        })}
+                    </SelectControl>
+                )}
+                {brokerView !== null && <span className={styles.queryStatus}>富邦券商帳戶 · 唯讀查詢</span>}
+            </div>}
+            {brokerView !== null && (
+                <div className={panel.panelBody}>
+                    <FubonAccountQuery
+                        key={brokerView}
+                        tab={brokerView}
+                        shared={sharedQuery}
+                        onShared={patch => setSharedQuery(old => ({ ...old, ...patch }))}
+                    />
+                </div>
+            )}
+            {local && tab === 'pnl' && (
+                <div className={panel.panelBody}>
+                    <PnlPanel
+                        market={market}
+                        range={{ start: sharedQuery.start ?? '', end: sharedQuery.end ?? '' }}
+                        onRange={range => setSharedQuery(old => ({ ...old, ...range }))}
+                    />
+                </div>
+            )}
+            {!item && (
+                <div role='status' style={{ padding: 12, fontSize: 12 }}>
+                    這個模式沒有本機損益紀錄，也沒有可用的券商查詢。
+                </div>
+            )}
+            {local && tab !== 'pnl' && <>
             <div className={styles.summaryRow}>
                 <span className={styles.sumItem}>
                     <span className={styles.sumLabel}>總損益</span>
@@ -497,7 +499,7 @@ export function BottomDock({
                 )}
             </div>
             {queryError && <div role="status" style={{ padding: '4px 10px', fontSize: 12 }}>{queryError}</div>}
-            {!broker && tab === 'positions' && (
+            {tab === 'positions' && (
                 <PositionsPane
                     positions={positions}
                     initialStatus={positionsStatus}
@@ -509,7 +511,7 @@ export function BottomDock({
                     onSelectCode={onSelectCode}
                 />
             )}
-            {!broker && tab === 'orders' && (
+            {tab === 'orders' && (
                 <OrdersPane
                     trades={trades}
                     initialStatus={ordersStatus}
@@ -528,7 +530,7 @@ export function BottomDock({
                 />
             )}
             </>}
-            {!broker && tab === 'account' && (
+            {local && tab === 'account' && (
                 <div className={panel.panelBody}>
                     <AccountPane
                         mode={viewMode}

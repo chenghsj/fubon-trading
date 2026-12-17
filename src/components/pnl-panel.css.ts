@@ -43,3 +43,22 @@ export const zeroLine = style({
 
 export const curveUp = style({ stroke: vars.color.up });
 export const curveDown = style({ stroke: vars.color.down });
+
+export const rangeField = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: vars.space.xs,
+    fontSize: '0.72rem',
+    color: vars.color.mutedForeground,
+    whiteSpace: 'nowrap',
+});
+
+export const rangeInput = style({
+    height: 24,
+    padding: `0 ${vars.space.xs}`,
+    fontSize: '0.72rem',
+    color: vars.color.foreground,
+    background: 'transparent',
+    border: `1px solid ${vars.color.border}`,
+    borderRadius: vars.radius.sm,
+});
