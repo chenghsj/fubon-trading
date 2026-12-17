@@ -1255,6 +1255,20 @@ class Broker:
             return [deepcopy(t) for t in self.trades.values() if t["order"]["account"] == account]
 
     def place(self, contract_key, order, account, *, client_tag=None, paper_cost=None, strategy_day=None):
+        """Send one order; a refusal of this service is written to the mutation log.
+
+        The front end may show only the HTTP status; this line explains a
+        close or an order that never reached the broker.
+        """
+        try:
+            return self._place(contract_key, order, account, client_tag=client_tag, paper_cost=paper_cost, strategy_day=strategy_day)
+        except ValueError as error:
+            if type(error) is ValueError:
+                MUTATION_LOG.warning("place refused code=%s action=%s qty=%s mode=%s: %s", str(contract_key.get("code", ""))[:24],
+                                     order.get("action"), order.get("quantity"), self.config.mode, error)
+            raise
+
+    def _place(self, contract_key, order, account, *, client_tag=None, paper_cost=None, strategy_day=None):
         with self.lock:
             if self.transitioning:
                 raise ValueError("交易模式正在切換，請重新解鎖後確認帳戶")

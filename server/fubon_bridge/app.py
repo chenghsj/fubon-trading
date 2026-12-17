@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from .broker import Broker
+from .broker import MUTATION_LOG, Broker
 from .config import Config, ROOT
 from .data_dir import data_paths
 from .mapping import now
@@ -851,6 +851,8 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     def place_order(body: PlaceOrder):
         order = body.stock_order or body.futures_order
         if order.quantity > cfg.max_quantity:
+            MUTATION_LOG.warning("place refused code=%s qty=%s mode=%s: over local max %s",
+                                 body.contract.code[:24], order.quantity, cfg.mode, cfg.max_quantity)
             raise ValueError(f"超過本機單筆數量上限 {cfg.max_quantity}")
         account = broker.account(order.account)
         cost=body.paper_cost.model_dump() if body.paper_cost else None
