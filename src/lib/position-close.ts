@@ -6,6 +6,8 @@
 // The order of a close, always the same:
 //   1. check the position and the account (nothing touched yet);
 //   2. take the account + contract's 平倉 lock (also across windows);
+//   2b. Fubon: refuse while a broker 條件單 on the product may still fire —
+//      it would close the position again and open the other side;
 //   3. end the position's 停損停利 — while any exit is out or unknown, or an
 //      end is not confirmed, nothing is sent (#216: never two exits);
 //   4. send the close (stocks: whole lots at market + odd shares at the limit);
@@ -56,6 +58,8 @@ export interface StopResult { stopped: number; blocked: string[]; failed: string
 /** Everything a close reaches outside itself. Production: the App's engines
  * and broker; tests: in-memory fakes. */
 export interface ClosePorts {
+    /** broker 條件單 (Fubon 停損停利) on these products that may still fire; [] when the broker keeps none */
+    brokerConditions(account: Account, codes: readonly string[]): Promise<{ guid: string; status: string }[]>;
     stopProtections(scope: Omit<ProtectionScope, 'env'>): Promise<StopResult>;
     restoreProtection(legs: NewTrigger[], contract: ContractBase, account: Account): Promise<boolean>;
     readHeld(account: Account, codes: readonly string[]): Promise<number>;
@@ -116,6 +120,13 @@ export function closeProblem(p: PositionToClose, mode: CloseMode, isTradable: (a
 }
 
 export const defaultClosePorts: ClosePorts = {
+    async brokerConditions(account, codes) {
+        const [{ knownServerInfo }, { brokerCapabilities }] = await Promise.all([import('./server-info-store'), import('./broker-capabilities')]);
+        const caps = brokerCapabilities(knownServerInfo());
+        if (!caps.brokerExits || !caps.brokerWrites) return [];
+        const { fetchExitConditions } = await import('./shioaji');
+        return (await fetchExitConditions(account, codes)).conditions;
+    },
     async stopProtections(scope) { return (await import('./flash-conditional')).flashStopProtections(scope); },
     async restoreProtection(legs, contract, account) { return (await import('./flash-conditional')).flashRestoreProtection(legs, contract, account); },
     async readHeld(account, codes) { return (await import('./flash-conditional')).flashReadHeld(account, codes, false); },
@@ -176,6 +187,19 @@ export function closePosition(p: PositionToClose, mode: CloseMode, guard: CloseG
                 ? warnIfStillHeld(net, code, { readHeld: () => ports.readHeld(account, codes), notify: n => ports.notify(n),
                     ...(ports.sleep ? { sleep: ports.sleep } : {}), ...(ports.delays ? { delays: ports.delays } : {}) })
                 : Promise.resolve(false));
+            const verb = mode === 'reverse' ? '反手' : '平倉';
+            try {
+                const conditions = await ports.brokerConditions(account, codes);
+                if (conditions.length) {
+                    const statuses = [...new Set(conditions.map(c => c.status))].join('、');
+                    done({ kind: 'refused', mode, code, reason: `${code} 在富邦還有 ${conditions.length} 筆可能觸發的條件單（${statuses}）。`
+                        + `為避免${verb}後條件單再觸發、反向開倉，這筆沒有送出；請先到「富邦智慧條件單」面板取消後再${verb}` });
+                    return;
+                }
+            } catch (error) {
+                done({ kind: 'refused', mode, code, reason: `無法確認富邦條件單（${message(error)}）。為避免${verb}後條件單再觸發，這筆沒有送出` });
+                return;
+            }
             try {
                 stop = await ports.stopProtections({
                     account: { account_type: account.account_type, broker_id: account.broker_id, account_id: account.account_id },

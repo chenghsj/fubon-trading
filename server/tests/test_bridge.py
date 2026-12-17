@@ -355,3 +355,32 @@ def test_fubon_minute_start_is_shifted_to_terminal_close_label():
     broker.sdk.marketdata = NS(rest_client=NS(futopt=NS(historical=NS(candles=lambda **_: {"data": [row]}))))
     result = broker.kbars(dict(code="TXFK6", security_type="FUT"), "2025-01-01", "2025-01-03")
     assert result["datetime"] == ["2025-01-02T08:46:00+08:00"]
+
+
+def test_exit_conditions_reads_both_sessions_and_keeps_live_or_unknown_ones():
+    """平倉 safety: a broker 條件單 that may still fire is reported; ended ones and other products are not."""
+    broker, row, captured = fake_live_broker()
+    a = broker.account_rows()[0]
+    seen = []
+    def conditions(_account, **params):
+        seen.append(str(params.get("market_type")))
+        if "Night" in seen[-1]:
+            return NS(is_success=False, message="查無資料")
+        return NS(is_success=True, data=[
+            NS(guid="G1", symbol="TXFK6", condition_symbol="TXFK6", status="條件比對中"),
+            NS(guid="G2", symbol="TXFK6", condition_symbol="TXFK6", status="刪除成功"),
+            NS(guid="G3", symbol="MXFK6", condition_symbol="MXFK6", status="條件比對中"),
+            NS(guid="G4", symbol="TXFK6", condition_symbol="TXFK6", status=""),
+        ])
+    broker.sdk.futopt.get_condition_order = conditions
+    assert broker.exit_conditions(a, ["TXFR1", "TXFK6"]) == [
+        dict(guid="G1", status="條件比對中"), dict(guid="G4", status="狀態不明")]
+    assert len(seen) == 2 and any("Night" in s for s in seen)
+
+
+def test_exit_conditions_failed_read_raises():
+    broker, row, captured = fake_live_broker()
+    a = broker.account_rows()[0]
+    broker.sdk.futopt.get_condition_order = lambda *_a, **_k: NS(is_success=False, message="業務系統流量控管")
+    with pytest.raises(ValueError, match="流量控管"):
+        broker.exit_conditions(a, ["TXFK6"])

@@ -1508,6 +1508,59 @@ class Broker:
                 raise ValueError("券商帳戶仍有庫存或未完成委託，請先處理並核對後再切換")
         self.ready()
 
+    # Status texts of a broker 條件單 that can no longer fire. Anything else,
+    # including a status this service does not recognise, counts as live.
+    _ENDED_CONDITION_WORDS = ("刪除", "取消", "失效", "失敗", "成交", "過期", "到期", "結束", "完成")
+
+    def exit_conditions(self, account, codes):
+        """Broker 條件單 on these products that may still fire.
+
+        A 平倉／反手 must not go out while one could still close the position
+        again (it would open the other side). Both futures sessions are read;
+        a failed read raises, and the caller then sends nothing.
+        """
+        if not self.config.broker_orders:
+            return []
+        wanted = {str(c).strip().upper() for c in codes if str(c).strip()}
+        if not wanted:
+            raise ValueError("缺少商品代碼，無法確認條件單")
+        futures = account["account_type"] == "F"
+        with self.lock:
+            self.ready()
+            raw = self.raw_account(account)
+            client = self.sdk.futopt if futures else self.sdk.stock
+            if futures:
+                try:
+                    from fubon_neo.constant import FutOptConditionMarketType
+                    sessions = [{"market_type": FutOptConditionMarketType.Future}, {"market_type": FutOptConditionMarketType.FutureNight}]
+                except ImportError:  # Test doubles without the SDK installed.
+                    sessions = [{"market_type": "Future"}, {"market_type": "FutureNight"}]
+            else:
+                sessions = [{}]
+            rows = []
+            for params in sessions:
+                ACCOUNT_READS.wait()
+                result = client.get_condition_order(raw, **params)
+                if (not field(result, "is_success", False)
+                        and str(field(result, "message", "") or "").strip() in _EMPTY_ORDER_REPLIES):
+                    continue
+                part = unwrap(result)
+                if part is None:
+                    continue
+                if not isinstance(part, list):
+                    raise ValueError("條件單查詢未回傳完整清單")
+                rows += part
+        live = []
+        for row in rows:
+            symbols = {str(field(row, key, "") or "").strip().upper() for key in ("symbol", "condition_symbol")}
+            if not symbols & wanted:
+                continue
+            status = str(field(row, "status", "") or "").strip()
+            if status and any(word in status for word in self._ENDED_CONDITION_WORDS):
+                continue
+            live.append(dict(guid=str(field(row, "guid", "") or ""), status=status or "狀態不明"))
+        return live
+
     def positions(self, account):
         with self.lock:
             if not self.config.broker_orders:

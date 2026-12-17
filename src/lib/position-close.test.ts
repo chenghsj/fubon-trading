@@ -12,13 +12,14 @@ const stk = (net: number, cond = 'Cash'): PositionToClose => ({ account: stkAcct
 const snap = { exitAction: 'Sell' as const, stop: 95, take: 110, quantity: 2 };
 const flush = () => new Promise(r => setTimeout(r, 0));
 
-function ports(o: { stop?: Partial<StopResult>; send?: () => Promise<unknown>; close?: { final: boolean; filled: number } | null; held?: number; lockFree?: boolean } = {}) {
+function ports(o: { conditions?: { guid: string; status: string }[] | Error; stop?: Partial<StopResult>; send?: () => Promise<unknown>; close?: { final: boolean; filled: number } | null; held?: number; lockFree?: boolean } = {}) {
     const calls: string[] = [];
     let lockRun: Promise<void> = Promise.resolve();
     const p: ClosePorts & { calls: string[]; notices: { title: string }[]; watched: () => Promise<void> } = {
         calls,
         notices: [],
         watched: () => lockRun,
+        brokerConditions: vi.fn(async () => { if (o.conditions instanceof Error) throw o.conditions; return o.conditions ?? []; }),
         stopProtections: vi.fn(async scope => { calls.push(`stop:${scope.codes.join(',')}:${scope.odd}`); return { stopped: 0, blocked: [], failed: [], restore: [], env: 'e', ...o.stop }; }),
         restoreProtection: vi.fn(async legs => { calls.push(`restore:${legs.map((l: { kind?: string; price: number; quantity: number }) => `${l.kind}@${l.price}x${l.quantity}`).join('+')}`); return true; }),
         readHeld: vi.fn(async () => o.held ?? 2),
@@ -55,6 +56,20 @@ describe('closePosition', () => {
         // a partial end is never undone silently: the user is told it is unprotected
         expect(closeNotices(out).map(n => n.title)).toEqual(['平倉未送出', '部分停損停利已取消（未受保護）']);
         expect(failed.restoreProtection).not.toHaveBeenCalled();
+    });
+
+    it('refuses while a broker 條件單 on the product may still fire, or cannot be confirmed (Fubon)', async () => {
+        const live = ports({ conditions: [{ guid: 'G1', status: '條件比對中' }] });
+        const out = await closePosition(fut(2), 'reverse', {}, live);
+        expect(out).toMatchObject({ kind: 'refused', reason: expect.stringContaining('富邦智慧條件單') });
+        expect((out as { reason: string }).reason).toContain('條件比對中');
+        expect(live.brokerConditions).toHaveBeenCalledWith(futAcct, ['TXFR1', 'TXFJ6']);
+        // nothing ended, nothing sent
+        expect(live.stopProtections).not.toHaveBeenCalled();
+        expect(live.sendFutures).not.toHaveBeenCalled();
+        const unknown = ports({ conditions: new Error('業務系統流量控管') });
+        expect(await closePosition(fut(2), 'close', {}, unknown)).toMatchObject({ kind: 'refused', reason: expect.stringContaining('無法確認富邦條件單') });
+        expect(unknown.sendFutures).not.toHaveBeenCalled();
     });
 
     it('refuses while another close of the same product holds the lock', async () => {

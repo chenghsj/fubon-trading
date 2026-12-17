@@ -883,6 +883,13 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
             raise ValueError("無效修改數量")
         return broker.mutate(body.trade_id, "quantity", body.quantity)
 
+    @app.post("/api/v1/portfolio/exit_conditions")
+    def exit_conditions(body: dict = Body(...)):
+        codes = body.get("codes")
+        if not isinstance(codes, list) or not all(isinstance(c, str) for c in codes) or len(codes) > 8:
+            raise ValueError("商品代碼格式錯誤")
+        return dict(conditions=broker.exit_conditions(broker.account(body), codes))
+
     @app.post("/api/v1/portfolio/position_unit")
     def positions(body: dict = Body(...)):
         return broker.positions(broker.account(body))

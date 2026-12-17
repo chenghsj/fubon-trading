@@ -1270,6 +1270,12 @@ export function fetchPositions(
         { unit: accountType === 'S' ? 'Share' : 'Common' });
 }
 
+/** Broker 條件單 (Fubon 停損停利) on these products that may still fire (平倉 safety). */
+export function fetchExitConditions(account: Pick<Account, 'account_type' | 'broker_id' | 'account_id'>, codes: readonly string[]) {
+    return accountQueryPost<{ conditions: { guid: string; status: string }[] }>('/api/v1/portfolio/exit_conditions',
+        account.account_type as AccountTypeName, account, { codes: [...codes] });
+}
+
 export function fetchAccountBalance(account?: AccountSelector) {
     return accountQueryPost<AccountBalance>('/api/v1/portfolio/account_balance', 'S', account);
 }
