@@ -16,6 +16,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .chart_analysis import (
+    AiProvider,
     ChartAnalysisError,
     ChartAnalyzer,
     FENCED_JSON_RE,
@@ -121,7 +122,7 @@ class TradeReviewRequest(BaseModel):
     include_market_context: bool = True
     focus: Literal["comprehensive", "discipline", "entry_exit", "risk_cost"] = "comprehensive"
     user_notes: str = Field(default="", max_length=1000)
-    provider: Literal["auto", "agy", "gemini_api"] = "auto"
+    provider: AiProvider = "auto"
     model: str = Field(default="", max_length=80)
     effort: Literal["low", "medium", "high", "xhigh"] = "low"
     save: bool = True

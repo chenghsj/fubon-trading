@@ -2126,3 +2126,42 @@ def test_summary_keeps_a_bounded_answer(tmp_path):
     req = ChartAnalysisRequest(**_sample_payload(provider="codex"))
     record = store.save_from_exchange(req, dict(provider="codex", summary=summary))
     assert store.get(record["id"])["summary"]["answer"] == summary["answer"]
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude", "openai_api", "anthropic_api"])
+def test_text_prompt_runs_on_every_chart_engine(monkeypatch, provider):
+    """Trade review shares the chart engine choice, so the text-only path takes every engine."""
+    seen: list = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        reply = {"output": [{"type": "message", "content": [{"type": "output_text", "text": "檢討"}]}]} \
+            if provider == "openai_api" else {"stop_reason": "end_turn", "content": [{"type": "text", "text": "檢討"}]}
+        return httpx.Response(200, json=reply)
+
+    async def fake_run(cmd, *, stdin, **_):
+        seen.append((cmd, stdin.decode()))
+        if provider == "codex":
+            Path(cmd[cmd.index("--output-last-message") + 1]).write_text("檢討")
+            return 0, "transcript", "", 1.0
+        return 0, json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "檢討"}), "", 1.0
+
+    analyzer = ChartAnalyzer(
+        binary_finder=lambda name, _: f"/bin/{name}" if name == provider else None,
+        gemini_key_reader=lambda: None,
+        api_key_readers={provider: lambda: "synthetic-key"},
+        http_client_factory=lambda _: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    monkeypatch.setattr(analyzer, "_run_subprocess", fake_run)
+    result = asyncio.run(analyzer.run_text_prompt(
+        provider=provider, model="", effort="medium", system_prompt="系統", user_prompt="成交明細",
+    ))
+    assert result["provider"] == provider
+    assert result["raw_text"] == "檢討"
+    assert result["model"]
+    assert len(seen) == 1
+    if provider in ("codex", "claude"):
+        cmd, stdin = seen[0]
+        assert "成交明細" in stdin and "--image" not in cmd
+    else:
+        assert "成交明細" in json.dumps(seen[0], ensure_ascii=False)

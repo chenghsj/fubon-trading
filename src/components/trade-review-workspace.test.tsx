@@ -356,13 +356,13 @@ describe('TradeReviewWorkspace', () => {
         expect(screen.queryByTestId('trade-review-kpis')).toBeNull();
     });
 
-    it.each([['codex', 'Codex CLI', 'gpt-6-sol'], ['claude', 'Claude CLI', 'claude-sonnet-5-5'], ['openai_api', 'OpenAI API', 'gpt-6-sol'], ['anthropic_api', 'Claude API', 'claude-sonnet-5-5']] as const)('keeps a %s chart preference out of trade review and protects a late broker result', async (cliId, cliLabel, cliModel) => {
+    it.each([['codex', 'Codex CLI', 'gpt-6-sol'], ['claude', 'Claude CLI', 'claude-sonnet-5-5'], ['openai_api', 'OpenAI API', 'gpt-6-sol'], ['anthropic_api', 'Claude API', 'claude-sonnet-5-5']] as const)('runs trade review on the shared %s agent setting and protects a late broker result', async (cliId, cliLabel, cliModel) => {
         const user = userEvent.setup();
         localStorage.setItem('fubon.chartAi.prefs.v1', JSON.stringify({ provider: cliId, modelByProvider: { [cliId]: cliModel } }));
         mocks.fetchProviders.mockResolvedValue({
             default_provider: cliId,
             providers: [
-                { ...providersFixture.providers[0]!, id: cliId, label: cliLabel, available: true },
+                { ...providersFixture.providers[0]!, id: cliId, label: cliLabel, available: true, models: [{ id: cliModel, label: cliModel, efforts: ['low', 'medium', 'high'] }] },
                 ...providersFixture.providers,
             ],
         });
@@ -371,7 +371,7 @@ describe('TradeReviewWorkspace', () => {
         render(<TradeReviewWorkspace active />);
         await screen.findByTestId('trade-review-kpis');
         await user.click(screen.getByRole('button', { name: '開始 AI 檢討' }));
-        expect(mocks.requestReview.mock.calls[0]?.[0]).toMatchObject({ provider: 'agy' });
+        expect(mocks.requestReview.mock.calls[0]?.[0]).toMatchObject({ provider: cliId, model: cliModel });
         const signal = mocks.requestReview.mock.calls[0]?.[1] as AbortSignal;
         await user.click(screen.getByRole('combobox', { name: '交易資料來源' }));
         await user.click(await screen.findByRole('option', { name: 'Paper 模擬帳簿' }));
@@ -380,6 +380,15 @@ describe('TradeReviewWorkspace', () => {
         expect(screen.queryByTestId('trade-review-kpis')).toBeNull();
         expect(screen.queryByTestId('trade-review-verdict')).toBeNull();
         expect(JSON.parse(localStorage.getItem('fubon.chartAi.prefs.v1')!).provider).toBe(cliId);
+    });
+
+    it('writes an engine change back to the agent settings shared with chart analysis', async () => {
+        const user = userEvent.setup();
+        render(<TradeReviewWorkspace active />);
+        await screen.findByTestId('trade-review-kpis');
+        await user.click(screen.getByRole('combobox', { name: 'AI 引擎' }));
+        await user.click(await screen.findByRole('option', { name: /Gemini API/ }));
+        expect(JSON.parse(localStorage.getItem('fubon.chartAi.prefs.v1')!).provider).toBe('gemini_api');
     });
 
     it('supports quick-sort and column-header sorting in detail tables and blocks money sort under privacy mode', async () => {
