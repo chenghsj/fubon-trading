@@ -63,6 +63,7 @@ vi.mock('../lib/stream', () => ({ getAliasFor: () => undefined }));
 vi.mock('../lib/tick-bands', () => ({ useTickBandsVersion: () => 0 }));
 vi.mock('../lib/utils/ticksize', () => ({ roundToTick: (_c: unknown, p: number) => p, stepPrice: (_c: unknown, p: number, step: number) => p + step }));
 import { FlashOrder } from './flash-order';
+import { secretMoney } from '../lib/privacy';
 
 const fut = { code: 'TXFR1', name: '臺股期貨', security_type: 'FUT', exchange: 'TAIFEX', reference: 100, limit_up: 0, limit_down: 0 } as unknown as ContractInfo;
 const text = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c : text(c))).join('');
@@ -351,7 +352,7 @@ it('the protect settings: applying saves them on the panel and locks the ladder'
 
 it('平倉 ends this panel\'s 停損停利 first, then closes; an exit out or unknown blocks the close', async () => {
     const order: string[] = [];
-    m.stop.mockImplementation(async (scope: unknown) => { order.push('stop'); expect(scope).toEqual({ account: { account_type: 'F', broker_id: 'BR', account_id: 'F5678' }, codes: ['TXFR1'], odd: false }); return { stopped: 2, blocked: [], failed: [],
+    m.stop.mockImplementation(async (scope: unknown) => { order.push('stop'); expect(scope).toEqual({ account: { account_type: 'F', broker_id: 'BR', account_id: 'F5678' }, codes: ['TXFR1'], odd: null }); return { stopped: 2, blocked: [], failed: [],
         restore: [{ exitAction: 'Sell', stop: 95, take: 110, quantity: 2 }] }; });
     m.place.mockImplementation(async () => { order.push('close'); return { order: { id: 'c' }, status: { status: 'Submitted' } }; });
     const r = await mount({ order: PROTECT, net: 2 });
@@ -360,7 +361,8 @@ it('平倉 ends this panel\'s 停損停利 first, then closes; an exit out or un
     expect(order).toEqual(['stop', 'close']);
     expect(m.place.mock.calls[0]![4]).toMatchObject({ ocType: 'Cover' });
     // quantities in the product's unit (口), not a count of protections
-    expect(operationNotice(m.notify, '⚡ 平倉已送出')).toMatchObject({ body: expect.stringContaining('已先取消停損停利（2 口）') });
+    // (masked like a position size, #268)
+    expect(operationNotice(m.notify, '⚡ 平倉已送出')).toMatchObject({ body: expect.stringContaining(`已先取消停損停利（${secretMoney('2 口')}）`) });
     // the unfilled-close watch: what was held, what was protected, put back as Cover OCO triggers
     const [before, snaps, code, unit, deps] = m.watch.mock.calls[0]!;
     expect([before, snaps, code, unit]).toEqual([2, [{ exitAction: 'Sell', stop: 95, take: 110, quantity: 2 }], 'TXFR1', '口']);

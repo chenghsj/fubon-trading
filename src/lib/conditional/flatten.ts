@@ -9,6 +9,7 @@
 // It never opens a position: every order closes a position that was just
 // read, never more; a product whose cancel is not confirmed is not closed.
 
+import { stockExitLegs } from '../stock-exit-legs';
 import { createAccountQuery } from '../account-query';
 import { canTrade } from '../account-tradable';
 import { getAccountState } from '../account-store';
@@ -314,16 +315,16 @@ async function sendClose(o: FlattenOrder, account: Account, serverMode: ServerMo
         });
         return;
     }
-    // stocks (現股): whole lots at market, the odd remainder as an
-    // IntradayOdd limit at the price limit (零股沒有市價)
-    const lots = Math.floor(o.quantity / 1000);
-    const odd = o.quantity % 1000;
+    // stocks (現股): whole lots at market, the odd remainder at the price limit
+    const legs = stockExitLegs(contract, o.action, o.quantity);
+    if ('problem' in legs) throw Object.assign(new Error(`${legs.problem}，未送出`), { mutationNotStarted: true });
+    // 全平並取消: the whole lots go out even when the odd leg cannot (a panic close closes what it can)
+    const { lots, odd, oddLimit: limit } = legs;
     if (lots > 0) await placeQuickOrder(contract, o.action, null, lots, { source: 'system', bypassRisk: true, account, serverMode });
     if (odd > 0) {
         // the whole lots already went out: say so (they are read back)
         const partial = lots > 0 ? { partialSent: lots * 1000 } : {};
-        const limit = o.action === 'Sell' ? contract.limit_down : contract.limit_up;
-        if (!limit || !(limit > 0)) throw Object.assign(new Error(`零股 ${odd} 股需要漲跌停價，未送出`), { mutationNotStarted: lots === 0, ...partial });
+        if (limit === null) throw Object.assign(new Error(`零股 ${odd} 股需要漲跌停價，未送出`), { mutationNotStarted: lots === 0, ...partial });
         try {
             await placeQuickOrder(contract, o.action, limit, odd, { source: 'system', bypassRisk: true, account, orderLot: 'IntradayOdd', serverMode });
         } catch (e) {
