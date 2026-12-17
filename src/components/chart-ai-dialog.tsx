@@ -4,7 +4,6 @@ import {
     AlertTriangle,
     BookmarkCheck,
     BookmarkPlus,
-    ChartNoAxesGantt,
     Check,
     Copy,
     Download,
@@ -16,10 +15,10 @@ import {
     RefreshCw,
     Sparkles,
     Star,
-    Trash2,
     X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { AiLayerActions } from './chart-ai-layer-actions';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
@@ -930,34 +929,22 @@ export function ChartAiWorkspace({
                     </div>
                     {onApplyFib && (
                         <div className={styles.fibToolGroup}>
-                            <Button
-                                size="compact"
-                                variant="outline"
-                                className={styles.fibActionBtn}
-                                disabled={!hasBars || analyzing}
-                                title="請 AI 辨識目前畫面波段並自動畫出費波那契回撤"
-                                onClick={handleAiFib}
-                            >
-                                <ChartNoAxesGantt size={12} aria-hidden />
-                                AI 畫費波那契
-                            </Button>
-                            {hasAiLevels && setAiLevels && !result?.summary?.levels?.length && (
-                                <Button size="compact" variant="ghost" onClick={() => setAiLevels(null)}>
-                                    <Trash2 size={12} aria-hidden />清除 AI 價位
-                                </Button>
-                            )}
-                            {hasAiFib && onClearAiFib && (
-                                <Button
-                                    size="compact"
-                                    variant="ghost"
-                                    disabled={analyzing}
-                                    title="清除圖表上的 AI 費波那契"
-                                    onClick={handleClearAiFib}
-                                >
-                                    <Trash2 size={12} aria-hidden />
-                                    清除 AI 費波那契
-                                </Button>
-                            )}
+                            <AiLayerActions
+                                layer="費波那契"
+                                applied={hasAiFib && !result?.fib_retracement}
+                                applyLabel="AI 畫費波那契"
+                                applyTitle="請 AI 辨識目前畫面波段並自動畫出費波那契回撤"
+                                applyDisabled={!hasBars || analyzing}
+                                clearDisabled={analyzing}
+                                onApply={handleAiFib}
+                                onClear={onClearAiFib ? handleClearAiFib : undefined}
+                            />
+                            {/* 結果卡已有同一顆清除鈕時，工具列不重複顯示 */}
+                            <AiLayerActions
+                                layer="價位"
+                                applied={hasAiLevels && !result?.summary?.levels?.length}
+                                onClear={setAiLevels ? () => setAiLevels(null) : undefined}
+                            />
                         </div>
                     )}
                 </div>
