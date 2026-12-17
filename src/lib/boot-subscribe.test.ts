@@ -152,6 +152,29 @@ describe('subscribeTradeReports', () => {
         await discarded;
         await vi.waitFor(() => expect(mocks.subscribe).toHaveBeenCalledWith(unsigned));
         expect(unsigned.signed).toBe(false);
+        // First learning the mode only supersedes the boot check; the queued
+        // recheck owns the outcome, so this is not a failed subscription.
+        expect(mocks.notify).not.toHaveBeenCalled();
+    });
+
+    it('still reports a check discarded by a change between known modes', async () => {
+        mocks.simulation = true;
+        const pending = deferred();
+        mocks.health.mockImplementationOnce(() => pending.promise.then(() => health()));
+        const run = subscribeTradeReports();
+        const discarded = expect(run).rejects.toThrow('模式已變更');
+        await vi.waitFor(() => expect(mocks.health).toHaveBeenCalledOnce());
+        mocks.simulation = false;
+        mocks.version += 1;
+        pending.resolve();
+        await discarded;
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
+    });
+
+    it('reports a failure while the mode is still unknown', async () => {
+        mocks.accounts.mockRejectedValue(new Error('connection reset'));
+        await expect(subscribeTradeReports()).rejects.toThrow('connection reset');
+        expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '委託回報訂閱失敗' }));
     });
 
     it.each(['production', 'unknown', 'roundtrip', 'removed'] as const)('does not apply stale health or subscribe from it after %s', async change => {
