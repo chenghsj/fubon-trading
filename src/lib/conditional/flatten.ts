@@ -9,6 +9,7 @@
 // It never opens a position: every order closes a position that was just
 // read, never more; a product whose cancel is not confirmed is not closed.
 
+import { orderNotSent } from '../order-outcome';
 import { stockExitLegs } from '../stock-exit-legs';
 import { createAccountQuery } from '../account-query';
 import { canTrade } from '../account-tradable';
@@ -253,7 +254,7 @@ export async function executeFlatten(scope: FlattenScope, hooks: FlattenHooks): 
                 result.sent.push({ code: o.code, action: o.action, quantity: o.quantity, market: o.market, account: o.account });
                 sentFor.push({ account, order: o });
             } catch (e) {
-                const notStarted = (e as { mutationNotStarted?: boolean })?.mutationNotStarted;
+                const notStarted = orderNotSent(e);
                 const partial = (e as { partialSent?: number })?.partialSent;
                 if (partial) result.sent.push({ code: o.code, action: o.action, quantity: partial, market: o.market, account: o.account });
                 // anything that may have gone out is read back too

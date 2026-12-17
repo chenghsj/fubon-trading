@@ -16,6 +16,7 @@
 // while the lock is held and reports by itself. The broker and the engines
 // are reached only through ClosePorts (loaded on first use).
 
+import { orderNotSent } from './order-outcome';
 import { canTrade } from './account-tradable';
 import { contractMarket } from './contract-market';
 import { restoreAfterUnfilledClose, restoreTriggers, warnIfStillHeld, withFlattenLock, type CloseState, type RestoreLeg } from './flash-flatten-restore';
@@ -206,7 +207,7 @@ export function closePosition(p: PositionToClose, mode: CloseMode, guard: CloseG
                     if (stop.restore.length) ports.notify(unprotectedNotice(mode, code, `${mode === 'reverse' ? '反手' : '平倉'}後的確認失敗（${message(error)}）`));
                 }
             } catch (error) {
-                const notStarted = !!(error as { mutationNotStarted?: boolean } | null)?.mutationNotStarted;
+                const notStarted = orderNotSent(error);
                 const accountChanged = message(error) === ACCOUNT_CHANGED;
                 const hadProtection = !!stop?.restore.length;
                 if (notStarted || accountChanged) {

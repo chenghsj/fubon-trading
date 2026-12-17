@@ -1,3 +1,4 @@
+import { orderNotSent } from '../lib/order-outcome';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
@@ -357,7 +358,7 @@ export function OddSpreadView({
             onOrdersChanged?.();
         } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
-            const notStarted = (e instanceof Error && e.name === 'OrderConfirmCancelled') || !!(e && typeof e === 'object' && 'mutationNotStarted' in e);
+            const notStarted = (e instanceof Error && e.name === 'OrderConfirmCancelled') || orderNotSent(e);
             if (notStarted && sent.length === 0) {
                 // 確定一筆都沒送出：解除鎖定
                 if (lockId) clearClickLock(lockId);
@@ -735,7 +736,7 @@ async function confirmHedge(rec: SpreadExecRecord) {
         accountLabel: accountConfirmLabel(rec.account),
         note: `整零價差補單（${p.leg === 'odd' ? '盤中零股' : '整股'}・最新價限價 ROD）：${p.reason}`,
     }).catch((e: unknown) => {
-        if ((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted) notify({ kind: 'err', title: '整零價差：補單未送出', body: e instanceof Error ? e.message : String(e) });
+        if (orderNotSent(e)) notify({ kind: 'err', title: '整零價差：補單未送出', body: e instanceof Error ? e.message : String(e) });
         return false;
     });
     if (!ok) return;

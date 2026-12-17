@@ -15,7 +15,7 @@ import { trackActivity } from './activity';
 import { accountConfirmLabel, requestOrderConfirm } from './order-confirm';
 import { creditLabel, isOddLot, lotLabel, orderQtyUnit, type CreditLabel } from './odd-lot';
 import { defaultOrderTypeFor, quickOrderNote } from './order-conditions';
-import { classifyOrderError, type OrderErrorKind } from './order-outcome';
+import { classifyOrderError, orderNotSent, type OrderErrorKind } from './order-outcome';
 import { fmtPrice } from './utils/format';
 import { checkOrderAllowed, getRiskSettings } from './risk';
 import { clickNoConfirmActive, withClickLock } from './click-no-confirm';
@@ -658,7 +658,7 @@ export async function placeStockExitByShares(
             if (out.length > 0) {
                 const msg = e instanceof Error ? e.message : String(e);
                 // 只有確定沒送出（mutationNotStarted）才說未送出；否則結果未知
-                throw new Error((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted
+                throw new Error(orderNotSent(e)
                     // mutationNotStarted 也包含券商立即回 Failed（已送達但未成立）
                     ? `整張分單已送出，零股分單未成立（未送出或被券商拒絕）：${msg}`
                     : `整張分單已送出，零股分單結果未知，請核對委託，勿直接重送：${msg}`);

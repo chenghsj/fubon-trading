@@ -48,6 +48,11 @@ export function classifyOrderError(e: unknown): OrderErrorKind {
     return 'rejected';
 }
 
+/** 確定沒送出（送出前擋下、503、NotConnected）。其他一律不能當沒送出：可能已送達券商。 */
+export function orderNotSent(e: unknown): boolean {
+    return classifyOrderError(e) === 'not-sent';
+}
+
 export const OUTCOME_UNKNOWN_GUIDANCE =
     '委託可能已經成立。請等待委託回報，或到「委託」分頁確認；確認前請勿重新下單。系統會自動更新委託一次。';
 

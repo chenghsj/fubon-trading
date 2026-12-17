@@ -1,3 +1,4 @@
+import { orderNotSent } from './order-outcome';
 import { knownServerInfo } from './server-info-store';
 import { brokerCapabilities } from './broker-capabilities';
 import { canTrade } from './account-tradable';
@@ -1623,7 +1624,6 @@ const creditOpts = (t: TriggerOrder) => ({
     ...(t.daytradeShort ? { daytradeShort: true } : {}),
 });
 
-const notStarted = (e: unknown) => !!(e as { mutationNotStarted?: boolean })?.mutationNotStarted;
 
 async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
     const ctx = await sendContext(t, rec.env);
@@ -1652,7 +1652,7 @@ async function dispatch(t: TriggerOrder, rec: ExitRecord, lastPrice: number) {
         exitSent(t, rec, trade, lastPrice, op);
     } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        if (notStarted(e)) notSentExit(t, rec, message);
+        if (orderNotSent(e)) notSentExit(t, rec, message);
         else exitUnknown(t, rec, message);
     }
 }
@@ -1731,7 +1731,7 @@ async function sendPending(id: string, allowUnpast: boolean) {
         const message = e instanceof Error ? e.message : String(e);
         const f = box.fired;
         if (!f) { refused(message); return; } // nothing fired: still 待確認 (if it was)
-        if (!notStarted(e)) { exitUnknown(f.t, f.rec, message); return; }
+        if (!orderNotSent(e)) { exitUnknown(f.t, f.rec, message); return; }
         if (f.t.bracketId) { notSentExit(f.t, f.rec, message); return; }
         // refused after firing, nothing sent: back to 待確認; the siblings are
         // re-armed and re-evaluated against the latest price
