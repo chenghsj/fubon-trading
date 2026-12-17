@@ -305,6 +305,10 @@ class ChartHigherTimeframe(BaseModel):
         return cleaned
 
 
+# Engines the chart and text-only (trade review) paths both accept.
+AiProvider = Literal["auto", "agy", "gemini_api", "codex", "claude", "openai_api", "anthropic_api"]
+
+
 class ChartAnalysisRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -314,7 +318,7 @@ class ChartAnalysisRequest(BaseModel):
     exchange: str = Field(default="", max_length=16)
     interval: str = Field(min_length=1, max_length=16)
     session_mode: Literal["all", "day"] = "all"
-    provider: Literal["auto", "agy", "gemini_api", "codex", "claude", "openai_api", "anthropic_api"] = "auto"
+    provider: AiProvider = "auto"
     model: str = Field(default="", max_length=80)
     effort: Literal["low", "medium", "high", "xhigh"] = "low"
     focus: Literal["overview", "entry_exit", "structure", "risk"] = "overview"
@@ -1604,6 +1608,33 @@ def _parse_gemini_api_models(payload: Any) -> list[dict[str, Any]]:
     return models
 
 
+
+def _chart_result(
+    provider: str,
+    label: str,
+    raw_result: dict[str, Any],
+    req: "ChartAnalysisRequest",
+    screenshot: tuple[bytes, str] | None,
+    summary: Any,
+    fib: Any,
+    analysis: str,
+) -> dict[str, Any]:
+    return {
+        "provider": provider,
+        "provider_label": label,
+        "model": raw_result["model"],
+        "summary": summary,
+        "fib_retracement": fib,
+        "analysis": analysis,
+        "used_screenshot": screenshot is not None,
+        "bar_count": len(req.candles),
+        "duration_seconds": raw_result["duration_seconds"],
+        "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
+        "usage": raw_result["usage"],
+        "warnings": [],
+    }
+
+
 class ChartAnalyzer:
     """Orchestrates chart AI analysis across local CLIs and Gemini API."""
 
@@ -1949,16 +1980,16 @@ class ChartAnalyzer:
     async def run_text_prompt(
         self,
         *,
-        provider: Literal["auto", "agy", "gemini_api"] = "auto",
+        provider: AiProvider = "auto",
         model: str = "",
         effort: Literal["low", "medium", "high", "xhigh"] = "low",
         system_prompt: str,
         user_prompt: str,
         temperature: float = 0.2,
     ) -> dict[str, Any]:
-        """Run a text-only prompt across AGY CLI or Gemini API under the shared concurrency gate."""
+        """Run a text-only prompt on any configured engine under the shared concurrency gate."""
         validated_model = validate_model_name(model)
-        target, agy_bin, api_key = await self._resolve_target(provider)
+        target, agy_bin, api_key = await self._resolve_target(provider, allow_chart_clis=True)
         timeout = _timeout_seconds()
         async with self._semaphore:
             if target == "agy":
@@ -1977,6 +2008,26 @@ class ChartAnalyzer:
                     "provider_label": "AGY (Antigravity CLI)",
                     **result,
                 }
+            if target == "codex":
+                assert agy_bin is not None
+                result = await self._invoke_codex_raw(
+                    system_prompt, user_prompt,
+                    model=validated_model, effort=effort, codex_bin=agy_bin, timeout=timeout,
+                )
+                return {"provider": "codex", "provider_label": "Codex CLI", **result}
+            if target == "claude":
+                assert agy_bin is not None
+                result = await self._invoke_claude_raw(
+                    system_prompt, user_prompt,
+                    model=validated_model, effort=effort, claude_bin=agy_bin, timeout=timeout,
+                )
+                return {"provider": "claude", "provider_label": "Claude CLI", **result}
+            if target in HTTP_API_PROVIDERS:
+                result = await self._invoke_http_api_raw(
+                    target, system_prompt, user_prompt,
+                    model=validated_model, effort=effort, api_key=api_key, timeout=timeout,
+                )
+                return {"provider": target, "provider_label": HTTP_API_PROVIDERS[target]["label"], **result}
             resolved_model = await self._resolve_gemini_model_for_run(validated_model, api_key)
             result = await self._invoke_gemini_raw(
                 system_prompt=system_prompt,
@@ -2065,6 +2116,43 @@ class ChartAnalyzer:
         except OSError as exc:
             raise ChartAnalysisError(502, f"無法啟動 {provider_label}：{_sanitize_error_text(str(exc))}") from exc
 
+    async def _invoke_codex_raw(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        model: str,
+        effort: str,
+        codex_bin: str,
+        timeout: int,
+        image_png: bytes | None = None,
+    ) -> dict[str, Any]:
+        model = model or DEFAULT_CODEX_MODEL
+        with tempfile.TemporaryDirectory(prefix="fubon_ai_codex_") as tmpdir:
+            result = Path(tmpdir) / "answer.txt"
+            cmd = [
+                os.path.abspath(codex_bin), "exec", "--skip-git-repo-check", "--ephemeral",
+                "--ignore-user-config", "--sandbox", "read-only", "--disable", "shell_tool",
+                "--disable", "apps", "-c", 'web_search="disabled"',
+                "--model", model, "-c", f'model_reasoning_effort="{effort}"',
+                "--output-last-message", str(result),
+            ]
+            if image_png is not None:
+                image = Path(tmpdir) / "chart.png"
+                image.write_bytes(image_png)
+                cmd.extend(["--image", str(image)])
+            # The CLI transcript can echo the prompt. Only expose the final answer.
+            code, _, _, elapsed = await self._run_subprocess(
+                [*cmd, "-"], cwd=tmpdir, timeout=timeout, provider_label="Codex CLI",
+                stdin=f"{system_prompt}\n\n{user_prompt}".encode(),
+            )
+            if code:
+                raise ChartAnalysisError(502, "Codex CLI 分析失敗，請檢查 codex login、CLI 版本、模型權限與額度")
+            raw = result.read_text(encoding="utf-8").strip() if result.is_file() else ""
+        if not raw:
+            raise ChartAnalysisError(502, "Codex CLI 未回傳分析內容，請重試")
+        return {"model": model, "raw_text": raw, "duration_seconds": round(elapsed, 2), "usage": None}
+
     async def _run_codex(
         self,
         req: ChartAnalysisRequest,
@@ -2072,74 +2160,45 @@ class ChartAnalyzer:
         screenshot: tuple[bytes, str] | None,
         timeout: int,
     ) -> dict[str, Any]:
-        model = req.model or DEFAULT_CODEX_MODEL
         system, user = build_chart_prompt(req, has_inline_image=screenshot is not None)
-        with tempfile.TemporaryDirectory(prefix="fubon_chart_codex_") as tmpdir:
-            result = Path(tmpdir) / "answer.txt"
-            cmd = [
-                os.path.abspath(codex_bin), "exec", "--skip-git-repo-check", "--ephemeral",
-                "--ignore-user-config", "--sandbox", "read-only", "--disable", "shell_tool",
-                "--disable", "apps", "-c", 'web_search="disabled"',
-                "--model", model, "-c", f'model_reasoning_effort="{req.effort}"',
-                "--output-last-message", str(result),
-            ]
-            if screenshot is not None:
-                image = Path(tmpdir) / "chart.png"
-                image.write_bytes(screenshot[0])
-                cmd.extend(["--image", str(image)])
-            # The CLI transcript can echo the prompt. Only expose the final answer.
-            code, _, _, elapsed = await self._run_subprocess(
-                [*cmd, "-"], cwd=tmpdir, timeout=timeout, provider_label="Codex CLI",
-                stdin=f"{system}\n\n{user}".encode(),
-            )
-            if code:
-                raise ChartAnalysisError(502, "Codex CLI 分析失敗，請檢查 codex login、CLI 版本、模型權限與額度")
-            raw = result.read_text(encoding="utf-8").strip() if result.is_file() else ""
-
-        summary, fib, analysis = _extract_structured_for_request(raw, req)
+        raw_result = await self._invoke_codex_raw(
+            system, user, model=req.model, effort=req.effort, codex_bin=codex_bin, timeout=timeout,
+            image_png=screenshot[0] if screenshot is not None else None,
+        )
+        summary, fib, analysis = _extract_structured_for_request(raw_result["raw_text"], req)
         if not summary and not fib and not analysis:
             raise ChartAnalysisError(502, "Codex CLI 未回傳分析內容，請重試")
-        return {
-            "provider": "codex",
-            "provider_label": "Codex CLI",
-            "model": model,
-            "summary": summary,
-            "fib_retracement": fib,
-            "analysis": analysis,
-            "used_screenshot": screenshot is not None,
-            "bar_count": len(req.candles),
-            "duration_seconds": round(elapsed, 2),
-            "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
-            "usage": None,
-            "warnings": [],
-        }
+        return _chart_result("codex", "Codex CLI", raw_result, req, screenshot, summary, fib, analysis)
 
-    async def _run_claude(
+    async def _invoke_claude_raw(
         self,
-        req: ChartAnalysisRequest,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        model: str,
+        effort: str,
         claude_bin: str,
-        screenshot: tuple[bytes, str] | None,
         timeout: int,
+        image_b64: str | None = None,
     ) -> dict[str, Any]:
-        model = req.model or DEFAULT_CLAUDE_MODEL
-        system, user = build_chart_prompt(req, has_inline_image=screenshot is not None)
+        model = model or DEFAULT_CLAUDE_MODEL
         content: list[dict[str, Any]] = []
-        if screenshot is not None:
+        if image_b64 is not None:
             content.append({
                 "type": "image",
-                "source": {"type": "base64", "media_type": "image/png", "data": screenshot[1]},
+                "source": {"type": "base64", "media_type": "image/png", "data": image_b64},
             })
-        content.append({"type": "text", "text": user})
+        content.append({"type": "text", "text": user_prompt})
         message = {"type": "user", "message": {"role": "user", "content": content}}
-        # The screenshot travels inline over stdin, so the CLI needs no tools at all.
+        # Any image travels inline over stdin, so the CLI needs no tools at all.
         cmd = [
             os.path.abspath(claude_bin), "-p",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--safe-mode", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
             "--disable-slash-commands", "--no-session-persistence", "--permission-prompts", "none",
-            "--system-prompt", system, "--model", model, "--effort", req.effort,
+            "--system-prompt", system_prompt, "--model", model, "--effort", effort,
         ]
-        with tempfile.TemporaryDirectory(prefix="fubon_chart_claude_") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="fubon_ai_claude_") as tmpdir:
             code, stdout_text, _, elapsed = await self._run_subprocess(
                 cmd, cwd=tmpdir, timeout=timeout, provider_label="Claude CLI",
                 stdin=(json.dumps(message, ensure_ascii=False) + "\n").encode(),
@@ -2158,25 +2217,32 @@ class ChartAnalyzer:
         if code or not payload or payload.get("is_error") or payload.get("subtype") != "success":
             raise ChartAnalysisError(502, "Claude CLI 分析失敗，請檢查 claude auth login、CLI 版本、模型權限與額度")
         raw = str(payload.get("result") or "").strip()
-
-        summary, fib, analysis = _extract_structured_for_request(raw, req)
-        if not summary and not fib and not analysis:
+        if not raw:
             raise ChartAnalysisError(502, "Claude CLI 未回傳分析內容，請重試")
         usage = payload.get("usage")
         return {
-            "provider": "claude",
-            "provider_label": "Claude CLI",
             "model": model,
-            "summary": summary,
-            "fib_retracement": fib,
-            "analysis": analysis,
-            "used_screenshot": screenshot is not None,
-            "bar_count": len(req.candles),
+            "raw_text": raw,
             "duration_seconds": round(elapsed, 2),
-            "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
             "usage": usage if isinstance(usage, dict) else None,
-            "warnings": [],
         }
+
+    async def _run_claude(
+        self,
+        req: ChartAnalysisRequest,
+        claude_bin: str,
+        screenshot: tuple[bytes, str] | None,
+        timeout: int,
+    ) -> dict[str, Any]:
+        system, user = build_chart_prompt(req, has_inline_image=screenshot is not None)
+        raw_result = await self._invoke_claude_raw(
+            system, user, model=req.model, effort=req.effort, claude_bin=claude_bin, timeout=timeout,
+            image_b64=screenshot[1] if screenshot is not None else None,
+        )
+        summary, fib, analysis = _extract_structured_for_request(raw_result["raw_text"], req)
+        if not summary and not fib and not analysis:
+            raise ChartAnalysisError(502, "Claude CLI 未回傳分析內容，請重試")
+        return _chart_result("claude", "Claude CLI", raw_result, req, screenshot, summary, fib, analysis)
 
     async def _invoke_agy_raw(
         self,
@@ -2382,40 +2448,43 @@ class ChartAnalyzer:
             "usage": usage if isinstance(usage, dict) else None,
         }
 
-    async def _run_http_api(
+    async def _invoke_http_api_raw(
         self,
-        req: ChartAnalysisRequest,
         provider: str,
+        system: str,
+        user: str,
+        *,
+        model: str,
+        effort: str,
         api_key: str,
-        screenshot: tuple[bytes, str] | None,
         timeout: int,
+        image_b64: str | None = None,
     ) -> dict[str, Any]:
         spec = HTTP_API_PROVIDERS[provider]
         label = spec["label"]
-        model = req.model or spec["default_model"]
-        system, user = build_chart_prompt(req, has_inline_image=screenshot is not None)
+        model = model or spec["default_model"]
         content: list[dict[str, Any]] = []
         if provider == "openai_api":
             content.append({"type": "input_text", "text": user})
-            if screenshot is not None:
-                content.append({"type": "input_image", "image_url": PNG_DATA_URL_PREFIX + screenshot[1]})
+            if image_b64 is not None:
+                content.append({"type": "input_image", "image_url": PNG_DATA_URL_PREFIX + image_b64})
             headers = {"Authorization": f"Bearer {api_key}"}
             body: dict[str, Any] = {
                 "model": model, "instructions": system, "store": False,
-                "reasoning": {"effort": req.effort},
+                "reasoning": {"effort": effort},
                 "input": [{"role": "user", "content": content}],
             }
         else:
-            if screenshot is not None:
+            if image_b64 is not None:
                 content.append({
                     "type": "image",
-                    "source": {"type": "base64", "media_type": "image/png", "data": screenshot[1]},
+                    "source": {"type": "base64", "media_type": "image/png", "data": image_b64},
                 })
             content.append({"type": "text", "text": user})
             headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
             body = {
                 "model": model, "max_tokens": 16000, "system": system,
-                "output_config": {"effort": req.effort},
+                "output_config": {"effort": effort},
                 "messages": [{"role": "user", "content": content}],
             }
 
@@ -2473,25 +2542,34 @@ class ChartAnalyzer:
                 raise ChartAnalysisError(502, "Claude API 拒絕了這次請求，請調整問題後重試")
             blocks = [b for b in dicts(data.get("content")) if b.get("type") == "text"]
         raw = "\n".join(str(b.get("text") or "") for b in blocks).strip()
-
-        summary, fib, analysis = _extract_structured_for_request(raw, req)
-        if not summary and not fib and not analysis:
+        if not raw:
             raise ChartAnalysisError(502, f"{label} 未回傳分析內容，請重試")
         usage = data.get("usage")
         return {
-            "provider": provider,
-            "provider_label": label,
             "model": model,
-            "summary": summary,
-            "fib_retracement": fib,
-            "analysis": analysis,
-            "used_screenshot": screenshot is not None,
-            "bar_count": len(req.candles),
+            "raw_text": raw,
             "duration_seconds": round(elapsed, 2),
-            "generated_at": datetime.now(tz=TAIPEI_TZ).isoformat(),
             "usage": usage if isinstance(usage, dict) else None,
-            "warnings": [],
         }
+
+    async def _run_http_api(
+        self,
+        req: ChartAnalysisRequest,
+        provider: str,
+        api_key: str,
+        screenshot: tuple[bytes, str] | None,
+        timeout: int,
+    ) -> dict[str, Any]:
+        label = HTTP_API_PROVIDERS[provider]["label"]
+        system, user = build_chart_prompt(req, has_inline_image=screenshot is not None)
+        raw_result = await self._invoke_http_api_raw(
+            provider, system, user, model=req.model, effort=req.effort, api_key=api_key, timeout=timeout,
+            image_b64=screenshot[1] if screenshot is not None else None,
+        )
+        summary, fib, analysis = _extract_structured_for_request(raw_result["raw_text"], req)
+        if not summary and not fib and not analysis:
+            raise ChartAnalysisError(502, f"{label} 未回傳分析內容，請重試")
+        return _chart_result(provider, label, raw_result, req, screenshot, summary, fib, analysis)
 
     async def _run_gemini_api(
         self,

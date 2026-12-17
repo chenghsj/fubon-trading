@@ -28,10 +28,10 @@ import { cn } from '@/lib/utils';
 import {
     CHART_AI_EFFORT_OPTIONS,
     fetchChartAiProviders,
-    loadChartAiPrefs,
     onAiProvidersChanged,
     resolveModelAndEffort,
-    saveChartAiPrefs,
+    updateChartAiPrefs,
+    useChartAiPrefs,
     type ChartAiConcreteProviderId,
     type ChartAiEffort,
     type ChartAiPrefs,
@@ -64,7 +64,6 @@ import * as styles from './trade-review-workspace.css';
 
 const DEFAULT_MODEL_VALUE = '__default__';
 const ALL_ACCOUNTS_VALUE = '__all__';
-const REVIEW_PREFS_KEY = 'fubon.tradeReview.prefs.v1';
 const REVIEW_MONEY_SORT_KEYS = new Set(['quantity', 'estimated_gross_pnl', 'unrealized_pnl', 'filled_quantity']);
 const REVIEW_DEFAULT_SORT_DIR: Record<string, SortDir> = {
     time: 'desc',
@@ -168,11 +167,6 @@ export interface TradeReviewController {
     removeHistoryItem: (id: string) => void;
 }
 
-// Trade review runs on the text-only path, which supports these engines only.
-function isTradeReviewProvider(id: ChartAiProviderId): id is 'auto' | 'agy' | 'gemini_api' {
-    return id === 'auto' || id === 'agy' || id === 'gemini_api';
-}
-
 export function useTradeReviewController({ active }: { active: boolean }): TradeReviewController {
     const [accountsResp, setAccountsResp] = useState<TradeReviewAccountsResponse | null>(null);
     const [accountsError, setAccountsError] = useState<string | null>(null);
@@ -183,10 +177,8 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
     const [includeMarketContext, setIncludeMarketContext] = useState(true);
     const [focus, setFocus] = useState<TradeReviewFocus>('comprehensive');
     const [userNotes, setUserNotes] = useState('');
-    const [prefs, setPrefs] = useState<ChartAiPrefs>(() => {
-        const saved = loadChartAiPrefs(REVIEW_PREFS_KEY);
-        return isTradeReviewProvider(saved.provider) ? saved : { ...saved, provider: 'auto' };
-    });
+    // Engine, model and effort are the same AI agent settings the chart analysis uses.
+    const prefs = useChartAiPrefs();
 
     const [providersResp, setProvidersResp] = useState<ChartAiProvidersResponse | null>(null);
     const [providersError, setProvidersError] = useState<string | null>(null);
@@ -209,13 +201,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
     const reviewAbortRef = useRef<AbortController | null>(null);
     const sourceInitializedRef = useRef(false);
 
-    const updatePrefs = useCallback((updater: (prev: ChartAiPrefs) => ChartAiPrefs) => {
-        setPrefs((prev) => {
-            const next = updater(prev);
-            saveChartAiPrefs(next, REVIEW_PREFS_KEY);
-            return next;
-        });
-    }, []);
+    const updatePrefs = updateChartAiPrefs;
 
     const resetReviewScope = useCallback(() => {
         summaryAbortRef.current?.abort();
@@ -301,11 +287,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
             void fetchChartAiProviders(nextController.signal)
                 .then((data) => {
                     if (disposed || nextController.signal.aborted) return;
-                    const providers = data.providers.filter(provider => isTradeReviewProvider(provider.id));
-                    setProvidersResp({
-                        providers,
-                        default_provider: providers.find(provider => provider.available)?.id ?? null,
-                    });
+                    setProvidersResp(data);
                     setLoadingProviders(false);
                 })
                 .catch((err) => {
@@ -406,10 +388,9 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         reviewAbortRef.current = controller;
 
         const requestedProvider = overrideProvider ?? prefs.provider;
-        const targetProvider = isTradeReviewProvider(requestedProvider) ? requestedProvider : 'auto';
-        const concreteProviderId: ChartAiConcreteProviderId | null = targetProvider === 'auto'
+        const concreteProviderId: ChartAiConcreteProviderId | null = requestedProvider === 'auto'
             ? (providersResp?.default_provider ?? null)
-            : targetProvider;
+            : requestedProvider;
         const targetInfo = concreteProviderId
             ? providersResp?.providers.find((p) => p.id === concreteProviderId) ?? null
             : null;
@@ -431,7 +412,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 include_market_context: includeMarketContext,
                 focus,
                 user_notes: userNotes,
-                provider: targetProvider,
+                provider: requestedProvider,
                 model: resolved.model,
                 effort: resolved.effectiveEffort,
                 save: true,

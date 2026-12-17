@@ -279,7 +279,7 @@ export interface TradeReviewRequestPayload {
     include_market_context: boolean;
     focus: TradeReviewFocus;
     user_notes: string;
-    provider: Extract<ChartAiProviderId, 'auto' | 'agy' | 'gemini_api'>;
+    provider: ChartAiProviderId;
     model: string;
     effort: ChartAiEffort;
     save: boolean;
