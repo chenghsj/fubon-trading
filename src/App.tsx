@@ -106,7 +106,7 @@ import {
 import { isTauri, openPopout } from './lib/tauri';
 import { notify } from './lib/trade';
 import { tradingActionObserved, useTradingState } from './lib/trading-state';
-import { quickOrderBlockMessage } from './lib/quick-order-support';
+import { panelGate, type PanelGate } from './lib/panel-gate';
 import { ensureStream } from './lib/stream';
 import { ensureAccounts } from './lib/account-store';
 import type { ContractInfo, SecurityType } from './lib/types/contract';
@@ -289,28 +289,9 @@ function BlockBody({
     workspaceGen: number;
 }) {
     const serverInfo = useServerInfo();
-    if (!serverInfo) return <div className={styles.blockPlaceholder}>讀取服務功能…</div>;
-    if (isFubonApiPanel(block.type)) return <FubonApiPanel key={block.type} type={block.type} />;
-    const unavailable = panelUnavailable(block.type, serverInfo, contract);
-    if (unavailable) {
-        return <div className={styles.blockPlaceholder} data-panel-unavailable={block.type} role='status'>
-            未支援：{unavailable}
-        </div>;
-    }
-    if (contract?.security_type === 'IND' && indexBlockMessage(block.type)) {
-        return <IndexBlockUnavailable type={block.type} />;
-    }
-    const quickOrderMessage = quickOrderBlockMessage(contract?.security_type, block.type);
-    if (quickOrderMessage) {
-        return <div className={styles.blockPlaceholder}>{quickOrderMessage}</div>;
-    }
-    if (contract?.combo && comboBlockMessage(block.type)) {
-        return (
-            <div className={styles.blockPlaceholder}>
-                {comboBlockMessage(block.type)}
-            </div>
-        );
-    }
+    // 面板可用性：與彈出視窗同一套判斷（panel-gate）
+    const gate = panelGate(block.type, serverInfo, contract);
+    if (gate) return <PanelGateView type={block.type} gate={gate} />;
     switch (block.type) {
         case 'watchlist':
             return <Watchlist {...watchlistProps} />;
@@ -632,34 +613,21 @@ function BlockPlaceholder({ phase = 'idle' }: { phase?: AsyncPhase }) {
     </div>;
 }
 
-function indexBlockMessage(type: BlockType): string | null {
-    if (type === 'depth' || type === 'depthmap') {
-        return '指數 Quote 行情不含五檔委託資料';
+/** 面板不能顯示時的內容（主視窗與彈出視窗共用） */
+function PanelGateView({ type, gate }: { type: BlockType; gate: PanelGate }) {
+    switch (gate.kind) {
+        case 'loading':
+            return <div className={styles.blockPlaceholder}>讀取服務功能…</div>;
+        case 'fubonApi':
+            return isFubonApiPanel(type) ? <FubonApiPanel key={type} type={type} /> : null;
+        case 'unavailable':
+            return <div className={styles.blockPlaceholder} data-panel-unavailable={type} role='status'>
+                未支援：{gate.message}
+            </div>;
+        default:
+            // 指數、商品類型、組合商品
+            return <div className={styles.blockPlaceholder}>{gate.message}</div>;
     }
-    if (type === 'tape' || type === 'volprofile') {
-        return '指數沒有即時 Tick 串流，此面板不支援盤中更新';
-    }
-    if (type === 'flash' || type === 'grid' || type === 'oddspread') {
-        return '指數商品不可下單';
-    }
-    return null;
-}
-
-function IndexBlockUnavailable({ type }: { type: BlockType }) {
-    return (
-        <div className={styles.blockPlaceholder}>
-            {indexBlockMessage(type)}
-        </div>
-    );
-}
-
-// 組合商品是行情/圖表身分 — 下單類面板要導向組合單（整體 action ×
-// 組合型別的展開語意，一般單腿下單面板無法表達）
-function comboBlockMessage(type: BlockType): string | null {
-    if (type === 'ticket' || type === 'grid' || type === 'flash' || type === 'oddspread') {
-        return '組合商品請使用「組合單」面板下單';
-    }
-    return null;
 }
 
 interface BlockViewProps {
@@ -827,14 +795,12 @@ function PopoutView({
         return () => clearInterval(t);
     }, [type]);
     const meta = BLOCK_META[type];
-    const quickOrderMessage = quickOrderBlockMessage(contract?.security_type, type);
 
     const serverInfo = useServerInfo();
-    const unavailable = panelUnavailable(type, serverInfo, contract);
+    // 面板可用性：與主視窗同一套判斷、同一個順序（panel-gate）
+    const gate = panelGate(type, serverInfo, contract);
     let body: React.ReactNode = <BlockPlaceholder />;
-    if (!serverInfo) body = <div className={styles.blockPlaceholder}>讀取服務功能…</div>;
-    else if (isFubonApiPanel(type)) body = <FubonApiPanel key={type} type={type} />;
-    else if (unavailable) body = <div className={styles.blockPlaceholder} data-panel-unavailable={type} role='status'>未支援：{unavailable}</div>;
+    if (gate) body = <PanelGateView type={type} gate={gate} />;
     else if (type === 'pnl') body = <PnlPanel />;
     else if (type === 'holdingmap')
         // popout 點持股 → 切換主視窗的選取商品；呈現／分組從面板帶入，之後只在這個視窗內切換
@@ -859,20 +825,7 @@ function PopoutView({
                 onPick={broadcastSelectCode}
             />
         );
-    else if (
-        contract?.security_type === 'IND' &&
-        indexBlockMessage(type)
-    ) {
-        body = <IndexBlockUnavailable type={type} />;
-    } else if (quickOrderMessage) {
-        body = <div className={styles.blockPlaceholder}>{quickOrderMessage}</div>;
-    } else if (contract?.combo && comboBlockMessage(type)) {
-        body = (
-            <div className={styles.blockPlaceholder}>
-                {comboBlockMessage(type)}
-            </div>
-        );
-    } else if (contract) {
+    else if (contract) {
         switch (type) {
             case 'chart':
                 body = (
