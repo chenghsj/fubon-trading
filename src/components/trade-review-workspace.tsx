@@ -59,6 +59,7 @@ import { maskAccountId, maskMoney, revealText, usePrivacyMode, usePrivacyMoney }
 import { nextSortState, sortRows, taifexTimeSortKey, type SortDir, type SortState } from '../lib/table-sort';
 import { fmtMoney, fmtPrice, fmtSigned } from '../lib/utils/format';
 import { todayStr } from '../lib/utils/date';
+import { compactDateTime, compactSessionTime } from '../lib/native-display';
 import * as dialogStyles from './chart-ai-dialog.css';
 import * as styles from './trade-review-workspace.css';
 
@@ -1111,7 +1112,7 @@ export function TradeReviewView({
                                                 <tr><td className={styles.td} colSpan={7}>{sectionUnavailable('fills') ? '成交明細取得不完整' : '當日無成交明細'}</td></tr>
                                             ) : sortedFills.map((f) => (
                                                 <tr key={f.id}>
-                                                    <td className={styles.td}>{[f.date, f.time].filter(Boolean).join(' ') || '—'}</td>
+                                                    <td className={styles.td} title={[f.date, f.time].filter(Boolean).join(' ') || undefined}>{compactDateTime(f.date, f.time, snapshot?.date)}</td>
                                                     <td className={styles.td}>{f.code}</td>
                                                     <td className={styles.tdDir[f.side === 'Buy' ? 'up' : 'down']}>
                                                         {f.side === 'Buy' ? '買' : '賣'}
@@ -1153,8 +1154,8 @@ export function TradeReviewView({
                                                         {rt.direction === 'long' ? '做多' : '做空'}
                                                     </td>
                                                     <td className={styles.td}>{maskMoney(`${rt.quantity} ${rt.unit}`, privMoney)}</td>
-                                                    <td className={styles.td}>{rt.entry_at || rt.entry_time} @ {fmtPrice(rt.entry_price)}</td>
-                                                    <td className={styles.td}>{rt.exit_at || rt.exit_time} @ {fmtPrice(rt.exit_price)}</td>
+                                                    <td className={styles.td} title={rt.entry_at || undefined}>{rt.entry_at ? compactSessionTime(rt.entry_at, snapshot?.date) : compactDateTime(undefined, rt.entry_time)} @ {fmtPrice(rt.entry_price)}</td>
+                                                    <td className={styles.td} title={rt.exit_at || undefined}>{rt.exit_at ? compactSessionTime(rt.exit_at, snapshot?.date) : compactDateTime(undefined, rt.exit_time)} @ {fmtPrice(rt.exit_price)}</td>
                                                     <td className={styles.td}>{rt.holding_minutes !== null ? `${rt.holding_minutes} 分` : '—'}</td>
                                                     <td className={styles.tdDir[privMoney ? 'neutral' : dirTone(rt.estimated_gross_pnl)]}>
                                                         {rt.estimated_gross_pnl !== null
@@ -1185,7 +1186,7 @@ export function TradeReviewView({
                                                 <tr><td className={styles.td} colSpan={7}>{sectionUnavailable('orders') ? '委託紀錄取得不完整' : '當日無委託紀錄'}</td></tr>
                                             ) : sortedOrders.map((o) => (
                                                 <tr key={o.id}>
-                                                    <td className={styles.td}>{[o.date, o.time].filter(Boolean).join(' ') || '—'}</td>
+                                                    <td className={styles.td} title={[o.date, o.time].filter(Boolean).join(' ') || undefined}>{compactDateTime(o.date, o.time, snapshot?.date)}</td>
                                                     <td className={styles.td}>{o.code}</td>
                                                     <td className={styles.tdDir[o.side === 'Buy' ? 'up' : 'down']}>
                                                         {o.side === 'Buy' ? '買' : '賣'}
