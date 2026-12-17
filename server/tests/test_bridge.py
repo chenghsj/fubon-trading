@@ -290,6 +290,36 @@ def test_logged_trade_id_keeps_only_the_account_tail():
     assert _masked_trade_id("odd-shape") == "odd-shape"
 
 
+def test_cancel_precheck_read_retries_once_after_throttle(monkeypatch):
+    """A passing 流量控管 burst must not refuse a cancel (Esc×2 全部刪單 failed live)."""
+    import fubon_bridge.broker as broker_module
+    broker, row, captured = fake_live_broker()
+    a = broker.account_rows()[0]
+    trade = broker._remember(row, broker.catalog["TXFK6"], a)
+    replies = iter([NS(is_success=False, data=None, message="業務系統流量控管")])
+    def query(_account, *market):
+        return next(replies, None) or NS(is_success=True, data=[] if market else [row])
+    broker.sdk.futopt.get_order_results = query
+    slept = []
+    monkeypatch.setattr(broker_module.time, "sleep", slept.append)
+    assert broker.mutate(trade["order"]["id"], "cancel")["status"]["status"] == "Cancelled"
+    assert captured == [row] and slept == [broker_module.ACCOUNT_WINDOW_SECONDS]
+
+
+def test_cancel_precheck_still_refused_when_throttle_persists(monkeypatch):
+    import fubon_bridge.broker as broker_module
+    broker, row, captured = fake_live_broker()
+    a = broker.account_rows()[0]
+    trade = broker._remember(row, broker.catalog["TXFK6"], a)
+    calls = []
+    broker.sdk.futopt.get_order_results = lambda *args: calls.append(args) or NS(is_success=False, data=None, message="業務系統流量控管")
+    monkeypatch.setattr(broker_module.time, "sleep", lambda _s: None)
+    with pytest.raises(ValueError, match="流量控管"):
+        broker.mutate(trade["order"]["id"], "cancel")
+    # one retry, never a loop; nothing sent
+    assert len(calls) == 2 and captured == []
+
+
 def test_cancel_passes_native_order_result_directly():
     broker, row, captured = fake_live_broker()
     a = broker.account_rows()[0]
