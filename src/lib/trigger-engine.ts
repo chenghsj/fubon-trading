@@ -90,7 +90,9 @@ import {
 import { retainQuote } from './quote-ownership';
 import { panelBracketRequest } from './execution/background-bracket';
 import { sameTradingDay } from './conditional/session';
-import { trailStep, type TrailState } from './conditional/trailing';
+import type { TrailState } from './conditional/trailing';
+import { decideTick, feedOf, groupKey, isPast, lockFillSiblings, ocoOnFire, type Feed } from './trigger-firing';
+export { feedOf, type Feed } from './trigger-firing';
 import { getConditionalSettings } from './conditional/settings';
 import { getApiBase } from './runtime';
 import { fetchTrades } from './shioaji';
@@ -317,7 +319,6 @@ const lastPrices = new Map<string, number>();
 // 實際成交的那個市場。整股單與價格警示仍看整股成交價。零股成交較稀疏，
 // 觸發時點以零股實際成交為準。lastPrices／待確認價格以 priceKey 區分兩者。
 // #226 對手價: a sell watches the best bid, a buy the best ask.
-export type Feed = 'trade' | 'odd' | 'bid' | 'ask';
 function feedKey(code: string, feed: Feed | boolean): string {
     const f: Feed = feed === true ? 'odd' : feed === false ? 'trade' : feed;
     return f === 'trade' ? code : `${code}#${f}`;
@@ -325,12 +326,6 @@ function feedKey(code: string, feed: Feed | boolean): string {
 /** Key of the price feed a trigger is evaluated on (see usePendingPrices). */
 export function priceKeyOf(t: Pick<TriggerOrder, 'code' | 'orderLot' | 'kind' | 'source' | 'action'>): string {
     return feedKey(t.code, feedOf(t));
-}
-export function feedOf(t: Pick<TriggerOrder, 'orderLot' | 'kind' | 'source' | 'action'>): Feed {
-    if (t.kind === 'alert') return 'trade';
-    if (t.orderLot === 'IntradayOdd') return 'odd';
-    if (t.source === 'opposite') return t.action === 'Sell' ? 'bid' : 'ask';
-    return 'trade';
 }
 function usesOddFeed(t: Pick<TriggerOrder, 'orderLot' | 'kind'>): boolean {
     return t.kind !== 'alert' && t.orderLot === 'IntradayOdd';
@@ -408,8 +403,6 @@ function commit() {
     listeners.forEach(l => l());
     bus.publish();
 }
-
-const groupKey = (env: string | undefined, group: string) => `${env ?? ''}|${group}`;
 
 const ENDED_LIMIT = 100;
 
@@ -1451,16 +1444,15 @@ export function planExitQuantity(t: Pick<TriggerOrder, 'quantity' | 'bracketId' 
  * reservation. Returns the exit to send, or null when nothing is sent. */
 function reserve(t: TriggerOrder, lastPrice: number): { rec: ExitRecord; siblings: TriggerOrder[]; gk: string | null } | null {
     const gk = t.group ? groupKey(t.env, t.group) : null;
-    if (gk && processedGroups[gk]) {
-        triggers = triggers.filter(x => !(x.group === t.group && x.env === t.env));
+    const oco = ocoOnFire(triggers, t, processedGroups);
+    triggers = oco.triggers;
+    if (oco.kind === 'groupDone') {
         commit();
         return null;
     }
     // 'fill' OCO (#226): the other side stays (locked) and later loses what fills
-    const fillMode = !!t.group && t.ocoMode === 'fill';
-    const siblings = t.group && !fillMode ? triggers.filter(x => x.group === t.group && x.env === t.env && x.id !== t.id) : [];
-    triggers = triggers.filter(x => x.id !== t.id && !siblings.includes(x));
-    if (gk && !fillMode) processedGroups[gk] = Date.now();
+    const { siblings, fillMode } = oco;
+    if (oco.markGroup) processedGroups[oco.markGroup] = Date.now();
     recordEnded(t, 'fired', t.time ? '時間到' : `現價 ${fmtPrice(lastPrice)}`);
     for (const x of siblings) recordEnded(x, 'oco');
     if (t.kind === 'alert') {
@@ -1482,10 +1474,7 @@ function reserve(t: TriggerOrder, lastPrice: number): { rec: ExitRecord; sibling
         status: plan.quantity > 0 ? 'sending' : 'not-sent', filled: 0, fills: {}, detail: plan.detail, at: Date.now(),
     };
     exits = [...exits, rec];
-    if (fillMode && plan.quantity > 0) {
-        triggers = triggers.map(x => x.group === t.group && x.env === t.env
-            ? withHistory({ ...x, ocoLock: rec.id }, '另一邊已觸發，等它成交後扣掉對應口數', 'warn') : x);
-    }
+    if (fillMode && plan.quantity > 0) triggers = lockFillSiblings(triggers, t, rec.id, withHistory);
     commit();
     if (siblings.length) {
         notify({ kind: 'info', title: 'OCO 互斥撤銷', body: `${t.code} 另一邊觸價單已自動移除` });
@@ -1827,21 +1816,13 @@ export function applyExitTrade(trade: Trade, opts: { settle?: boolean } = {}) {
 /** A stop with 移動停損 after one price: the moved trigger, or null when
  * nothing changed. The state (extreme / anchor) is kept even when the stop
  * does not move. */
-function trailed(t: TriggerOrder, price: number): TriggerOrder | null {
+function trailSteps(t: TriggerOrder, price: number): ((p: number, n: number) => number) | null {
     const contract = getCachedContract(t.code);
-    if (!contract || !t.trail) return null;
+    if (!contract) return null;
     // no move on a guessed tick: wait for the exchange band table
     const rule = (contract as { tick_rule?: string }).tick_rule;
     if (rule && bandTickFor(rule, price) === undefined) return null;
-    const long = t.condition === 'below'; // a long position's stop sells below
-    const r = trailStep(long, t.price, t.trail, price, (p, n) => stepPrice(contract, p, n));
-    if (r.stop === t.price && JSON.stringify(r.state) === JSON.stringify(t.trail)) return null;
-    const next: TriggerOrder = { ...t, trail: r.state };
-    if (r.stop === t.price) return next;
-    // never against the position
-    if (long ? r.stop < t.price : r.stop > t.price) return next;
-    next.price = r.stop;
-    return withHistory(next, `移動停損${long ? '上移' : '下移'}至 ${fmtPrice(r.stop)}${!t.trail.active ? '（已啟動）' : ''}`, 'ok');
+    return (p, n) => stepPrice(contract, p, n);
 }
 
 /** 保本 and other one-way moves of a bracket's stop (main window only):
@@ -1867,9 +1848,6 @@ export function onEntryPlaced(handler: EntryPlaced): void {
     entryPlaced = handler;
 }
 
-const isPast = (t: Pick<TriggerOrder, 'condition' | 'price'>, price: number) =>
-    (t.condition === 'below' && price <= t.price) || (t.condition === 'above' && price >= t.price);
-
 /** `oddLot`: a 盤中零股 trade — evaluates only odd-lot triggers of `code`;
  * a regular-lot trade evaluates everything else (#204). */
 export function evaluateTick(code: string, price: number, oddLot = false) {
@@ -1884,43 +1862,25 @@ export function evaluateFeed(code: string, price: number, feed: Feed) {
     const previous = lastPrices.get(key);
     lastPrices.set(key, price);
     if (triggers.length === 0) return;
-    const env = currentProtectionEnv(); // null → only alerts may fire
-    let rearmed = false;
-    const held: { t: TriggerOrder; reason: RestoreReason }[] = [];
-    for (const t of triggers.slice()) {
-        if (t.code !== code || feedOf(t) !== feed || t.suspended || t.pending || t.paused || t.ocoLock || t.time) continue;
-        if (t.kind !== 'alert' && t.env !== env) continue;
-        const past = isPast(t, price);
-        if (t.awaitingRecross) {
-            // kept after 待確認: seeing the non-trigger side arms it again
-            if (!past) {
-                triggers = triggers.map(x => x.id === t.id ? withHistory({ ...x, awaitingRecross: undefined }, '價格回到另一側，恢復盯價', 'ok') : x);
-                rearmed = true;
-            }
-            continue;
-        }
-        const reason = restoreCheck.get(t.id);
-        if (reason && restoreCheck.delete(t.id) && past && t.kind !== 'alert') {
-            held.push({ t, reason });
-            continue;
-        }
-        if (!past) {
-            // 移動停損: only after the existing stop was checked; then the new
-            // stop is checked against the same price (at most one send)
-            const moved = t.trail ? trailed(t, price) : null;
-            if (!moved) continue;
-            triggers = triggers.map(x => x.id === t.id ? moved : x);
-            rearmed = true;
-            if (!isPast(moved, price)) continue;
-            fire(moved, price);
-            continue;
-        }
-        // an earlier trigger on this tick may have removed it (OCO)
-        if (!triggers.some(x => x.id === t.id)) continue;
+    // 觸發判斷（trigger-firing）；這裡只照順序做副作用
+    const r = decideTick(triggers, { code, feed, price }, {
+        env: currentProtectionEnv(), // null → only alerts may fire
+        takeRestore: id => {
+            const reason = restoreCheck.get(id);
+            if (reason) restoreCheck.delete(id);
+            return reason;
+        },
+        steps: trailSteps,
+        note: withHistory,
+    }, (t, list) => {
+        // listeners run during firing may change the list: read it back
+        triggers = list;
         fire(t, price);
-    }
-    // an OCO sibling fired on this same tick may have removed a held one
-    const stillHeld = held.filter(h => triggers.some(x => x.id === h.t.id));
+        return triggers;
+    });
+    triggers = r.triggers;
+    const stillHeld = r.held;
+    const rearmed = r.changed;
     if (stillHeld.length) holdPending(stillHeld, price);
     else if (rearmed) commit();
     else if (previous !== price && triggers.some(t => t.pending && priceKeyOf(t) === key)) schedulePricePublish();
