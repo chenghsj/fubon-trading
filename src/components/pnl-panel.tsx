@@ -25,7 +25,7 @@ interface PnlRow {
 
 /** 損益查詢區間（YYYY-MM-DD，含頭尾）。 */
 export type PnlRange = { start: string; end: string };
-export const defaultPnlRange = (): PnlRange => ({ start: dateStrOffset(30), end: dateStrOffset(0) });
+export const defaultPnlRange = (): PnlRange => ({ start: dateStrOffset(0), end: dateStrOffset(0) });
 
 async function fetchPnl(accounts: Account[], range: PnlRange): Promise<PnlRow[]> {
     const query = createAccountQuery();
@@ -93,7 +93,7 @@ function EquityCurve({ rows }: { rows: PnlRow[] }) {
 
 /**
  * 已實現損益。range／onRange 由外層控制時（底部面板）與券商損益項目共用
- * 同一組日期；未傳時自己保存，預設近 30 日。market 只查該市場的帳戶。
+ * 同一組日期；未傳時自己保存，預設當天。market 只查該市場的帳戶。
  */
 export function PnlPanel({ range: rangeProp, onRange, market = 'all' }: {
     range?: PnlRange;

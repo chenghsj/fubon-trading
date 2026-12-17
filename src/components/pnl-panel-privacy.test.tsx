@@ -1,4 +1,4 @@
-// 遮金額：30 日已實現損益、平均獲利／虧損一律遮蔽
+// 遮金額：已實現損益、平均獲利／虧損一律遮蔽
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
