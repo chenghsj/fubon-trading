@@ -209,6 +209,7 @@ import {
     type VolProfileStyle,
 } from '../lib/chart-vol-profile';
 import { setVolProfileDensity, useVolProfileDensity } from '../lib/chart-vol-profile-prefs';
+import { PivotLayer, type PivotSessionOptions } from '../lib/chart-pivot-levels';
 import type { ChartColors } from '../lib/theme-store';
 import { OhlcLegend } from './ohlc-legend';
 import { MaLegend } from './ma-legend';
@@ -280,6 +281,8 @@ export function CandleChart({
     onShowHighLowChange,
     showVolProfile: showVolProfileProp,
     onShowVolProfileChange,
+    showPivot: showPivotProp,
+    onShowPivotChange,
 }: {
     panelId?: string;
     contract: ContractBase;
@@ -308,6 +311,9 @@ export function CandleChart({
     // 可見範圍分價量疊圖：存法同 K 棒讀值。缺省 = 隱藏
     showVolProfile?: boolean;
     onShowVolProfileChange?: (show: boolean) => void;
+    // 三關價（前一交易日高低點推算的上關／中關／下關）：存法同 K 棒讀值。缺省 = 隱藏
+    showPivot?: boolean;
+    onShowPivotChange?: (show: boolean) => void;
 }) {
     const hostRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
@@ -356,6 +362,12 @@ export function CandleChart({
         onShowVolProfileChange?.(!showVolProfile);
     };
     const volProfileDensity = useVolProfileDensity();
+    const [localShowPivot, setLocalShowPivot] = useState(showPivotProp ?? false);
+    const showPivot = onShowPivotChange ? showPivotProp === true : localShowPivot;
+    const togglePivot = () => {
+        setLocalShowPivot(!showPivot);
+        onShowPivotChange?.(!showPivot);
+    };
     // A view choice, like a manual price-axis zoom: keep it local to this chart.
     // Far-away overlays stay outside the candle-focused view until requested.
     const [includeIndicatorsInScale, setIncludeIndicatorsInScale] = useState(false);
@@ -372,6 +384,9 @@ export function CandleChart({
     };
     const highLowRef = useRef<HighLowLayer | null>(null);
     const volProfileRef = useRef<VolProfileLayer | null>(null);
+    const pivotRef = useRef<PivotLayer | null>(null);
+    // 三關價的交易日判斷：日 K 以上不適用（null）
+    const pivotOptsRef = useRef<PivotSessionOptions | null>(null);
     // 讀值列自己訂閱這個 store：讀值變動只重繪讀值列
     const ohlcStore = useMemo(createOhlcStore, []);
     const [hostWidth, setHostWidth] = useState(0);
@@ -813,6 +828,13 @@ export function CandleChart({
         );
         candles.attachPrimitive(volProfile);
         volProfileRef.current = volProfile;
+        const pivot = new PivotLayer(
+            { visible: false, color: PIVOT_COLOR, labelBg: c.labelBg, format: (p) => String(p) },
+            () => barsRef.current,
+            () => pivotOptsRef.current,
+        );
+        candles.attachPrimitive(pivot);
+        pivotRef.current = pivot;
 
         chart.subscribeClick((param) => {
             // 這一下按下時的指標擁有者不是點價下單／圖表（畫圖、委託線、武裝中
@@ -1033,6 +1055,7 @@ export function CandleChart({
             candleSeriesRef.current = null;
             highLowRef.current = null;
             volProfileRef.current = null;
+            pivotRef.current = null;
         };
     }, []);
 
@@ -1137,6 +1160,27 @@ export function CandleChart({
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [showHighLow, themeKey, ohlcDecimals]);
+
+    // 三關價：日 K 以上不畫；期選日盤收盤 13:45，匯率／商品類 16:15
+    const pivotApplies = tf.minutes < 1440;
+    pivotOptsRef.current = pivotApplies
+        ? {
+            hasNight: hasNightSession(contract.security_type),
+            dayEnd: (canDayOnly ? 13.75 : 16.25) * 3600,
+            minutes: tf.minutes,
+        }
+        : null;
+    useEffect(() => {
+        pivotRef.current?.setStyle({
+            visible: showPivot && pivotApplies,
+            labelBg: colors.labelBg,
+            format: (price: number) => {
+                const d = Math.max(0, Math.min(8, ohlcDecimals(price)));
+                return price.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+            },
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [showPivot, pivotApplies, themeKey, ohlcDecimals, tf.minutes, contract.code, dayOnly]);
 
     // 分價量疊圖：顯示開關、列數疏密、主題配色
     useEffect(() => {
@@ -2518,6 +2562,18 @@ export function CandleChart({
                     <ChartBarBig size={12} style={{ transform: 'scaleX(-1)' }} />
                 </Button>
                 <Button size="compact" variant="ghost"
+                    className={styles.iconBtnToggle[showPivot && pivotApplies ? 'on' : 'off']}
+                    onClick={togglePivot}
+                    disabled={!pivotApplies}
+                    title={!pivotApplies
+                        ? '三關價：日 K 以上週期不適用，請切到分鐘 K'
+                        : `三關價（前一交易日高低點推算上關／中關／下關）：${showPivot ? '顯示中 — 點擊隱藏' : '已隱藏 — 點擊顯示'}`}
+                    aria-label='三關價'
+                    aria-pressed={showPivot && pivotApplies}
+                >
+                    三關
+                </Button>
+                <Button size="compact" variant="ghost"
                     className={styles.iconBtnToggle[gridStyle === 'none' ? 'off' : 'on']}
                     onClick={() => setChartGridStyle(nextChartGridStyle(gridStyle))}
                     title={gridStyle === 'horz'
@@ -2867,6 +2923,9 @@ function drawingPnlPerPoint(
     if (market === 'S') return s.qty * (s.lot === 'IntradayOdd' ? 1 : 1000);
     return null;
 }
+
+// 三關價線：固定琥珀色，避開紅綠漲跌色，深淺主題都看得清楚
+const PIVOT_COLOR = '#f59e0b';
 
 // 分價量：上漲 K 棒量用漲色、下跌用跌色，半透明壓在 K 棒底下；POC 線用文字色
 function volProfileColors(c: ChartColors): Pick<VolProfileStyle, 'upColor' | 'downColor' | 'pocColor' | 'opacity'> {
