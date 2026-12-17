@@ -128,3 +128,17 @@ export const activeMark = style({
     color: vars.color.accent,
     marginRight: 2,
 });
+
+export const rowGroup = style({ display: 'flex', flexDirection: 'column' });
+
+/** 圖已切走的週期，點開後在列下方展開它的分析重點。 */
+export const detail = style({
+    margin: '0 4px 4px 2.6rem',
+    padding: '4px 6px',
+    borderLeft: `2px solid ${vars.color.border}`,
+    color: vars.color.foreground,
+    lineHeight: 1.45,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 2,
+});

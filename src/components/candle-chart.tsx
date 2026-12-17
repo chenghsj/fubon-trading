@@ -2460,6 +2460,11 @@ export function CandleChart({
         (levels) => drawingsSetAiLevels(levels, aiTf),
         [drawingsSetAiLevels, aiTf],
     );
+    const setAiLevelsForOtherInterval = useCallback(
+        (levels: Parameters<typeof drawingsSetAiLevels>[0], iv: string, mode: 'all' | 'day') =>
+            drawingsSetAiLevels(levels, aiTfTag(iv, mode === 'day')),
+        [drawingsSetAiLevels],
+    );
     const clearAllAiLevels = useCallback(() => drawingsSetAiLevels(null), [drawingsSetAiLevels]);
     const hasAiLevelsForInterval = drawings.drawings.some((d) => d.aiLevel && (!d.aiTf || d.aiTf === aiTf));
     const contractCode = contract.code;
@@ -2476,6 +2481,7 @@ export function CandleChart({
             hasBars: hasChartBars,
             hasAiLevels: hasAiLevelsForInterval,
             setAiLevels: setAiLevelsForInterval,
+            setAiLevelsForInterval: setAiLevelsForOtherInterval,
             levelGroup: drawings.symbolKey,
             hasAnyAiLevels: drawings.hasAiLevels,
             clearAllAiLevels,
@@ -2494,6 +2500,7 @@ export function CandleChart({
         hasChartBars,
         hasAiLevelsForInterval,
         setAiLevelsForInterval,
+        setAiLevelsForOtherInterval,
         drawings.symbolKey,
         drawings.hasAiLevels,
         clearAllAiLevels,
