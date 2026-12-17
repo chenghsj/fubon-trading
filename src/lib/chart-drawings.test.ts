@@ -657,6 +657,13 @@ describe('載入資料的驗證', () => {
         expect(d.createdAt).toBe(0);
     });
 
+    it('AI 價位的週期標記只保留在 AI 價位上，且只收短字串', () => {
+        const base = { id: 'x', tool: 'horizontal', anchors: [{ time: 1, price: 2 }], style: {} };
+        expect(sanitizeDrawing({ ...base, aiLevel: true, aiTf: '4h' })!.aiTf).toBe('4h');
+        expect(sanitizeDrawing({ ...base, aiLevel: true, aiTf: '<script>' })!.aiTf).toBeUndefined();
+        expect(sanitizeDrawing({ ...base, aiTf: '4h' })!.aiTf).toBeUndefined();
+    });
+
     it('形狀不對的物件整筆丟掉', () => {
         expect(sanitizeDrawing({ id: 'x', tool: 'trend', anchors: [{ time: 1, price: 2 }], style: {} })).toBeNull();
         expect(sanitizeDrawing({ id: 'x', tool: 'fib', anchors: [], style: {} })).toBeNull();

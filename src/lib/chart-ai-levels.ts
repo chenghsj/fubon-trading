@@ -7,7 +7,19 @@ export interface ChartLevel {
     side?: 'long' | 'short';
 }
 
-export type SetChartLevels = (levels: readonly ChartLevel[] | null) => boolean;
+/** Draw (or clear with null) AI levels. With `tf`, only that timeframe's levels
+ * are replaced, so levels from several timeframes can stack on one symbol. */
+export type SetChartLevels = (levels: readonly ChartLevel[] | null, tf?: string) => boolean;
+
+/** AI 價位的週期標記：盤別也算進去，日盤與全盤的同週期價位才不會互相蓋掉。 */
+export function aiTfTag(interval: string, dayOnly: boolean): string {
+    return dayOnly ? `${interval}d` : interval;
+}
+
+/** 週期標記轉成畫線名稱用的文字（5md → 5m 日盤）。 */
+export function aiTfLabel(tag: string): string {
+    return tag.replace(/^(\d+[mhDWM])d$/, '$1 日盤');
+}
 
 export const levelNames = {
     support: '支撐區', resistance: '壓力區', key: '關鍵價位', invalidation: '失效條件',

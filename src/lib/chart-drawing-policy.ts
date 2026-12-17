@@ -6,7 +6,7 @@
 
 import { isAiFibDrawing } from './chart-drawing-fib';
 
-type PolicyDrawing = { tool: string; locked?: boolean; aiLevel?: boolean; aiFib?: boolean; name?: string };
+type PolicyDrawing = { tool: string; locked?: boolean; aiLevel?: boolean; aiTf?: string; aiFib?: boolean; name?: string };
 
 /** What the user does to a drawing.
  * - move: drag it, drag a control point, change a price or coordinate
@@ -33,8 +33,10 @@ export function userMay(action: DrawingAction, d: PolicyDrawing): boolean {
 export type AiDrawingKind = 'level' | 'fib';
 
 /** May an AI redraw or clear of `kind` replace `d`? Always for its own, locked
- * or edited; a legacy name-prefixed fib only while unlocked. */
-export function aiMayReplace(kind: AiDrawingKind, d: PolicyDrawing): boolean {
-    if (kind === 'level') return d.aiLevel === true;
+ * or edited; a legacy name-prefixed fib only while unlocked. A level redraw
+ * for one timeframe (`tf`) keeps other timeframes' levels so they stack; a
+ * legacy level with no timeframe, or a redraw with none, replaces any. */
+export function aiMayReplace(kind: AiDrawingKind, d: PolicyDrawing, tf?: string): boolean {
+    if (kind === 'level') return d.aiLevel === true && (!tf || !d.aiTf || d.aiTf === tf);
     return isAiFibDrawing(d) && (d.aiFib === true || !d.locked);
 }

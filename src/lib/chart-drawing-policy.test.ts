@@ -50,4 +50,11 @@ describe('AI ownership', () => {
         expect(aiMayReplace('fib', { ...kinds.aiFib, aiFib: false })).toBe(false);
         expect(aiMayReplace('level', kinds.aiFib)).toBe(false);
     });
+    it('a level redraw for one timeframe keeps other timeframes\' levels', () => {
+        const fourHour = { ...kinds.aiLevel, aiTf: '4h' };
+        expect(aiMayReplace('level', fourHour, '4h')).toBe(true);
+        expect(aiMayReplace('level', fourHour, '3m')).toBe(false);
+        expect(aiMayReplace('level', fourHour)).toBe(true);
+        expect(aiMayReplace('level', kinds.aiLevel, '3m')).toBe(true);
+    });
 });

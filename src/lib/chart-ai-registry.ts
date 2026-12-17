@@ -55,10 +55,16 @@ export interface ChartAiSourceMeta {
     hasBars: boolean;
     hasAiLevels?: boolean;
     hasAiFib?: boolean;
+    /** 共用同一組畫線的圖（同商品各週期）同一個值；缺省時以 symbol 分組。 */
+    levelGroup?: string;
+    /** 這組畫線裡有任何週期的 AI 價位。 */
+    hasAnyAiLevels?: boolean;
 }
 
 export interface ChartAiSource extends ChartAiSourceMeta {
     captureSnapshot: (options: ChartAiCaptureOptions) => ChartAiCaptureResult | null;
+    /** 清除這組畫線裡所有週期的 AI 價位（含已關閉圖表留下的）。 */
+    clearAllAiLevels?: () => boolean;
     applyFib?: (fib: ChartAiFibProposal) => boolean;
     setAiLevels?: SetChartLevels;
     clearAiFib?: () => number;
@@ -86,6 +92,7 @@ interface SourceRecord {
     applyFib?: (fib: ChartAiFibProposal) => boolean;
     setAiLevels?: SetChartLevels;
     clearAiFib?: () => number;
+    clearAllAiLevels?: () => boolean;
     sourceObj: ChartAiSource;
 }
 
@@ -132,7 +139,9 @@ function sameMeta(a: ChartAiSourceMeta, b: ChartAiSourceMeta): boolean {
         a.sessionMode === b.sessionMode &&
         a.hasBars === b.hasBars &&
         Boolean(a.hasAiLevels) === Boolean(b.hasAiLevels) &&
-        Boolean(a.hasAiFib) === Boolean(b.hasAiFib)
+        Boolean(a.hasAiFib) === Boolean(b.hasAiFib) &&
+        a.levelGroup === b.levelGroup &&
+        Boolean(a.hasAnyAiLevels) === Boolean(b.hasAnyAiLevels)
     );
 }
 
@@ -155,6 +164,8 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
         hasBars: source.hasBars,
         ...(source.hasAiLevels !== undefined ? { hasAiLevels: source.hasAiLevels } : {}),
         ...(source.hasAiFib !== undefined ? { hasAiFib: source.hasAiFib } : {}),
+        ...(source.levelGroup !== undefined ? { levelGroup: source.levelGroup } : {}),
+        ...(source.hasAnyAiLevels !== undefined ? { hasAnyAiLevels: source.hasAnyAiLevels } : {}),
     };
 
     const existing = sourceMap.get(source.id);
@@ -162,12 +173,14 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
         const capabilitiesChanged =
             Boolean(existing.sourceObj.setAiLevels) !== Boolean(source.setAiLevels) ||
             Boolean(existing.sourceObj.applyFib) !== Boolean(source.applyFib) ||
-            Boolean(existing.sourceObj.clearAiFib) !== Boolean(source.clearAiFib);
+            Boolean(existing.sourceObj.clearAiFib) !== Boolean(source.clearAiFib) ||
+            Boolean(existing.sourceObj.clearAllAiLevels) !== Boolean(source.clearAllAiLevels);
         existing.token = token;
         existing.captureSnapshot = source.captureSnapshot;
         existing.setAiLevels = source.setAiLevels;
         existing.applyFib = source.applyFib;
         existing.clearAiFib = source.clearAiFib;
+        existing.clearAllAiLevels = source.clearAllAiLevels;
         if (sameMeta(existing.meta, meta) && !capabilitiesChanged) {
             return () => {
                 const cur = sourceMap.get(source.id);
@@ -186,6 +199,7 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
             ...(source.setAiLevels ? { setAiLevels: (levels) => existing.setAiLevels?.(levels) ?? false } : {}),
             ...(source.applyFib ? { applyFib: (fib) => existing.applyFib?.(fib) ?? false } : {}),
             ...(source.clearAiFib ? { clearAiFib: () => existing.clearAiFib?.() ?? 0 } : {}),
+            ...(source.clearAllAiLevels ? { clearAllAiLevels: () => existing.clearAllAiLevels?.() ?? false } : {}),
         };
     } else {
         const record: SourceRecord = {
@@ -195,12 +209,14 @@ export function registerChartAiSource(source: ChartAiSource): () => void {
             setAiLevels: source.setAiLevels,
             applyFib: source.applyFib,
             clearAiFib: source.clearAiFib,
+            clearAllAiLevels: source.clearAllAiLevels,
             sourceObj: {
                 ...meta,
                 captureSnapshot: (options) => record.captureSnapshot(options),
                 ...(source.setAiLevels ? { setAiLevels: (levels) => record.setAiLevels?.(levels) ?? false } : {}),
                 ...(source.applyFib ? { applyFib: (fib) => record.applyFib?.(fib) ?? false } : {}),
                 ...(source.clearAiFib ? { clearAiFib: () => record.clearAiFib?.() ?? 0 } : {}),
+                ...(source.clearAllAiLevels ? { clearAllAiLevels: () => record.clearAllAiLevels?.() ?? false } : {}),
             },
         };
         sourceMap.set(source.id, record);

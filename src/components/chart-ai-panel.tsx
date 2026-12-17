@@ -13,6 +13,7 @@ import {
 } from '../lib/chart-ai-registry';
 import { fetchChartAnalysisRecords } from '../lib/chart-ai';
 import { ChartAiDialog, ChartAiWorkspace } from './chart-ai-dialog';
+import { ChartAiMtfOverview } from './chart-ai-mtf-overview';
 import { ChartAiHistory } from './chart-ai-history';
 import { ChartAiTabsBar, type ChartAiTab } from './chart-ai-result-view';
 import {
@@ -160,6 +161,8 @@ export function ChartAiPanel() {
                     )}
                 </>
             ) : (
+                <>
+                <ChartAiMtfOverview sources={sources} activeSource={activeSource} cachedByKey={cachedByKey} />
                 <ChartAiWorkspace
                     active={true}
                     autoRunOnActivate={false}
@@ -180,6 +183,7 @@ export function ChartAiPanel() {
                     onApplyFib={activeSource.applyFib}
                     onClearAiFib={activeSource.clearAiFib}
                 />
+                </>
             )}
 
             <div className={dialogStyles.footer}>
