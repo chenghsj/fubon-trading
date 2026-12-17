@@ -13,7 +13,6 @@ import {
     History,
     NotebookPen,
     Activity,
-    Trash2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -25,6 +24,7 @@ import {
 } from '../lib/chart-ai';
 import { fibLevelPrice } from '../lib/chart-drawing-fib';
 import * as styles from './chart-ai-dialog.css';
+import { AiLayerActions } from './chart-ai-layer-actions';
 
 export type ChartAiTab = 'live' | 'history';
 
@@ -98,16 +98,13 @@ function LevelTable({ levels, hasAiLevels, setAiLevels }: LevelActions & { level
         <section className={styles.fibCard} aria-label="AI 價位圖層">
             <div className={styles.fibCardHeader}>
                 <strong className={styles.fibCardTitle}>價位與條件</strong>
-                <div className={styles.fibCardActions}>
-                    {setAiLevels && <Button size="compact" variant="outline" disabled={!selected.length}
-                        className={styles.fibActionBtn} onClick={() => change(selected)}>
-                        <ChartNoAxesGantt size={13} aria-hidden />
-                        {hasAiLevels ? '更新圖層' : '套用至 K 線圖'}
-                    </Button>}
-                    {setAiLevels && hasAiLevels && <Button size="compact" variant="ghost" onClick={() => change(null)}>
-                        <Trash2 size={12} aria-hidden />清除 AI 價位
-                    </Button>}
-                </div>
+                {setAiLevels && <AiLayerActions
+                    layer="價位"
+                    applied={hasAiLevels}
+                    applyDisabled={!selected.length}
+                    onApply={() => change(selected)}
+                    onClear={() => change(null)}
+                />}
             </div>
             {setAiLevels && <div className={styles.levelFilters} role="group" aria-label="選擇要套用的圖層">
                 {kinds.map(kind => <label className={styles.checkboxLabel} key={kind}>
@@ -352,23 +349,12 @@ export function ChartAiFibCard({
                     </span>
                 </div>
                 {onApplyClick && (
-                    <div className={styles.fibCardActions}>
-                        <Button
-                            size="compact"
-                            variant="outline"
-                            className={styles.fibActionBtn}
-                            onClick={() => onApplyClick(fib)}
-                        >
-                            <ChartNoAxesGantt size={12} aria-hidden />
-                            {hasAiFib ? '更新圖表費波那契' : '套用費波那契到圖表'}
-                        </Button>
-                        {hasAiFib && onClearClick && (
-                            <Button size="compact" variant="ghost" onClick={onClearClick}>
-                                <Trash2 size={12} aria-hidden />
-                                清除
-                            </Button>
-                        )}
-                    </div>
+                    <AiLayerActions
+                        layer="費波那契"
+                        applied={hasAiFib}
+                        onApply={() => onApplyClick(fib)}
+                        onClear={onClearClick}
+                    />
                 )}
             </div>
             <div className={styles.fibAnchorRow}>

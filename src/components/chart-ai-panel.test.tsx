@@ -368,7 +368,7 @@ describe('ChartAiPanel & assistant availability', () => {
         await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
 
         // Apply directly from the panel card
-        await user.click(screen.getByRole('button', { name: '套用費波那契到圖表' }));
+        await user.click(screen.getByRole('button', { name: '套用 AI 費波那契' }));
         expect(applyFib).toHaveBeenCalledWith(fibProposal);
 
         // Simulate source notifying panel that AI Fib now exists on the chart

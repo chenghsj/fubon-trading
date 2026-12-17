@@ -392,10 +392,10 @@ describe('ChartAiDialog', () => {
         expect(screen.getByText('104–105')).toBeDefined();
         await user.click(screen.getByRole('checkbox', { name: '壓力區' }));
         expect(apply).not.toHaveBeenCalled();
-        await user.click(screen.getByRole('button', { name: '套用至 K 線圖' }));
+        await user.click(screen.getByRole('button', { name: '套用 AI 價位' }));
         expect(apply).toHaveBeenCalledWith(structured.levels.slice(1));
         view.rerender(<Harness initialCache={initialCache} setAiLevels={apply} hasAiLevels />);
-        await user.click(screen.getByRole('button', { name: '更新圖層' }));
+        await user.click(screen.getByRole('button', { name: '更新 AI 價位' }));
         await user.click(screen.getByRole('button', { name: '清除 AI 價位' }));
         expect(apply).toHaveBeenLastCalledWith(null);
         expect(mocks.requestAnalysis).not.toHaveBeenCalled();
@@ -657,16 +657,41 @@ describe('ChartAiDialog', () => {
         expect(fibCard.textContent).toContain('0.382 1,030.9 · 0.5 1,025 · 0.618 1,019.1');
         expect(onApplyFib).not.toHaveBeenCalled();
 
-        await user.click(screen.getByRole('button', { name: '套用費波那契到圖表' }));
+        await user.click(screen.getByRole('button', { name: '套用 AI 費波那契' }));
         expect(onApplyFib).toHaveBeenCalledWith(fibProposal);
         expect((await screen.findByRole('status')).textContent).toContain('已於圖表畫出 AI 費波那契');
 
         rerender(<Harness hasAiFib={true} onApplyFib={onApplyFib} onClearAiFib={onClearAiFib} />);
-        expect(screen.getByRole('button', { name: '更新圖表費波那契' })).toBeDefined();
+        expect(screen.getByRole('button', { name: '更新 AI 費波那契' })).toBeDefined();
 
         await user.click(screen.getByRole('button', { name: '清除 AI 費波那契' }));
         expect(onClearAiFib).toHaveBeenCalledTimes(1);
         expect((await screen.findByRole('status')).textContent).toContain('已清除圖表上的 AI 費波那契');
+    });
+
+    it('shows a single 清除 AI 費波那契 button: toolbar without a fib card, card once a result has one', async () => {
+        const user = userEvent.setup();
+        const onApplyFib = vi.fn(() => true);
+        const onClearAiFib = vi.fn(() => 1);
+        const fibProposal: ChartAiFibProposal = {
+            trend: 'up',
+            start: { time: 1765674000, price: 1000, label: '12-14 09:00' },
+            end: { time: 1765677600, price: 1050, label: '12-14 10:00' },
+            reason: '日內起漲低點至早盤高點',
+        };
+        mocks.requestAnalysis.mockResolvedValueOnce(makeResponse({ fib_retracement: fibProposal }));
+
+        render(<Harness hasAiFib={true} onApplyFib={onApplyFib} onClearAiFib={onClearAiFib} />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        expect(screen.getAllByRole('button', { name: '清除 AI 費波那契' })).toHaveLength(1);
+        expect(screen.queryByTestId('chart-ai-fib-card')).toBeNull();
+
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
+        const fibCard = await screen.findByTestId('chart-ai-fib-card');
+        const clearButtons = screen.getAllByRole('button', { name: '清除 AI 費波那契' });
+        expect(clearButtons).toHaveLength(1);
+        expect(fibCard.contains(clearButtons[0]!)).toBe(true);
+        expect(screen.getByRole('button', { name: '更新 AI 費波那契' })).toBeDefined();
     });
 
     it('AI 畫費波那契 keeps the chosen focus, reuses the current result, and re-runs only for a new question', async () => {
@@ -887,18 +912,18 @@ describe('ChartAiDialog', () => {
         mocks.fetchRecord.mockResolvedValueOnce(makeRecordDetail(otherRec));
         await user.click(screen.getByText(/TXFR1 台指期/));
         expect(await screen.findByText(/目前圖表商品或週期與此記錄不同/)).toBeDefined();
-        expect(screen.queryByRole('button', { name: '套用費波那契到圖表' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '套用 AI 費波那契' })).toBeNull();
 
-        expect(screen.queryByRole('button', { name: '套用至 K 線圖' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '套用 AI 價位' })).toBeNull();
 
         // Back to list and open matching record -> can apply Fib
         await user.click(screen.getByRole('button', { name: '返回清單' }));
         mocks.fetchRecord.mockResolvedValueOnce(makeRecordDetail(matchRec));
         const listEl = await screen.findByTestId('chart-ai-history-list');
         await user.click(within(listEl).getByText(/2330 台積電/));
-        await user.click(await screen.findByRole('button', { name: '套用費波那契到圖表' }));
+        await user.click(await screen.findByRole('button', { name: '套用 AI 費波那契' }));
         expect(onApplyFib).toHaveBeenCalledWith(fibProposal);
-        await user.click(screen.getByRole('button', { name: '套用至 K 線圖' }));
+        await user.click(screen.getByRole('button', { name: '套用 AI 價位' }));
         expect(setLevels).toHaveBeenCalledWith(structured.levels);
 
         // Back to list and test two-step inline delete on rec-match, verifying live cache record_id clears
