@@ -820,7 +820,7 @@ export function QuoteBoard({
                                     )}
                                 </span>
                             )}
-                            {/* 位階：compact、tight 統計收起時留在價格旁（數字欄的位階格同時收起） */}
+                            {/* 位階：compact 統計收起時留在價格旁（數字欄的位階格同時收起）；tight 和量比一樣收起 */}
                             {tagPosition && (
                                 <span className={`${styles.stockPosTag} ${styles.tipCell}${positionHot ? ` ${styles.positionHot}` : ''}`} title={positionNote}>
                                     位階 {positionText(position)}

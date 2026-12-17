@@ -230,7 +230,9 @@ describe('rangePosition', () => {
 describe('看板位階格', () => {
     it('超過 70% 才變色（剛好 70% 不算），沒有區間時不變色、顯示空值', () => {
         expect(isPositionHot(70)).toBe(false);
-        expect(isPositionHot(70.4)).toBe(true);
+        // 顯示成 70% 的不變色，顯示 71% 才變
+        expect(isPositionHot(70.4)).toBe(false);
+        expect(isPositionHot(70.5)).toBe(true);
         expect(isPositionHot(null)).toBe(false);
         expect(positionText(83.3)).toBe('83%');
         expect(positionText(null)).toBe('—');

@@ -418,7 +418,7 @@ export const stockVolTag = style({
 });
 // 價格旁的量比（compact 顯示、tight 收起），和量之間留一點距離
 export const stockVolTagRatio = style({ marginLeft: '0.6rem' });
-// 價格旁的位階（compact、tight 都留著：比量比重要）
+// 價格旁的位階（和量比一樣 compact 顯示、tight 收起：tight 只放得下量，多一格會被擠到 strip 連量都沒有）
 export const stockPosTag = style({
     display: 'none',
     flexShrink: 0,
@@ -450,7 +450,7 @@ globalStyle(sTier('lean') + ' ' + stockOpen, { display: 'none' });
 // compact、tight、strip：統計收起（收起順序：漲跌停價 → 開 → 高低 → 量比 → 量）
 globalStyle(sTiers(['compact', 'tight', 'strip'], stockStats), { display: 'none' });
 globalStyle(sTiers(['compact', 'tight'], stockVolTag), { display: 'inline-block' });
-globalStyle(sTiers(['compact', 'tight'], stockPosTag), { display: 'inline-block' });
+globalStyle(sTier('compact') + ' ' + stockPosTag, { display: 'inline-block' });
 globalStyle(sTier('tight') + ' ' + stockVolTagRatio, { display: 'none' });
 
 // ---- 個股日內區間軌（rail、railMid、railLow 三級，見 day-range-rail.tsx） ----

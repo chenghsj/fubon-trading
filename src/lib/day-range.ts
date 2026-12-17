@@ -161,7 +161,8 @@ export function rangePosition(r: Pick<DayRange, 'high' | 'low' | 'close'>): numb
 export const POSITION_HOT_PCT = 70;
 
 export function isPositionHot(pos: number | null): boolean {
-    return pos !== null && pos > POSITION_HOT_PCT;
+    // 用畫面上的整數判斷：70.4% 顯示成 70%，不能已經變色
+    return pos !== null && Math.round(pos) > POSITION_HOT_PCT;
 }
 
 export function positionText(pos: number | null): string {
