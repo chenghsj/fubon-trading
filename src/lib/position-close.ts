@@ -71,7 +71,10 @@ export interface ClosePorts {
     readClose(account: Account, orderId: string): Promise<CloseState | null>;
     lastPrice(code: string): Promise<number | null>;
     envIs(env: string | undefined): Promise<boolean>;
-    sendFutures(contract: ContractBase, action: 'Buy' | 'Sell', quantity: number, opts: { account: Account; ocType: 'Cover' | 'Auto' } & CloseGuard): Promise<Trade>;
+    sendFutures(contract: ContractBase, action: 'Buy' | 'Sell', quantity: number,
+        opts: { account: Account; ocType: 'Cover' | 'Auto'; /** already confirmed as a whole (chunked) */ confirmed?: boolean } & CloseGuard): Promise<Trade>;
+    /** one confirmation for a chunked close (the whole quantity); throws OrderConfirmCancelled when declined */
+    confirmChunked?(contract: ContractBase, action: 'Buy' | 'Sell', quantity: number, chunks: number[], account: Account): Promise<void>;
     sendStockShares(contract: PositionToClose['contract'], action: 'Buy' | 'Sell', shares: number, account: Account, guard: CloseGuard): Promise<Trade[]>;
     withLock(key: string, fn: () => Promise<void>): Promise<boolean>;
     canTrade(account: Account): boolean;
@@ -144,8 +147,17 @@ export const defaultClosePorts: ClosePorts = {
     async readClose(account, orderId) { return (await import('./flash-conditional')).flashReadClose(account, orderId); },
     async lastPrice(code) { return (await import('./flash-conditional')).flashLastPrice(code); },
     async envIs(env) { return (await import('./flash-conditional')).flashEnvIs(env); },
+    async confirmChunked(contract, action, quantity, chunks, account) {
+        const { confirmOrderPlan, OrderConfirmCancelled } = await import('./trade');
+        const { accountConfirmLabel } = await import('./order-confirm');
+        const approved = await confirmOrderPlan('closeout', {
+            code: contract.code, name: (contract as { name?: string }).name, action, price: null, quantity, unit: '口',
+            accountLabel: accountConfirmLabel(account), note: `超過單筆上限，拆為 ${chunks.length} 筆市價（${chunks.join('、')} 口）`,
+        });
+        if (!approved) throw new OrderConfirmCancelled();
+    },
     sendFutures: async (contract, action, quantity, o) => (await import('./trade')).placeQuickOrder(contract, action, null, quantity,
-        { source: 'closeout', account: o.account, ocType: o.ocType,
+        { source: o.confirmed ? 'system' : 'closeout', account: o.account, ocType: o.ocType,
             ...(o.isAccountCurrent ? { isAccountCurrent: o.isAccountCurrent } : {}), ...(o.beforeSend ? { beforeSend: o.beforeSend } : {}) }),
     async sendStockShares(contract, action, shares, account, guard) {
         const { placeStockExitByShares } = await import('./trade');
@@ -236,9 +248,13 @@ export function closePosition(p: PositionToClose, mode: CloseMode, guard: CloseG
                 if (stock) await ports.sendStockShares(p.contract, action, quantity, account, guard);
                 else {
                     let sentLots = 0;
+                    // chunked: ask once for the whole quantity, never once per chunk (a cancel midway would leave it half closed)
+                    const confirmed = chunks.length > 1 && !!ports.confirmChunked;
+                    if (confirmed) await ports.confirmChunked!(p.contract, action, quantity, chunks, account);
                     for (const chunk of chunks) {
                         try {
-                            const trade = await ports.sendFutures(p.contract, action, chunk, { account, ocType: mode === 'reverse' ? 'Auto' : 'Cover', ...guard });
+                            const trade = await ports.sendFutures(p.contract, action, chunk,
+                                { account, ocType: mode === 'reverse' ? 'Auto' : 'Cover', ...(confirmed ? { confirmed } : {}), ...guard });
                             closeId = trade?.order?.id ?? null;
                         } catch (error) {
                             if (!sentLots) throw error;

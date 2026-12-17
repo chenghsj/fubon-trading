@@ -76,8 +76,12 @@ describe('closePosition', () => {
         expect(splitQuantity(27, 10)).toEqual([10, 10, 7]);
         expect(splitQuantity(10, 10)).toEqual([10]);
         expect(splitQuantity(27, null)).toEqual([27]);
-        const p = Object.assign(ports(), { maxOrderQuantity: () => 10 });
+        const confirmChunked = vi.fn(async () => undefined);
+        const p = Object.assign(ports(), { maxOrderQuantity: () => 10, confirmChunked });
         const out = await closePosition(fut(-27), 'reverse', {}, p);
+        expect(confirmChunked).toHaveBeenCalledTimes(1);
+        expect(confirmChunked).toHaveBeenCalledWith(expect.anything(), 'Buy', 54, [10, 10, 10, 10, 10, 4], expect.anything());
+        expect(p.sendFutures).toHaveBeenCalledWith(expect.anything(), 'Buy', 10, expect.objectContaining({ confirmed: true }));
         expect(out).toMatchObject({ kind: 'sent', action: 'Buy', quantity: 54, chunks: [10, 10, 10, 10, 10, 4], watch: 'none' });
         expect(p.calls.filter(c => c.startsWith('fut:'))).toEqual([...Array(5).fill('fut:Buy:10:Auto'), 'fut:Buy:4:Auto']);
         expect(closeNotices(out)[0]!.body).toContain('分 6 筆送出');
@@ -88,6 +92,15 @@ describe('closePosition', () => {
         expect(partial).toMatchObject({ kind: 'unknown', reason: expect.stringContaining('已送出 10/27 口') });
         expect(failing.calls.filter(c => c.startsWith('fut:'))).toEqual(['fut:Sell:10:Cover', 'fut:Sell:10:Cover']);
         expect(failing.reconcile).toHaveBeenCalled();
+    });
+
+    it('a declined chunked confirmation sends nothing and is reported not sent', async () => {
+        // the shape of trade.ts OrderConfirmCancelled (that module needs a window)
+        const cancelled = Object.assign(new Error('已取消下單'), { mutationNotStarted: true });
+        const p = Object.assign(ports(), { maxOrderQuantity: () => 10, confirmChunked: async () => { throw cancelled; } });
+        const out = await closePosition(fut(27), 'close', {}, p);
+        expect(out.kind).toBe('notSent');
+        expect(p.calls.filter(c => c.startsWith('fut:'))).toEqual([]);
     });
 
     it('refuses while another close of the same product holds the lock', async () => {
