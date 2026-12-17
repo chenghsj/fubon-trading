@@ -8,6 +8,7 @@ import { protectionTargets, type ProtectionScope, type ProtectionSnapshot } from
 import type { NewTrigger, TriggerOrder, TriggerPatch } from './trigger-engine';
 import type { ContractBase } from './types/contract';
 import type { Account } from './types/portfolio';
+import { windowProtectionsRunning } from './window-protections';
 
 export async function flashAddTrigger(t: NewTrigger, contract: ContractBase, account: Account): Promise<TriggerOrder | null> {
     const { addTrigger } = await import('./trigger-engine');
@@ -40,16 +41,20 @@ export async function flashStopProtections(scope: Omit<ProtectionScope, 'env'>):
     const env = currentProtectionEnv();
     if (!env) return { stopped: 0, blocked: ['伺服器模式（模擬／正式）尚未確認，無法確認停損停利'], failed: [], restore: [] };
     // never "nothing to stop" from a list that may be out of date
-    if (bracketSnapshotStale()) return { stopped: 0, blocked: ['主視窗的停損停利狀態未更新（主視窗可能已關閉或重新載入）'], failed: [], restore: [] };
+    // no window engine in this App (Fubon): no window 停損停利 to end, and no
+    // main window will ever publish their state — only the background's count
+    const windows = windowProtectionsRunning();
+    if (windows && bracketSnapshotStale()) return { stopped: 0, blocked: ['主視窗的停損停利狀態未更新（主視窗可能已關閉或重新載入）'], failed: [], restore: [] };
     if (bg.backgroundSupported() && bg.getBackgroundHealth() === null) return { stopped: 0, blocked: ['背景執行的狀態尚未取得'], failed: [], restore: [] };
     const full: ProtectionScope = { ...scope, env };
+    const exits = () => (windows ? getExits() : []);
     const read = () => protectionTargets(full,
-        getBrackets().map(p => ({ ...p, live: isLive(p),
+        (windows ? getBrackets() : []).map(p => ({ ...p, live: isLive(p),
             legs: getTriggers().filter(t => t.bracketId === p.id).map(t => ({ kind: t.kind, price: t.price, quantity: t.quantity, action: t.action })) })),
-        getExits(),
+        exits(),
         bracketViews(bg.getBackgroundPrograms()).map(v => ({ ...v, canEnd: v.actions.markHandled,
             exitBusy: !!v.exit && (v.exit.status === 'pendingSubmit' || v.exit.status === 'working') })),
-        getDisplayTriggers());
+        windows ? getDisplayTriggers() : []);
     const t = read();
     if (t.blocked.length) return { stopped: 0, blocked: t.blocked, failed: [], restore: [] };
     let stopped = 0;
@@ -71,7 +76,7 @@ export async function flashStopProtections(scope: Omit<ProtectionScope, 'env'>):
     // read back: a protection may have fired while it was being ended — its
     // exit is then out (never close on top of it), or it is still tracked
     const ids = new Set(t.window);
-    const exitAfter = getExits().some(e => !!e.bracketId && ids.has(e.bracketId)
+    const exitAfter = exits().some(e => !!e.bracketId && ids.has(e.bracketId)
         && (e.status === 'sending' || e.status === 'working' || (e.status === 'unknown' && !e.acknowledged)));
     const again = read();
     const blocked = [...again.blocked, ...(exitAfter ? ['取消期間停損停利已觸發，出場單正在送出或結果未知'] : [])];
