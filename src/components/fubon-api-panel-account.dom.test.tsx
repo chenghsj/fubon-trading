@@ -99,3 +99,13 @@ it('配對損益帶入費稅設定，改手續費後自動重查', async () => {
     await waitFor(() => expect(queryNative).toHaveBeenCalledTimes(2), { timeout: 2000 });
     expect(queryNative.mock.calls[1]![0]).toMatchObject({ fee_micro_per_lot: 28, fee_stock_per_lot: 36, fee_per_lot: 28, tax_rate_pct: 0.002 });
 });
+
+it('券商交割與損益的日期預設只查當天', async () => {
+    fetchNativeAccounts.mockResolvedValue([account('S', '111111')]);
+    queryNative.mockReset().mockResolvedValue(result);
+    render(<FubonAccountQuery tab={1} />);
+    const today = (await import('../lib/utils/date')).todayStr();
+    expect(screen.getByLabelText<HTMLInputElement>('開始日期').value).toBe(today);
+    expect(screen.getByLabelText<HTMLInputElement>('結束日期').value).toBe(today);
+    await waitFor(() => expect(queryNative).toHaveBeenCalledTimes(1), { timeout: 2000 });
+});

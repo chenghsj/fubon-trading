@@ -93,6 +93,7 @@ const accountKinds = ['S','S','F','S','F','F','F','F','S','S','S','F'] as const;
 /** 查詢頁重新掛載時要保留的輸入：日期區間與各市場選到的帳戶。 */
 export type SharedNativeQuery = {start?:string;end?:string;S?:string;F?:string};
 type SharedProps = {shared?:SharedNativeQuery;onShared?:(patch:SharedNativeQuery)=>void};
+// 券商交割與損益的日期預設只查當天；其他查詢面板仍預設近 7 日
 // 帳務面板「損益」分頁的查詢頁：帳戶與日期齊了就自動查，不必按「查詢資料」
 const autoQueryTabs = new Set([1,2,4]);
 const fieldKeys: Record<string,string> = {
@@ -248,7 +249,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
   let value=field.options?.[0]??'';
   if((key==='start'||key==='end')&&shared?.[key])return [key,shared[key]!];
   if(key==='session'&&!action)value=info?.session==='afterhours'?'夜盤':'日盤';
-  else if(field.type==='date')value=key==='start'?(action?todayStr():offsetDate(-7)):key==='end'&&action?offsetDate(7):todayStr();
+  else if(field.type==='date')value=key==='start'?(action||type==='fubonaccount'?todayStr():offsetDate(-7)):key==='end'&&action?offsetDate(7):todayStr();
   else if(!field.options)value=(key==='quantity'&&kind==='F'?'1':defaultNums[key])??(key==='symbol'?(op==='daily'?'TXF':op==='option_candles'?'TXO':op==='index_quote'?indexCode:op==='etf'?'0050':initialSymbol??(type==='fuboncorporate'||kind==='F'?'':'2330')):'');
   return [key,value];
  })));

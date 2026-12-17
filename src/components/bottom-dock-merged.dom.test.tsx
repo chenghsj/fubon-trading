@@ -11,12 +11,17 @@ const state = vi.hoisted(() => ({
     queries: [] as Record<string, unknown>[],
 }));
 const fut = (id: string) => ({ account_type: 'F', broker_id: 'LOCAL', account_id: id, signed: true, person_id: '', username: '' });
+const stk = (id: string) => ({ ...fut(id), account_type: 'S' });
 const funds = (id: string) => ({ account: fut(id), margin: { equity: 1_000_000, initial_margin: 0, risk_indicator: 0 } });
 
 vi.mock('./bottom-dock-positions', () => ({ PositionsPane: () => <div>本機持倉內容</div> }));
 vi.mock('./bottom-dock-orders', () => ({ OrdersPane: () => <div>本機委託內容</div> }));
 vi.mock('./bottom-dock-account', () => ({ AccountPane: () => <div>本機資金內容</div> }));
-vi.mock('./pnl-panel', () => ({ PnlPanel: () => <div>本機損益內容</div> }));
+const pnlProps = vi.hoisted(() => ({ current: null as null | { range: { start?: string; end?: string }; onRange: (r: { start: string; end: string }) => void } }));
+const pnlRange = () => pnlProps.current;
+vi.mock('./pnl-panel', () => ({
+    PnlPanel: (props: NonNullable<typeof pnlProps.current>) => { pnlProps.current = props; return <div>本機損益內容</div>; },
+}));
 vi.mock('../lib/paper-display-funds', () => ({ paperDisplayFunds: (row: unknown) => row }));
 vi.mock('../lib/dock-events', () => ({ useOpenOrdersTabRequest: (fn: () => void) => { state.openOrders = fn; } }));
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live' }));
@@ -56,17 +61,19 @@ beforeEach(() => {
     state.accounts = [fut('PAPER-F')];
     state.funds = [funds('PAPER-F')];
     state.queries = [];
+    pnlProps.current = null;
 });
 afterEach(cleanup);
 
 const show = () => render(<BottomDock positions={[]} trades={[]} onTradesChanged={() => {}} onSelectCode={() => {}} />);
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
-const broker = () => click('富邦券商');
-const subTabs = () => within(screen.getByRole('group', { name: '查詢項目' })).getAllByRole('button').map(b => b.textContent);
+const items = () => within(screen.getByRole('group', { name: '查詢項目' })).getAllByRole('button').map(b => b.textContent);
+const both = () => { state.accounts = [fut('PAPER-F'), stk('PAPER-S')]; };
 
-it('預設看目前模式的資料，四個分頁', () => {
+it('預設看本機即時資料，四個分頁；右上角沒有來源切換', () => {
     show();
-    expect(screen.getByRole('button', { name: '模擬' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByRole('group', { name: '資料來源' })).toBeNull();
+    expect(screen.getByRole('button', { name: '即時' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByText('本機持倉內容')).toBeTruthy();
     click(/^委託／成交/);
     expect(screen.getByText('本機委託內容')).toBeTruthy();
@@ -77,33 +84,45 @@ it('預設看目前模式的資料，四個分頁', () => {
 });
 
 it.each([
-    ['期貨', '持倉', ['目前持倉']],
-    ['期貨', '委託／成交', ['今日委託', '成交明細']],
-    ['期貨', '資金', ['權益／當日損益']],
-    ['期貨', '損益', ['配對損益（估算）', '平倉紀錄']],
-    ['證券', '持倉', ['目前持倉']],
-    ['證券', '委託／成交', ['今日委託', '成交明細']],
-    ['證券', '資金', ['交割明細', '信用維持率']],
-    ['證券', '損益', ['已實現']],
-])('富邦券商 %s・%s', (market, tab, items) => {
+    ['持倉', ['即時', '期貨持倉', '證券持倉']],
+    ['委託／成交', ['即時', '期貨今日委託', '期貨成交明細', '證券今日委託', '證券成交明細']],
+    ['資金', ['即時', '期權權益', '交割明細', '信用維持率']],
+    ['損益', ['即時', '期權配對損益', '期權平倉紀錄', '證券已實現']],
+])('全部市場・%s 的項目列', (tab, expected) => {
+    both();
     show();
-    broker();
-    click(market);
-    click(tab);
-    expect(subTabs()).toEqual(items);
-    expect(screen.queryByText(/本機.*內容/)).toBeNull();
+    click(new RegExp(`^${tab}`));
+    expect(items()).toEqual(expected);
 });
 
 it.each([
-    ['期貨', '持倉', 'broker_positions', 'F'],
-    ['證券', '持倉', 'broker_positions', 'S'],
-    ['期貨', '委託／成交', 'today_orders', 'F'],
-    ['證券', '委託／成交', 'today_orders', 'S'],
-])('%s・%s 查詢 %s 並使用 %s 帳戶', async (market, tab, operation, type) => {
+    ['期貨', '損益', ['即時', '期權配對損益', '期權平倉紀錄']],
+    ['證券', '損益', ['即時', '證券已實現']],
+    ['證券', '資金', ['即時', '交割明細', '信用維持率']],
+])('市場篩選 %s・%s 只列該市場的券商項目', (market, tab, expected) => {
+    both();
     show();
-    broker();
     click(market);
-    click(tab);
+    click(new RegExp(`^${tab}`));
+    expect(items()).toEqual(expected);
+});
+
+it('只有期貨帳戶時不列證券的券商項目', () => {
+    show();
+    expect(items()).toEqual(['即時', '期貨持倉']);
+});
+
+it.each([
+    ['持倉', '期貨持倉', 'broker_positions', 'F'],
+    ['持倉', '證券持倉', 'broker_positions', 'S'],
+    ['委託／成交', '期貨今日委託', 'today_orders', 'F'],
+    ['委託／成交', '證券今日委託', 'today_orders', 'S'],
+])('%s・%s 查詢 %s 並使用 %s 帳戶', async (tab, item, operation, type) => {
+    both();
+    show();
+    click(new RegExp(`^${tab}`));
+    click(item);
+    expect(screen.queryByText(/本機.*內容/)).toBeNull();
     await waitFor(() => expect(screen.getByLabelText<HTMLSelectElement>('券商查詢帳戶').value).toBe('0'));
     click('查詢資料');
     await waitFor(() => expect(state.queries).toHaveLength(1));
@@ -111,20 +130,25 @@ it.each([
     await act(async () => {});
 });
 
-it('日期區間在損益的分頁之間共用', () => {
+it('日期區間在損益的項目之間共用，含本機即時', () => {
+    both();
     show();
-    broker();
     click('損益');
-    fireEvent.change(screen.getByLabelText('開始日期'), { target: { value: '2026-12-01' } });
-    click('平倉紀錄');
+    expect(pnlRange()).toBeTruthy();
+    pnlRange()!.onRange({ start: '2026-12-01', end: '2026-12-10' });
+    click('期權平倉紀錄');
     expect(screen.getByLabelText<HTMLInputElement>('開始日期').value).toBe('2026-12-01');
+    fireEvent.change(screen.getByLabelText('結束日期'), { target: { value: '2026-12-12' } });
+    click('證券已實現');
+    expect(screen.getByLabelText<HTMLInputElement>('結束日期').value).toBe('2026-12-12');
+    click('即時');
+    expect(pnlRange()!.range).toEqual({ start: '2026-12-01', end: '2026-12-12' });
 });
 
 it('期貨成交明細不用選日盤夜盤，查詢不帶盤別', async () => {
     show();
-    broker();
-    click('委託／成交');
-    click('成交明細');
+    click(/^委託／成交/);
+    click('期貨成交明細');
     expect(screen.queryByLabelText('盤別')).toBeNull();
     await waitFor(() => expect(screen.getByLabelText<HTMLSelectElement>('券商查詢帳戶').value).toBe('0'));
     click('查詢資料');
@@ -134,32 +158,35 @@ it('期貨成交明細不用選日盤夜盤，查詢不帶盤別', async () => {
     await act(async () => {});
 });
 
-it('切到券商時標明是真實帳戶查詢，且不顯示模擬權益', () => {
+it('選券商項目時標明是真實帳戶查詢，且不顯示模擬權益與帳戶範圍', () => {
     show();
     expect(screen.getByText('期貨權益')).toBeTruthy();
-    broker();
+    click('期貨持倉');
     expect(screen.getByText('富邦券商帳戶 · 唯讀查詢')).toBeTruthy();
     expect(screen.queryByText('期貨權益')).toBeNull();
+    expect(screen.queryByTitle('帳戶範圍（選個別帳戶會同步下單面板）')).toBeNull();
 });
 
-it('非富邦服務不顯示來源切換', () => {
+it('非富邦服務沒有券商項目，也不顯示項目列', () => {
     state.info = { broker: 'shioaji' };
     show();
-    expect(screen.queryByRole('button', { name: '富邦券商' })).toBeNull();
+    expect(screen.queryByRole('group', { name: '查詢項目' })).toBeNull();
+    expect(screen.getByText('本機持倉內容')).toBeTruthy();
 });
 
-it('live 模式的損益分頁引導改看富邦券商', () => {
+it('live 模式的損益分頁沒有即時，直接看券商項目', () => {
     state.info = { ...state.info, mode: 'live' };
     show();
     click('損益');
     expect(screen.queryByText('本機損益內容')).toBeNull();
-    click('改看富邦券商損益');
-    expect(subTabs()).toContain('配對損益（估算）');
+    expect(items()).toEqual(['期權配對損益', '期權平倉紀錄']);
+    expect(screen.getByRole('button', { name: '期權配對損益' }).getAttribute('aria-pressed')).toBe('true');
 });
 
-it('「開啟委託查詢」會回到目前模式的委託', () => {
+it('「開啟委託查詢」會回到本機即時委託', () => {
     show();
-    broker();
+    click(/^委託／成交/);
+    click('期貨今日委託');
     act(() => state.openOrders!());
     expect(screen.getByText('本機委託內容')).toBeTruthy();
 });
