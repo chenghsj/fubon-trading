@@ -334,6 +334,10 @@ function BlockBody({
                         onShowHighLowChange={(show) =>
                             onSessionConfigChange(block.id, { chartHighLow: show ? undefined : false })
                         }
+                        showVolProfile={block.chartVolProfile === true}
+                        onShowVolProfileChange={(show) =>
+                            onSessionConfigChange(block.id, { chartVolProfile: show ? true : undefined })
+                        }
                     />
                 </>
             ) : (

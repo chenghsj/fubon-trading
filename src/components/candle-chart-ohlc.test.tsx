@@ -409,4 +409,31 @@ describe('CandleChart K 棒讀值（#240）', () => {
         act(() => hl(popout).props.onClick());
         expect(hl(popout).props['aria-pressed']).toBe(false);
     });
+
+    it('分價量疊圖：預設隱藏，開關跟面板設定，右鍵切換列數疏密', async () => {
+        setNow('2026-10-08T09:16:00');
+        fetchMock.mockResolvedValue(DATA);
+        const vp = (r: ReactTestRenderer) =>
+            r.root.findAll((n) => n.type === 'button' && n.props['aria-label'] === '分價量')[0]!;
+        let shown: boolean | undefined;
+        const onShowVolProfileChange = (v: boolean) => (shown = v);
+        const r = mount({ contract: fut, onShowVolProfileChange });
+        await flush();
+        expect(vp(r).props['aria-pressed']).toBe(false);
+        act(() => vp(r).props.onClick());
+        expect(shown).toBe(true);
+        act(() => r.update(createElement(CandleChart, { contract: fut, showVolProfile: true, onShowVolProfileChange } as any)));
+        expect(vp(r).props['aria-pressed']).toBe(true);
+        expect(vp(r).props.title).toContain('列數中');
+        act(() => vp(r).props.onContextMenu({ preventDefault() {} }));
+        expect(vp(r).props.title).toContain('列數細');
+        act(() => vp(r).props.onContextMenu({ preventDefault() {} }));
+        act(() => vp(r).props.onContextMenu({ preventDefault() {} }));
+        expect(vp(r).props.title).toContain('列數中');
+        const popout = mount({ contract: fut });
+        await flush();
+        expect(vp(popout).props['aria-pressed']).toBe(false);
+        act(() => vp(popout).props.onClick());
+        expect(vp(popout).props['aria-pressed']).toBe(true);
+    });
 });
