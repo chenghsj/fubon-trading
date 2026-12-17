@@ -43,3 +43,21 @@ export function nativeDisplay(value:unknown,key:string,priv:boolean,money:boolea
     if(money&&accountScoped&&moneyKey.test(key))return maskMoney(String(value),true);
     return value;
 }
+
+/** 成交表格的「YYYY-MM-DD 日盤 HH:MM:SS.mmm」顯示太長：表格已有日期欄、盤別看時間即知，
+ *  只顯示「HH:MM:SS」；日期與該列日期不同（跨日留倉）時才補「MM/DD」。
+ *  原值仍用於排序與滑鼠提示；不符格式則原樣回傳。 */
+export function compactSessionTime(value: string, rowDate?: string): string {
+    const m = /^(\d{4}-(\d{2})-(\d{2})) (?:日盤|夜盤) (\d{2}:\d{2}:\d{2})(?:\.\d+)?$/.exec(value.trim());
+    if (!m) return value;
+    const [, date, mm, dd, time] = m as unknown as [string, string, string, string, string];
+    return date === rowDate?.slice(0, 10) ? time : `${mm}/${dd} ${time}`;
+}
+
+/** 交易檢討表格的「日期＋時間」：同一檢討日只顯示 HH:MM:SS（去毫秒），跨日才補 MM/DD。 */
+export function compactDateTime(date: string | undefined, time: string | undefined, refDate?: string): string {
+    const clock = (time ?? '').trim().replace(/^(\d{1,2}:\d{2}:\d{2})\.\d+$/, '$1');
+    const d = /^\d{4}-(\d{2})-(\d{2})/.exec(date ?? '');
+    if (!d || date?.slice(0, 10) === refDate?.slice(0, 10)) return clock || (d ? `${d[1]}/${d[2]}` : '—');
+    return [`${d[1]}/${d[2]}`, clock].filter(Boolean).join(' ');
+}
