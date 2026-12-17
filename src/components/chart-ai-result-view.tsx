@@ -12,7 +12,7 @@ import {
     ChevronUp,
     History,
     NotebookPen,
-    Sparkles,
+    Activity,
     Trash2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -54,7 +54,7 @@ export function ChartAiTabsBar({ activeTab, onTabChange, recordsTotal }: ChartAi
                     className={styles.tabBtn[activeTab === 'live' ? 'active' : 'normal']}
                     onClick={() => onTabChange('live')}
                 >
-                    <Sparkles size={12} aria-hidden />
+                    <Activity size={12} aria-hidden />
                     <span>即時分析</span>
                 </button>
                 <button
