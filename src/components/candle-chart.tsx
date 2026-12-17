@@ -2477,11 +2477,11 @@ export function CandleChart({
                 </Button>
                 <Button size="compact" variant="outline"
                     className={styles.tfBtn[includeIndicatorsInScale ? 'active' : 'normal']}
-                    aria-label="縮放包含主圖指標"
+                    aria-label="自動縮放持續包含主圖指標"
                     aria-pressed={includeIndicatorsInScale}
                     title={includeIndicatorsInScale
-                        ? '已將主圖指標納入價格範圍；點擊恢復以 K 棒為主的縮放'
-                        : '將 MA200 等主圖指標一起納入價格範圍；較遠的指標會使 K 棒變小'}
+                        ? '自動縮放：含主圖指標（開啟中）。捲動、縮放或有新行情時，Y 軸持續把 MA200 等指標留在畫面內。點擊改回只依 K 棒縮放'
+                        : '自動縮放：只依 K 棒（目前）。開啟後，捲動、縮放或有新行情時，Y 軸會持續把 MA200 等主圖指標留在畫面內；較遠的指標會使 K 棒變小'}
                     onClick={toggleIndicatorScale}
                 >
                     含指標
