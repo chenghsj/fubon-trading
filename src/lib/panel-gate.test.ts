@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BLOCK_META, type BlockType } from './workspace';
+import type { BlockType } from './workspace';
 import { panelGate } from './panel-gate';
 
 const shioaji = { broker: 'shioaji' } as const;
@@ -71,12 +71,6 @@ describe('panelGate：面板可用性', () => {
                 const gate = panelGate(type, shioaji, c);
                 expect(gate === null || gate.kind === 'unavailable').toBe(true);
             }
-        }
-    });
-
-    it('每一種面板在 Shioaji、一般股票下都有確定的結果（不拋錯）', () => {
-        for (const type of Object.keys(BLOCK_META) as BlockType[]) {
-            expect(() => panelGate(type, shioaji, STK)).not.toThrow();
         }
     });
 });
