@@ -67,6 +67,8 @@ export interface ServerInfo {
     native_panel_api?: number;
     /** 富邦 bridge 支援 K 線圖券商停損停利（condition_exit） */
     native_condition_exit?: number;
+    /** Fubon bridge: 本機單筆數量上限 (FUBON_MAX_ORDER_QUANTITY) */
+    max_order_quantity?: number;
     broker?: string;
     mode?: 'demo' | 'paper' | 'sandbox' | 'live';
     connected?: boolean;

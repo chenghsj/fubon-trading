@@ -10,7 +10,9 @@
 //      it would close the position again and open the other side;
 //   3. end the position's 停損停利 — while any exit is out or unknown, or an
 //      end is not confirmed, nothing is sent (#216: never two exits);
-//   4. send the close (stocks: whole lots at market + odd shares at the limit);
+//   4. send the close (stocks: whole lots at market + odd shares at the limit;
+//      futures over the server's 單筆上限: one order per chunk, in turn, and
+//      no further chunk once one fails);
 //   5. futures: once the close is final, put the protection back for what is
 //      still held on the original side; stocks: only warn (a sell trigger
 //      without the shares could open a short).
@@ -24,6 +26,7 @@ import { contractMarket } from './contract-market';
 import { restoreAfterUnfilledClose, restoreTriggers, warnIfStillHeld, withFlattenLock, type CloseState, type RestoreLeg } from './flash-flatten-restore';
 import type { ProtectionScope, ProtectionSnapshot } from './flash-trigger';
 import { secretMoney } from './privacy';
+import { knownServerInfo } from './server-info-store';
 import type { NewTrigger } from './trigger-engine';
 import type { ContractBase } from './types/contract';
 import type { Trade } from './types/order';
@@ -60,6 +63,8 @@ export interface StopResult { stopped: number; blocked: string[]; failed: string
 export interface ClosePorts {
     /** broker 條件單 (Fubon 停損停利) on these products that may still fire; [] when the broker keeps none */
     brokerConditions(account: Account, codes: readonly string[]): Promise<{ guid: string; status: string }[]>;
+    /** the server's 單筆數量上限 (futures, in 口); null when it has none or it is unknown */
+    maxOrderQuantity?(): number | null;
     stopProtections(scope: Omit<ProtectionScope, 'env'>): Promise<StopResult>;
     restoreProtection(legs: NewTrigger[], contract: ContractBase, account: Account): Promise<boolean>;
     readHeld(account: Account, codes: readonly string[]): Promise<number>;
@@ -82,7 +87,9 @@ export interface EndedProtections { count: number; lots: number; shares: number 
 
 export type CloseOutcome =
     /** the close went out; the restore watch (if any) runs on */
-    | { kind: 'sent'; mode: CloseMode; code: string; action: 'Buy' | 'Sell'; quantity: number; stock: boolean; ended: EndedProtections; watch: 'restore' | 'warn' | 'none' }
+    | { kind: 'sent'; mode: CloseMode; code: string; action: 'Buy' | 'Sell'; quantity: number; stock: boolean; ended: EndedProtections; watch: 'restore' | 'warn' | 'none';
+        /** futures over the 單筆上限: the quantities sent, one order each */
+        chunks?: number[] }
     /** refused before anything was sent (position, account, protections, lock) */
     | { kind: 'refused'; mode: CloseMode; code: string; reason: string; ended?: number }
     /** certainly not sent (confirmation cancelled, server mode changed, broker refused at once) */
@@ -120,6 +127,10 @@ export function closeProblem(p: PositionToClose, mode: CloseMode, isTradable: (a
 }
 
 export const defaultClosePorts: ClosePorts = {
+    maxOrderQuantity() {
+        const max = (knownServerInfo() as { max_order_quantity?: unknown } | null)?.max_order_quantity;
+        return typeof max === 'number' && Number.isSafeInteger(max) && max > 0 ? max : null;
+    },
     async brokerConditions(account, codes) {
         const [{ knownServerInfo }, { brokerCapabilities }] = await Promise.all([import('./server-info-store'), import('./broker-capabilities')]);
         const caps = brokerCapabilities(knownServerInfo());
@@ -147,6 +158,14 @@ export const defaultClosePorts: ClosePorts = {
     notify: n => { void import('./trade').then(m => m.notify(n)); },
     reconcile: () => { void import('./order-outcome').then(m => m.reconcileAfterUnknownOutcome()); },
 };
+
+/** Split a quantity into orders of at most `max` (the server's 單筆上限). */
+export function splitQuantity(quantity: number, max: number | null): number[] {
+    if (!max || quantity <= max) return [quantity];
+    const out: number[] = [];
+    for (let left = quantity; left > 0; left -= max) out.push(Math.min(max, left));
+    return out;
+}
 
 /** 平倉 or 反手 one position. Resolves once the send's outcome is known. */
 export function closePosition(p: PositionToClose, mode: CloseMode, guard: CloseGuard = {}, ports: ClosePorts = defaultClosePorts): Promise<CloseOutcome> {
@@ -213,15 +232,31 @@ export function closePosition(p: PositionToClose, mode: CloseMode, guard: CloseG
                     return;
                 }
                 let closeId: string | null = null;
+                const chunks = stock ? [quantity] : splitQuantity(quantity, ports.maxOrderQuantity?.() ?? null);
                 if (stock) await ports.sendStockShares(p.contract, action, quantity, account, guard);
                 else {
-                    const trade = await ports.sendFutures(p.contract, action, quantity, { account, ocType: mode === 'reverse' ? 'Auto' : 'Cover', ...guard });
-                    closeId = trade?.order?.id ?? null;
+                    let sentLots = 0;
+                    for (const chunk of chunks) {
+                        try {
+                            const trade = await ports.sendFutures(p.contract, action, chunk, { account, ocType: mode === 'reverse' ? 'Auto' : 'Cover', ...guard });
+                            closeId = trade?.order?.id ?? null;
+                        } catch (error) {
+                            if (!sentLots) throw error;
+                            // earlier chunks are out: never resend, never call it not sent
+                            done({ kind: 'unknown', mode, code, protections: stop.restore.length ? 'unprotected' : 'none',
+                                reason: `已送出 ${sentLots}/${quantity} 口後，下一筆 ${chunk} 口未完成（${message(error)}），其餘沒有送出` });
+                            ports.reconcile();
+                            return;
+                        }
+                        sentLots += chunk;
+                    }
                 }
                 const lots = stop.restore.filter(r => !r.odd).reduce((s, r) => s + r.quantity, 0);
                 const shares = stop.restore.filter(r => r.odd).reduce((s, r) => s + r.quantity, 0);
-                const w = restoreFor().length ? 'restore' : stock && stop.restore.length ? 'warn' : 'none';
-                done({ kind: 'sent', mode, code, action, quantity, stock, ended: { count: stop.stopped, lots, shares }, watch: w });
+                // a chunked close has no single order to watch: protection is not put back, and the user is told
+                const w = chunks.length > 1 ? 'none' : restoreFor().length ? 'restore' : stock && stop.restore.length ? 'warn' : 'none';
+                done({ kind: 'sent', mode, code, action, quantity, stock, ended: { count: stop.stopped, lots, shares }, watch: w, ...(chunks.length > 1 ? { chunks } : {}) });
+                if (chunks.length > 1 && restoreFor().length) ports.notify(unprotectedNotice(mode, code, `${mode === 'reverse' ? '反手' : '平倉'}超過單筆上限分 ${chunks.length} 筆送出`));
                 try {
                     if (stock) await stockWatch();
                     // the close may not fill (IOC): once it is final, put the protection back for what is still held
@@ -267,8 +302,9 @@ export function closeNotices(o: CloseOutcome, prefix = ''): Notice[] {
                 : o.ended.lots > 0 ? `已先取消停損停利（${secretMoney(`${o.ended.lots} ${unit}`)}）；` : o.ended.count ? '已先取消停損停利；' : '';
             const after = o.watch === 'restore' ? `；若沒有成交，會對剩餘部位恢復停損停利`
                 : o.watch === 'warn' ? '；股票的停損停利不會自動恢復' : '';
+            const split = o.chunks && o.chunks.length > 1 ? `（超過單筆上限，分 ${o.chunks.length} 筆送出）` : '';
             return [{ kind: 'info', title: t(`${verb}已送出`),
-                body: `${o.code} 市價${o.action === 'Buy' ? '買' : '賣'} ${secretMoney(qty)}。${ended}請以委託與成交回報確認結果${after}` }];
+                body: `${o.code} 市價${o.action === 'Buy' ? '買' : '賣'} ${secretMoney(qty)}${split}。${ended}請以委託與成交回報確認結果${after}` }];
         }
         case 'refused': {
             const out: Notice[] = [{ kind: 'err', title: t(`${verb}未送出`), body: o.reason }];

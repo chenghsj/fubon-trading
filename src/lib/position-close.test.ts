@@ -1,7 +1,7 @@
 // 平倉模組（CONTEXT.md「平倉」）：先檢查、上鎖、結束停損停利，再送出；
 // 期貨未成交對剩餘部位恢復保護、股票只提醒；反手越過零就不恢復。
 import { describe, expect, it, vi } from 'vitest';
-import { batchCloseNotices, closeNotices, closePosition, type ClosePorts, type PositionToClose, type StopResult } from './position-close';
+import { batchCloseNotices, closeNotices, closePosition, splitQuantity, type ClosePorts, type PositionToClose, type StopResult } from './position-close';
 import type { Account } from './types/portfolio';
 
 const futAcct: Account = { account_type: 'F', broker_id: 'F001', account_id: '123', signed: true, person_id: '', username: '' };
@@ -70,6 +70,24 @@ describe('closePosition', () => {
         const unknown = ports({ conditions: new Error('業務系統流量控管') });
         expect(await closePosition(fut(2), 'close', {}, unknown)).toMatchObject({ kind: 'refused', reason: expect.stringContaining('無法確認富邦條件單') });
         expect(unknown.sendFutures).not.toHaveBeenCalled();
+    });
+
+    it('over the server 單筆上限: one order per chunk; a failed chunk stops the rest and is never called not sent', async () => {
+        expect(splitQuantity(27, 10)).toEqual([10, 10, 7]);
+        expect(splitQuantity(10, 10)).toEqual([10]);
+        expect(splitQuantity(27, null)).toEqual([27]);
+        const p = Object.assign(ports(), { maxOrderQuantity: () => 10 });
+        const out = await closePosition(fut(-27), 'reverse', {}, p);
+        expect(out).toMatchObject({ kind: 'sent', action: 'Buy', quantity: 54, chunks: [10, 10, 10, 10, 10, 4], watch: 'none' });
+        expect(p.calls.filter(c => c.startsWith('fut:'))).toEqual([...Array(5).fill('fut:Buy:10:Auto'), 'fut:Buy:4:Auto']);
+        expect(closeNotices(out)[0]!.body).toContain('分 6 筆送出');
+        let n = 0;
+        const failing = Object.assign(ports({ send: async () => { if (++n === 2) throw new Error('broker refused'); return { order: { id: `C${n}` } }; } }),
+            { maxOrderQuantity: () => 10 });
+        const partial = await closePosition(fut(27), 'close', {}, failing);
+        expect(partial).toMatchObject({ kind: 'unknown', reason: expect.stringContaining('已送出 10/27 口') });
+        expect(failing.calls.filter(c => c.startsWith('fut:'))).toEqual(['fut:Sell:10:Cover', 'fut:Sell:10:Cover']);
+        expect(failing.reconcile).toHaveBeenCalled();
     });
 
     it('refuses while another close of the same product holds the lock', async () => {
