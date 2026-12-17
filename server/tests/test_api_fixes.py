@@ -188,3 +188,17 @@ def test_http_order_refusal_carries_not_sent_code(tmp_path):
                              account=dict(account_type='S', broker_id='LOCAL', account_id='PAPER-S'))))
         assert response.status_code == 400
         assert response.json() == {'detail': '超過本機單筆數量上限 2', 'error_code': 'OrderNotSent'}
+
+
+@pytest.mark.parametrize('price_type, sent', [('MKT', None), ('LMT', '100')])
+def test_market_order_sends_no_price(price_type, sent):
+    broker = Broker(Config(mode='live', live_enabled=True))
+    broker.sdk = NS(stock=NS(place_order=Mock(return_value=NS(is_success=False, message='stop here', data=None))))
+    broker.connected_sockets.add('stock')
+    broker.raw_account = lambda _: object()
+    broker.contract = lambda _: contract_from_ticker(dict(symbol='2330'), 'STK')
+    with pytest.raises(ValueError, match='stop here'):
+        broker.place(dict(code='2330', security_type='STK'),
+                     dict(action='Sell', price=100, quantity=1, price_type=price_type, order_type='IOC' if price_type == 'MKT' else 'ROD'),
+                     dict(account_type='S', broker_id='LOCAL', account_id='X'))
+    assert ('price: None' if sent is None else f'price: "{sent}"') in repr(broker.sdk.stock.place_order.call_args.args[1])

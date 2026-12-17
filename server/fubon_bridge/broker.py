@@ -1331,7 +1331,9 @@ class Broker:
             from fubon_neo.sdk import FutOptOrder, Order
             from fubon_neo.constant import BSAction, TimeInForce, FutOptMarketType, FutOptPriceType, FutOptOrderType, MarketType, PriceType, OrderType
             shared = dict(buy_sell=getattr(BSAction, order["action"]), symbol=contract["code"],
-                          time_in_force=getattr(TimeInForce, order["order_type"]), price=str(order["price"]),
+                          time_in_force=getattr(TimeInForce, order["order_type"]),
+                          # a market order carries no price: the broker answers "Price should be empty"
+                          price=None if order["price_type"] in {"MKT", "MKP"} else str(order["price"]),
                           user_def=client_tag or (("FW" + uuid.uuid4().hex[:8]) if self.config.mode == "sandbox" else "FubonWeb"))
             if kind == "STK":
                 lot = order.get("order_lot", "Common")
