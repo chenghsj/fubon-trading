@@ -446,6 +446,11 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         )
             .then((result) => {
                 if (reviewAbortRef.current !== controller) return;
+                // 新的檢討取代畫面上那份：前一份還在跑的追問不再顯示在新的這份上
+                askAbortRef.current?.abort();
+                askAbortRef.current = null;
+                setAsking(false);
+                setAskError(null);
                 setReview(result);
                 setHistory((prev) => [result, ...prev.filter((item) => item.id !== result.id)].slice(0, 20));
                 setAnalyzing(false);
@@ -1450,6 +1455,7 @@ export function TradeReviewView({
 
                 {review && !analyzing && (
                     <TradeReviewFollowUps
+                        key={review.id}
                         review={review}
                         asking={asking}
                         error={askError}

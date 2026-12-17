@@ -337,7 +337,7 @@ describe('TradeReviewWorkspace', () => {
         const input = screen.getByRole('textbox', { name: '追問問題' });
         await user.type(input, '09:00 那筆算追高嗎？{Enter}');
         await waitFor(() => expect(mocks.askReview).toHaveBeenCalledTimes(1));
-        const [id, payload] = mocks.askReview.mock.calls[0];
+        const [id, payload] = mocks.askReview.mock.calls[0] as [string, unknown];
         expect(id).toBe(reviewFixture.id);
         expect(payload).toMatchObject({ question: '09:00 那筆算追高嗎？', provider: expect.any(String) });
         expect(await screen.findByText('問：09:00 那筆算追高嗎？')).toBeDefined();

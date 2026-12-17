@@ -1477,6 +1477,7 @@ def test_follow_up_questions_reuse_stored_context_and_persist(monkeypatch, tmp_p
         "```json\n" + json.dumps({"grade": "B", "verdict": "穩健", "action_items": ["位階過高不追空"]}, ensure_ascii=False) + "\n```",
         "09:00 那筆位階 **85%**，屬於追高。",
         "第二題的答案。",
+        "第三題的答案。",
     ])
 
     async def fake_run(**kwargs):
@@ -1525,6 +1526,12 @@ def test_follow_up_questions_reuse_stored_context_and_persist(monkeypatch, tmp_p
         listed = client.get("/api/v1/ai/trade-reviews", headers=auth).json()
         assert [f["question"] for f in listed[0]["followups"]] == ["09:00 那筆算追高嗎？", "第二題"]
         assert "context_prompt" not in listed[0]
+
+        # 問題裡的真實帳號送出前遮掉，存下來的也是遮過的
+        client.post(ask_url.format(created["id"]), headers=auth, json={"question": "SECRET_FUT_991122 這個帳戶呢？"})
+        assert "SECRET_FUT_991122" not in calls[3]["user_prompt"]
+        stored = store.get(created["id"])
+        assert stored["followups"][-1]["question"] == "[ACCOUNT] 這個帳戶呢？"
 
         assert client.post(ask_url.format("missing12345"), headers=auth, json={"question": "x"}).status_code == 404
         assert client.post(ask_url.format(created["id"]), headers=auth, json={"question": "   "}).status_code in (400, 422)

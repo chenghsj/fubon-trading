@@ -2748,7 +2748,10 @@ class TradeReviewService:
         if len(record.get("followups") or []) >= MAX_FOLLOW_UPS:
             raise TradeReviewError(400, f"每筆檢討最多追問 {MAX_FOLLOW_UPS} 次，請重新產生一份檢討")
 
-        system_prompt, user_prompt = build_follow_up_prompt(record, req.question)
+        # 問題裡若打了帳號，送給 AI、存進紀錄前先遮掉（和檢討時的今日筆記一樣）
+        accts = self.accounts()
+        question = _redact_accounts(req.question, [*accts["broker_accounts"], *accts["paper_accounts"]])
+        system_prompt, user_prompt = build_follow_up_prompt(record, question)
         try:
             ai_res = await self.analyzer.run_text_prompt(
                 provider=req.provider,
@@ -2766,7 +2769,7 @@ class TradeReviewService:
             raise TradeReviewError(502, "AI 未回傳答案，請重試")
         item = {
             "id": uuid.uuid4().hex,
-            "question": req.question,
+            "question": question,
             "answer": answer,
             "asked_at": self.clock().isoformat(),
             "provider": ai_res["provider"],
@@ -2779,6 +2782,9 @@ class TradeReviewService:
             latest = self.store.get(review_id)
             if latest is None:
                 raise TradeReviewError(404, "交易檢討紀錄已被刪除")
+            # 同時送出多題時，前面的檢查可能都通過：寫入前再檢查一次上限
+            if len(latest.get("followups") or []) >= MAX_FOLLOW_UPS:
+                raise TradeReviewError(400, f"每筆檢討最多追問 {MAX_FOLLOW_UPS} 次，請重新產生一份檢討")
             latest["followups"] = [*(latest.get("followups") or []), item]
             self.store.save(latest)
         return public_review(latest)
@@ -2791,7 +2797,9 @@ class TradeReviewService:
     def delete_review(self, review_id: str) -> dict[str, Any]:
         if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", review_id):
             raise ValueError("無效檢討紀錄識別碼")
-        deleted = self.store.delete(review_id)
+        # 和追問的寫回共用同一把鎖：追問讀到紀錄後、寫回前被刪掉時，不會被 INSERT OR REPLACE 寫回來
+        with self._follow_up_lock:
+            deleted = self.store.delete(review_id)
         if not deleted:
             raise TradeReviewError(404, "找不到指定的交易檢討紀錄")
         return {"deleted": True, "id": review_id}
