@@ -17,10 +17,9 @@ const funds = (id: string) => ({ account: fut(id), margin: { equity: 1_000_000, 
 vi.mock('./bottom-dock-positions', () => ({ PositionsPane: () => <div>本機持倉內容</div> }));
 vi.mock('./bottom-dock-orders', () => ({ OrdersPane: () => <div>本機委託內容</div> }));
 vi.mock('./bottom-dock-account', () => ({ AccountPane: () => <div>本機資金內容</div> }));
-const pnlProps = vi.hoisted(() => ({ current: null as null | { range: { start: string; end: string }; onRange: (r: { start: string; end: string }) => void } }));
+const pnlProps = vi.hoisted(() => ({ current: null as null | { range: { start?: string; end?: string }; onRange: (r: { start: string; end: string }) => void } }));
 const pnlRange = () => pnlProps.current;
 vi.mock('./pnl-panel', () => ({
-    defaultPnlRange: () => ({ start: '2026-11-17', end: '2026-12-17' }),
     PnlPanel: (props: NonNullable<typeof pnlProps.current>) => { pnlProps.current = props; return <div>本機損益內容</div>; },
 }));
 vi.mock('../lib/paper-display-funds', () => ({ paperDisplayFunds: (row: unknown) => row }));

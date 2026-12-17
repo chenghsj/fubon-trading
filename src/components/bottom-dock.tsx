@@ -64,7 +64,7 @@ import { useOpenOrdersTabRequest } from '../lib/dock-events';
 import { useServerInfo } from '../lib/server-info-store';
 import { brokerCapabilities } from '../lib/broker-capabilities';
 import { FubonAccountQuery, type SharedNativeQuery } from './fubon-api-panel';
-import { defaultPnlRange, PnlPanel } from './pnl-panel';
+import { PnlPanel } from './pnl-panel';
 
 type TabKey = 'positions' | 'orders' | 'account' | 'pnl';
 type BrokerMarket = 'F' | 'S';
@@ -119,8 +119,8 @@ export function BottomDock({
     const caps = brokerCapabilities(info);
     const brokerAvailable = caps.nativePanels;
     const [itemPref, setItemPref] = useState<Partial<Record<TabKey, ItemKey>>>({});
-    // 日期區間：本機損益與券商查詢共用，切換項目不重設
-    const [sharedQuery, setSharedQuery] = useState<SharedNativeQuery>(() => defaultPnlRange());
+    // 日期區間：本機損益與券商查詢共用，切換項目不重設；沒選過的一端預設當天
+    const [sharedQuery, setSharedQuery] = useState<SharedNativeQuery>({});
     // 待確認卡「開啟委託查詢」(#201 ③)：委託分頁、全部狀態與帳戶、更新一次
     const [showAllOrders, setShowAllOrders] = useState(0);
     const [accountRefresh, setAccountRefresh] = useState<AccountRefreshControls | null>(null);
@@ -440,7 +440,7 @@ export function BottomDock({
                 <div className={panel.panelBody}>
                     <PnlPanel
                         market={market}
-                        range={{ start: sharedQuery.start ?? '', end: sharedQuery.end ?? '' }}
+                        range={{ start: sharedQuery.start, end: sharedQuery.end }}
                         onRange={range => setSharedQuery(old => ({ ...old, ...range }))}
                     />
                 </div>
