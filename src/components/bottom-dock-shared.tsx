@@ -184,10 +184,13 @@ export function ArmLockButton({
     armed,
     onToggle,
     hint,
+    label,
 }: {
     armed: boolean;
     onToggle: () => void;
     hint: string;
+    /** 鎖頭旁的文字；不給就只有圖示 */
+    label?: string;
 }) {
     return (
         <Button size="compact" variant="outline"
@@ -201,9 +204,11 @@ export function ArmLockButton({
                       }
                     : undefined
             }
+            aria-pressed={armed}
             onClick={onToggle}
         >
             {armed ? <Unlock size={10} /> : <Lock size={10} />}
+            {label}
         </Button>
     );
 }
