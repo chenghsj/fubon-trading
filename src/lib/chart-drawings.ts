@@ -129,7 +129,7 @@ export interface Drawing {
     tool: DrawingTool;
     anchors: DrawingAnchor[];
     style: DrawingStyle;
-    locked: boolean; // 鎖定：不可拖曳、改價、刪除（仍可選取與改樣式）
+    locked: boolean; // 鎖定：能做什麼見 chart-drawing-policy（CONTEXT.md「鎖定」）
     aiLevel?: boolean; // 僅 AI 價位圖層，手動複製不繼承
     aiFib?: boolean; // true 為 AI 產生，false 為手動副本，缺省為舊資料
     hidden: boolean; // 隱藏：不繪製，但仍保存
@@ -1599,12 +1599,13 @@ export function setDrawingsLocked(key: string, locked: boolean, ids?: readonly s
     );
 }
 
-// 一次刪多個（多選刪除）；鎖定的預設保留，AI 費波那契更新／清除可指定 includeLocked
-export function removeDrawings(key: string, ids: readonly string[], opts?: { includeLocked?: boolean }) {
+// 一次刪多個：刪掉指定的 id。能不能刪由呼叫端依權限 policy 決定
+// （chart-drawing-policy），store 不判斷鎖定
+export function removeDrawings(key: string, ids: readonly string[]) {
     const list = store[key];
     if (!list) return;
     const drop = new Set(ids);
-    const next = list.filter((d) => !drop.has(d.id) || (!opts?.includeLocked && d.locked));
+    const next = list.filter((d) => !drop.has(d.id));
     if (next.length !== list.length) commit(key, next);
 }
 
@@ -1670,15 +1671,6 @@ export function showAllDrawings(key: string) {
     );
 }
 
-// 一鍵清除目前商品所有畫圖 — 鎖定的物件保留（鎖定的用意就是防誤刪）
-export function clearDrawings(key: string) {
-    const list = store[key];
-    if (!list?.length) return;
-    commit(
-        key,
-        list.filter((d) => d.locked),
-    );
-}
 
 // 測試用 — 清乾淨 module state 與 localStorage
 export function __resetDrawingsForTest() {

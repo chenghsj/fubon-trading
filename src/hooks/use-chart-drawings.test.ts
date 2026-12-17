@@ -618,6 +618,21 @@ describe('鎖定只擋移動，不擋選取與編輯', () => {
         expect(api().drawings).toEqual([]);
     });
 
+    it('多選刪除與清除全部：自己鎖定的留下，AI 價位照刪', async () => {
+        const { api, id } = await mountWithLocked();
+        const free = addDrawing(api().symbolKey, 'horizontal', [{ time: 1000, price: 25050 }], DEFAULT_DRAWING_STYLE)!;
+        const ai = addDrawing(api().symbolKey, 'horizontal', [{ time: 1000, price: 25080 }], DEFAULT_DRAWING_STYLE, { aiLevel: true, locked: true })!;
+        await act(async () => api().select(free.id, true));
+        await act(async () => api().select(ai.id, true));
+        await act(async () => api().remove());
+        expect(api().drawings.map((d) => d.id)).toEqual([id]);
+        expect(api().selectedIds).toEqual([id]);
+
+        await act(async () => api().undo());
+        await act(async () => api().clearAll());
+        expect(api().drawings.map((d) => d.id)).toEqual([id]);
+    });
+
     it('隱藏的物件不影響鎖定語意，兩者各自獨立', async () => {
         const { api } = await mountWithLocked();
         await act(async () => api().toggleHidden());
@@ -2697,13 +2712,16 @@ describe('第一期：多選、平行通道、量測、文字、復原、快捷�
         expect(api().hasAiFib).toBe(true);
         expect(api().drawings).toHaveLength(3);
 
+        // AI 畫圖物件的鎖定只防誤拖：使用者可直接刪（工具列與物件列表都行），可復原
         await act(async () => {
             api().select(ai1!.id);
         });
-        await act(async () => {
-            api().remove();
-            api().removeOne(ai1!.id);
-        });
+        await act(async () => api().remove());
+        expect(api().drawings.some((d) => d.id === ai1!.id)).toBe(false);
+        await act(async () => api().undo());
+        await act(async () => api().removeOne(ai1!.id));
+        expect(api().drawings.some((d) => d.id === ai1!.id)).toBe(false);
+        await act(async () => api().undo());
         expect(api().drawings.some((d) => d.id === ai1!.id)).toBe(true);
 
         // 手動解鎖與重新鎖定皆正常運作

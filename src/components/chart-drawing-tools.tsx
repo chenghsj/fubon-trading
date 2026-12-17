@@ -62,6 +62,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { ChartDrawingsApi } from '../hooks/use-chart-drawings';
+import { userMay } from '../lib/chart-drawing-policy';
 import { useEscClose } from '../hooks/use-esc-close';
 import {
     DRAWING_GROUPS,
@@ -486,9 +487,9 @@ export function ChartDrawingTools({ api }: { api: ChartDrawingsApi }) {
                 <Layers size={13} />
             </Button>
             <Button size="compact-icon" variant="outline"
-                className={styles.railBtn[api.drawings.some((d) => !d.locked) ? 'normal' : 'disabled']}
-                disabled={!api.drawings.some((d) => !d.locked)}
-                {...tipProps('清除全部 — 刪除目前商品的畫圖（鎖定的保留，可復原）', '清除全部')}
+                className={styles.railBtn[api.drawings.some((d) => userMay('delete', d)) ? 'normal' : 'disabled']}
+                disabled={!api.drawings.some((d) => userMay('delete', d))}
+                {...tipProps('清除全部 — 刪除目前商品的畫圖（含 AI 畫的；自己鎖定的保留，可復原）', '清除全部')}
                 onClick={api.clearAll}
             >
                 <Trash2 size={13} />
@@ -612,7 +613,7 @@ export function ChartDrawingOverlays({ api }: { api: ChartDrawingsApi }) {
     const showBar = !!primary && !!box && !api.editingTextId && !api.tool;
     const pos = showBar ? placeFloatingToolbar(box!, barSize, api.hostSize) : null;
     const locked = sel.length > 0 && sel.every((d) => d.locked);
-    const anyUnlocked = sel.some((d) => !d.locked);
+    const anyDeletable = sel.some((d) => userMay('delete', d));
     const style = api.style;
     const full = api.drawings.length + sel.length > MAX_DRAWINGS_PER_SYMBOL;
     // K 棒前方／後方：文字註記不適用；選取中只要有一個在前方，按鈕就是「移到後方」
@@ -710,9 +711,9 @@ export function ChartDrawingOverlays({ api }: { api: ChartDrawingsApi }) {
                         <Copy size={13} />
                     </Button>
                     <Button size="compact-icon" variant="outline"
-                        className={styles.railBtn[anyUnlocked ? 'normal' : 'disabled']}
-                        disabled={!anyUnlocked}
-                        {...tipProps(anyUnlocked ? '刪除（Delete／Backspace）' : '刪除 — 已鎖定，請先解鎖', '刪除')}
+                        className={styles.railBtn[anyDeletable ? 'normal' : 'disabled']}
+                        disabled={!anyDeletable}
+                        {...tipProps(anyDeletable ? '刪除（Delete／Backspace）' : '刪除 — 已鎖定，請先解鎖', '刪除')}
                         onClick={api.remove}
                     >
                         <Trash2 size={13} />
@@ -1017,7 +1018,7 @@ export function DrawingSettingsDialog({
                                         aria-label='文字內容'
                                         value={text}
                                         maxLength={MAX_TEXT_LENGTH}
-                                        disabled={d.locked}
+                                        disabled={!userMay('editText', d)}
                                         onChange={(e) => setText(e.target.value)}
                                         onBlur={() => api.setText(d.id, text)}
                                     />
@@ -1037,7 +1038,7 @@ export function DrawingSettingsDialog({
                         </>
                     ) : (
                         <>
-                            {d.locked && <span className={styles.hint}>物件已鎖定，解鎖後才能修改座標。</span>}
+                            {!userMay('move', d) && <span className={styles.hint}>物件已鎖定，解鎖後才能修改座標。</span>}
                             {d.anchors.map((a, i) => (
                                 <span key={i} className={styles.row}>
                                     <span className={styles.label}>{names[i] ?? `點 ${i + 1}`}</span>
@@ -1046,7 +1047,7 @@ export function DrawingSettingsDialog({
                                             key={`${d.id}-${i}-p-${a.price}`}
                                             price={a.price}
                                             format={(p) => api.formatPrice(p, false)}
-                                            disabled={d.locked}
+                                            disabled={!userMay('move', d)}
                                             onCommit={(price) => api.setAnchor(d.id, i, { price })}
                                         />
                                     )}
@@ -1056,7 +1057,7 @@ export function DrawingSettingsDialog({
                                             className={styles.input}
                                             style={{ width: '11.5rem' }}
                                             aria-label={`${names[i] ?? `點 ${i + 1}`}時間`}
-                                            disabled={d.locked}
+                                            disabled={!userMay('move', d)}
                                             defaultValue={toLocalInput(a.time)}
                                             onBlur={(e) => {
                                                 const t = fromLocalInput(e.target.value);
@@ -1596,8 +1597,8 @@ export function ChartObjectList({ api }: { api: ChartDrawingsApi }) {
                             <Button size="compact-icon" variant="ghost"
                                 className={styles.iconBtn}
                                 aria-label={`刪除 ${drawingLabel(d)}`}
-                                disabled={d.locked && !d.aiLevel}
-                                style={d.locked && !d.aiLevel ? { opacity: 0.35 } : undefined}
+                                disabled={!userMay('delete', d)}
+                                style={!userMay('delete', d) ? { opacity: 0.35 } : undefined}
                                 onClick={(e) => {
                                     e.stopPropagation();
                                     api.removeOne(d.id);
