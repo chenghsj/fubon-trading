@@ -33,6 +33,8 @@ from fubon_bridge.trade_review import (
     _format_fill_at,
     _futopt_symbol_terms,
     _infer_multiplier,
+    _intraday_position_at_fill,
+    _fill_datetime,
     _load_future_products,
     _match_bar_index,
     _multi_day_sort_key,
@@ -434,7 +436,8 @@ def test_paper_mode_reads_real_broker_readonly_with_sdk_constants_and_partial_wa
     assert rt["holding_minutes"] == 20.0
     assert any(ctx["code"] == "TMFL6" for ctx in snap["market_context"])
     tmf_fill = next(f for f in snap["fills"] if f["code"] == "TMFL6" and f["side"] == "Buy")
-    assert "range_pct" in tmf_fill
+    assert 0.0 <= tmf_fill["range_pct"] <= 100.0
+    assert tmf_fill["session_open"] == 22998.0
     assert tmf_fill["after_15m_move"] is not None
 
     # Privacy check: real broker IDs, account IDs, person IDs, and secrets NEVER enter LLM prompts
@@ -1379,3 +1382,86 @@ def test_broker_summary_with_per_product_fees_is_cacheable(monkeypatch, tmp_path
     assert first["metrics"]["total_fee"] == again["metrics"]["total_fee"]
     tmf = [rt for rt in first["round_trips"] if str(rt.get("code", "")).startswith("TMF")]
     assert tmf and all(rt["fee"] == 24 * rt["quantity"] for rt in tmf)
+
+
+def _bar(at: datetime, o: float, h: float, low: float, c: float) -> dict:
+    return {"dt": at, "ts": at.timestamp(), "open": o, "high": h, "low": low, "close": c}
+
+
+def _at(hh: int, mm: int, day: int = 14) -> datetime:
+    return datetime(2026, 12, day, hh, mm, tzinfo=TAIPEI)
+
+
+def test_intraday_position_ignores_highs_and_lows_after_the_fill():
+    # 開 100；09:00 前最高 120；成交後才漲到 200。整天算位階會被 200 拉低，當下位階只看 100–120
+    bars = [
+        _bar(_at(8, 50), 100, 110, 95, 108),
+        _bar(_at(8, 55), 108, 120, 105, 118),
+        _bar(_at(9, 0), 118, 119, 112, 115),
+        _bar(_at(9, 5), 115, 200, 114, 190),
+    ]
+    pos = _intraday_position_at_fill(bars, _at(9, 1), 118.0)
+    assert pos == {"range_pct": 92.0, "session_open": 100, "vs_open": 18.0}
+
+
+def test_intraday_position_counts_the_fill_price_as_a_new_extreme():
+    bars = [_bar(_at(8, 50), 100, 110, 95, 108), _bar(_at(8, 55), 108, 112, 104, 110)]
+    # 成交在 08:52（第二根還沒收完）且創新低 90：位階 0%
+    pos = _intraday_position_at_fill(bars, _at(8, 52), 90.0)
+    assert pos is not None and pos["range_pct"] == 0.0
+    assert pos["vs_open"] == -10.0
+
+
+def test_intraday_position_uses_only_the_fill_session():
+    # 前一天夜盤（含凌晨）價格遠高，不能算進日盤的高低
+    night = [_bar(_at(15, 5, 13), 300, 310, 290, 305), _bar(_at(15, 10, 13), 305, 320, 300, 310)]
+    day = [_bar(_at(8, 50), 100, 110, 95, 108), _bar(_at(8, 55), 108, 120, 105, 118)]
+    pos = _intraday_position_at_fill(night + day, _at(8, 57), 110.0)
+    assert pos is not None
+    assert pos["session_open"] == 100
+    assert pos["range_pct"] == 60.0  # (110-95)/(120-95)
+    # 夜盤成交只看夜盤
+    night_pos = _intraday_position_at_fill(night + day, _at(15, 7, 13), 305.0)
+    assert night_pos is not None and night_pos["session_open"] == 300
+
+
+def test_intraday_position_none_outside_any_session_or_flat_range():
+    bars = [_bar(_at(8, 50), 100, 100, 100, 100)]
+    assert _intraday_position_at_fill(bars, _at(8, 50), 100.0) is None
+    assert _intraday_position_at_fill(bars, _at(14, 0), 100.0) is None
+    # 股票盤後定價時段不算盤中
+    stk = [_bar(_at(9, 5), 50, 52, 49, 51)]
+    assert _intraday_position_at_fill(stk, _at(14, 10), 51.0, "STK") is None
+    assert _intraday_position_at_fill(stk, _at(9, 7), 51.0, "STK") is not None
+
+
+def test_intraday_position_keeps_the_session_through_long_no_trade_gaps():
+    # 冷門商品 09:00–09:40 有成交、之後 40 分鐘沒有：空 K 不在資料裡，仍要算同一盤
+    bars = [
+        _bar(_at(9, 5), 50.0, 52.0, 49.0, 51.0),
+        _bar(_at(9, 40), 51.0, 53.0, 50.5, 52.0),
+        _bar(_at(10, 20), 51.0, 51.5, 50.8, 51.2),
+    ]
+    pos = _intraday_position_at_fill(bars, _at(10, 17), 51.0, "STK")
+    assert pos is not None
+    assert pos["session_open"] == 50.0
+    assert pos["range_pct"] == 50.0  # (51-49)/(53-49)
+
+
+def test_intraday_position_night_session_spans_midnight():
+    night = [
+        _bar(_at(15, 5, 13), 300, 310, 290, 305),
+        _bar(_at(23, 0, 13), 305, 330, 300, 320),
+        _bar(_at(0, 35), 320, 325, 315, 318),
+    ]
+    pos = _intraday_position_at_fill(night, _at(0, 40), 320.0)
+    assert pos is not None
+    assert pos["session_open"] == 300
+    assert pos["range_pct"] == 75.0  # (320-290)/(330-290)
+    assert _intraday_position_at_fill([], _at(9, 0), 100.0) is None
+
+
+def test_fill_datetime_from_date_and_time():
+    at = _fill_datetime({"date": "2026-12-15", "time": "00:30:15"}, date(2026, 12, 14))
+    assert at == datetime(2026, 12, 15, 0, 30, 15, tzinfo=TAIPEI)
+    assert _fill_datetime({"time": ""}, date(2026, 12, 14)) is None

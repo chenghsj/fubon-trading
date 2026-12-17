@@ -44,6 +44,8 @@ import {
     fetchDailyTradeSummary,
     fetchTradeReviewAccounts,
     fetchTradeReviews,
+    fillPositionText,
+    fillPositionTitle,
     formatTradeReviewForCopy,
     requestTradeReview,
     TRADE_REVIEW_FOCUS_OPTIONS,
@@ -69,6 +71,7 @@ const REVIEW_DEFAULT_SORT_DIR: Record<string, SortDir> = {
     time: 'desc',
     price: 'desc',
     quantity: 'desc',
+    range_pct: 'desc',
     after_15m_move: 'desc',
     entry_time: 'desc',
     exit_time: 'desc',
@@ -1102,13 +1105,14 @@ export function TradeReviewView({
                                                 <SortableTh colKey="side" label="買賣" sort={effectiveTableSort} onToggle={toggleSort} />
                                                 <SortableTh colKey="price" label="成交價" sort={effectiveTableSort} onToggle={toggleSort} />
                                                 <SortableTh colKey="quantity" label="數量" sort={effectiveTableSort} disabled={privMoney} onToggle={toggleSort} />
+                                                <SortableTh colKey="range_pct" label="位階 / 較開" sort={effectiveTableSort} onToggle={toggleSort} />
                                                 <SortableTh colKey="after_15m_move" label="15m / 30m 後" sort={effectiveTableSort} onToggle={toggleSort} />
                                                 <SortableTh colKey="anonymized_account" label="帳戶" sort={effectiveTableSort} onToggle={toggleSort} />
                                             </tr>
                                         </thead>
                                         <tbody>
                                             {sortedFills.length === 0 ? (
-                                                <tr><td className={styles.td} colSpan={7}>{sectionUnavailable('fills') ? '成交明細取得不完整' : '當日無成交明細'}</td></tr>
+                                                <tr><td className={styles.td} colSpan={8}>{sectionUnavailable('fills') ? '成交明細取得不完整' : '當日無成交明細'}</td></tr>
                                             ) : sortedFills.map((f) => (
                                                 <tr key={f.id}>
                                                     <td className={styles.td}>{[f.date, f.time].filter(Boolean).join(' ') || '—'}</td>
@@ -1118,6 +1122,7 @@ export function TradeReviewView({
                                                     </td>
                                                     <td className={styles.td}>{fmtPrice(f.price)}</td>
                                                     <td className={styles.td}>{maskMoney(`${f.quantity} ${f.unit}`, privMoney)}</td>
+                                                    <td className={styles.td} title={fillPositionTitle(f)}>{fillPositionText(f)}</td>
                                                     <td className={styles.td}>
                                                         {f.after_15m_move !== undefined || f.after_30m_move !== undefined
                                                             ? `${f.after_15m_move !== undefined ? fmtSigned(f.after_15m_move, 1) : '—'} / ${f.after_30m_move !== undefined ? fmtSigned(f.after_30m_move, 1) : '—'}`

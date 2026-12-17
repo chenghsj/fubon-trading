@@ -1044,6 +1044,72 @@ def _match_bar_index(bars: list[dict[str, Any]], fill: dict[str, Any], target_da
     return candidates[0][1]
 
 
+def _trading_session_window(fill_at: datetime, security_type: str) -> tuple[datetime, datetime] | None:
+    """成交所屬盤別的固定起訖時間（台北時間）。期貨：日盤 08:45–13:45、夜盤 15:00–隔日 05:00；
+    其他（現股）：09:00–13:30。盤後定價等不在盤中的時間回傳 None。
+
+    用固定時間而不是 K 線間隔推斷：冷門商品盤中可能很久沒有成交，空 K 不會出現在資料裡。
+    """
+    day = fill_at.date()
+
+    def at(d: Date, hh: int, mm: int) -> datetime:
+        return datetime(d.year, d.month, d.day, hh, mm, tzinfo=TAIPEI)
+
+    if security_type == "FUT":
+        if at(day, 8, 45) <= fill_at <= at(day, 13, 45):
+            return at(day, 8, 45), at(day, 13, 45)
+        if fill_at >= at(day, 15, 0):
+            return at(day, 15, 0), at(day + timedelta(days=1), 5, 0)
+        if fill_at <= at(day, 5, 0):
+            return at(day - timedelta(days=1), 15, 0), at(day, 5, 0)
+        return None
+    if at(day, 9, 0) <= fill_at <= at(day, 13, 30):
+        return at(day, 9, 0), at(day, 13, 30)
+    return None
+
+
+def _fill_datetime(fill: dict[str, Any], target_date: Date) -> datetime | None:
+    ts = _safe_float(fill.get("ts"))
+    if ts is not None:
+        return stamp(ts * 1_000_000)
+    match = re.match(r"^(\d{2}):(\d{2})(?::(\d{2}))?", str(fill.get("time") or ""))
+    if not match:
+        return None
+    fill_date = _parse_date_opt(fill.get("date")) or target_date
+    hh, mm, ss = int(match.group(1)), int(match.group(2)), int(match.group(3) or 0)
+    return datetime(fill_date.year, fill_date.month, fill_date.day, hh, mm, ss, tzinfo=TAIPEI)
+
+
+def _intraday_position_at_fill(
+    bars: list[dict[str, Any]], fill_at: datetime, price: float, security_type: str = "FUT"
+) -> dict[str, float] | None:
+    """成交當下的日內位階：只用成交那一刻已經知道的價格，不看之後才出現的高低點。
+
+    bars 依時間排序、以收盤時間標記（broker.kbars 的慣例）。盤別用固定的開收盤時間切出；
+    已知價格＝該盤第一根 K 線的開盤價＋成交前已收完的 K 線高低＋成交價本身。
+    回傳 range_pct（0–100）、session_open、vs_open（成交價減開盤價）；不在盤中、該盤沒有 K 線或區間為零時回傳 None。
+    """
+    window = _trading_session_window(fill_at, security_type)
+    if window is None:
+        return None
+    start_ts, end_ts = window[0].timestamp(), window[1].timestamp()
+    session = [b for b in bars if start_ts < b["ts"] <= end_ts]
+    if not session:
+        return None
+    fill_ts = fill_at.timestamp()
+    session_open = session[0]["open"]
+    known = [b for b in session if b["ts"] <= fill_ts]
+    high = max([session_open, price, *(b["high"] for b in known)])
+    low = min([session_open, price, *(b["low"] for b in known)])
+    if high <= low:
+        return None
+    return {
+        "range_pct": round((price - low) / (high - low) * 100.0, 1),
+        "session_open": session_open,
+        "vs_open": round(price - session_open, 4),
+    }
+
+
 def _redact_accounts(text: str, accounts: list[dict[str, Any]]) -> str:
     cleaned = text
     tokens = sorted(
@@ -1184,11 +1250,18 @@ def build_trade_review_prompt(
     fills = snapshot.get("fills") or []
     if fills:
         fill_lines = [f"【成交明細時間軸（共 {len(fills)} 筆，列示前 {min(len(fills), _MAX_PROMPT_FILLS)} 筆）】"]
+        if any(f.get("range_pct") is not None for f in fills):
+            fill_lines.append(
+                "（成交當下日內位階＝(成交價−該盤已知最低)÷(已知最高−已知最低)，"
+                "只用該盤開盤到成交那一刻的價格，不含之後才出現的高低點；較開盤＝成交價減該盤開盤價）"
+            )
         for i, f in enumerate(fills[:_MAX_PROMPT_FILLS], 1):
             side_zh = "買進" if f.get("side") == "Buy" else "賣出"
             ctx_parts = []
             if f.get("range_pct") is not None:
-                ctx_parts.append(f"日內位階 {f['range_pct']}%")
+                ctx_parts.append(f"成交當下日內位階 {f['range_pct']}%")
+            if f.get("vs_open") is not None:
+                ctx_parts.append(f"較開盤 {_fmt_signed(f['vs_open'], 2)}")
             if f.get("after_15m_move") is not None:
                 ctx_parts.append(f"15m後 {_fmt_signed(f['after_15m_move'], 2)}")
             if f.get("after_30m_move") is not None:
@@ -2325,7 +2398,12 @@ class TradeReviewService:
 
         sec_by_code = {f["code"]: f.get("security_type", "FUT") for f in fills if f.get("code")}
         start_str = (target_date - timedelta(days=3)).isoformat()
-        end_str = max((target_date, *(_parse_date_opt(f.get("date")) or target_date for f in fills))).isoformat()
+        end_day = max((target_date, *(_parse_date_opt(f.get("date")) or target_date for f in fills)))
+        # 期貨夜盤歷史記在下一個交易日底下：有夜盤成交時往後多抓幾天（跨週末、連假），
+        # 午夜前的夜盤成交才拿得到 K 線（broker 會再截到今天為止）
+        if any(f.get("session") == "afterhours" for f in fills):
+            end_day += timedelta(days=4)
+        end_str = end_day.isoformat()
         market_context: list[dict[str, Any]] = []
 
         with self.broker.lock:
@@ -2381,10 +2459,13 @@ class TradeReviewService:
             for fill in fills:
                 if fill.get("code") != code:
                     continue
-                fill_date = _parse_date_opt(fill.get("date")) or target_date
-                if day_bars and fill_date == target_date and day_high > day_low:
-                    pct = (float(fill["price"]) - day_low) / (day_high - day_low) * 100.0
-                    fill["range_pct"] = round(max(0.0, min(100.0, pct)), 1)
+                fill_at = _fill_datetime(fill, target_date)
+                position = (
+                    _intraday_position_at_fill(bars, fill_at, float(fill["price"]), sec_type)
+                    if fill_at is not None else None
+                )
+                if position is not None:
+                    fill.update(position)
                 idx = _match_bar_index(bars, fill, target_date)
                 if idx is not None:
                     sign = 1.0 if fill.get("side") == "Buy" else -1.0
