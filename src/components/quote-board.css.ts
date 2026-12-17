@@ -403,6 +403,8 @@ export const stockOpen = style({});
 export const stockVol = style({});
 // 量比（今日成交量 ÷ 昨日成交量），算法放在滑過提示
 export const stockRatio = style({});
+// 日內位階（現價在今日高低之間的位置），算法放在滑過提示
+export const stockPosition = style({});
 
 // compact：統計收起時，價格旁留成交量與量比；tight 只留成交量
 export const stockVolTag = style({
@@ -416,6 +418,25 @@ export const stockVolTag = style({
 });
 // 價格旁的量比（compact 顯示、tight 收起），和量之間留一點距離
 export const stockVolTagRatio = style({ marginLeft: '0.6rem' });
+// 價格旁的位階（和量比一樣 compact 顯示、tight 收起：tight 只放得下量，多一格會被擠到 strip 連量都沒有）
+export const stockPosTag = style({
+    display: 'none',
+    flexShrink: 0,
+    fontFamily: vars.font.mono,
+    fontSize: '0.72rem',
+    fontWeight: 600,
+    color: vars.color.foreground,
+    whiteSpace: 'nowrap',
+});
+// 定義在 stockPosTag 之後：同樣是單一 class，後定義的顏色才蓋得過標籤的前景色
+// 位階超過 70%：琥珀色底，提醒順勢過濾（高位不追空）
+export const positionHot = style({
+    color: vars.color.amber,
+    background: `color-mix(in srgb, ${vars.color.amber} 16%, transparent)`,
+    borderRadius: 3,
+    padding: '0 3px',
+    margin: '0 -3px',
+});
 
 const sTier = tierOf(boardStock);
 const sTiers = tiersOf(boardStock);
@@ -429,6 +450,7 @@ globalStyle(sTier('lean') + ' ' + stockOpen, { display: 'none' });
 // compact、tight、strip：統計收起（收起順序：漲跌停價 → 開 → 高低 → 量比 → 量）
 globalStyle(sTiers(['compact', 'tight', 'strip'], stockStats), { display: 'none' });
 globalStyle(sTiers(['compact', 'tight'], stockVolTag), { display: 'inline-block' });
+globalStyle(sTier('compact') + ' ' + stockPosTag, { display: 'inline-block' });
 globalStyle(sTier('tight') + ' ' + stockVolTagRatio, { display: 'none' });
 
 // ---- 個股日內區間軌（rail、railMid、railLow 三級，見 day-range-rail.tsx） ----

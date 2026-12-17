@@ -18,7 +18,7 @@ describe('報價欄自訂欄位', () => {
         const f = normalizeQuoteBoardFields(undefined);
         expect(f).toEqual(DEFAULT_QUOTE_BOARD_FIELDS);
         expect(compactQuoteBoardFields(f)).toBeUndefined();
-        expect(visibleFields(f.stock, 'stats')).toEqual(['highLow', 'open', 'volume', 'ratio', 'limits']);
+        expect(visibleFields(f.stock, 'stats')).toEqual(['highLow', 'open', 'volume', 'ratio', 'position', 'limits']);
     });
 
     it('讀存檔時丟掉不認得的值、補上缺的格子，格子不能跨區，比例條固定在最後', () => {
@@ -40,9 +40,9 @@ describe('報價欄自訂欄位', () => {
     it('開關、上下移動、整區移動；邊界與固定格不動', () => {
         let f = normalizeQuoteBoardFields(undefined);
         f = toggleField(f, 'stock', 'open');
-        expect(visibleFields(f.stock, 'stats')).toEqual(['highLow', 'volume', 'ratio', 'limits']);
+        expect(visibleFields(f.stock, 'stats')).toEqual(['highLow', 'volume', 'ratio', 'position', 'limits']);
         f = moveField(f, 'stock', 'limits', -1);
-        expect(f.stock.order.stats).toEqual(['highLow', 'open', 'volume', 'limits', 'ratio']);
+        expect(f.stock.order.stats).toEqual(['highLow', 'open', 'volume', 'ratio', 'limits', 'position']);
         expect(moveField(f, 'stock', 'highLow', -1)).toBe(f);
         // 比例條固定在最後，跌停不能換到它後面
         const idx = normalizeQuoteBoardFields(undefined);
@@ -57,7 +57,7 @@ describe('報價欄自訂欄位', () => {
         expect(Object.keys(compactQuoteBoardFields(f)!)).toEqual(['stock']);
         expect(isDefaultLayout(resetKind(f, 'stock'), 'stock')).toBe(true);
         // 再打開一次回到原位
-        expect(visibleFields(toggleField(f, 'stock', 'open').stock, 'stats')).toEqual(['highLow', 'open', 'volume', 'limits', 'ratio']);
+        expect(visibleFields(toggleField(f, 'stock', 'open').stock, 'stats')).toEqual(['highLow', 'open', 'volume', 'ratio', 'limits', 'position']);
     });
 
     it('彈出視窗的網址參數來回一致，壞掉的參數當成沒有', () => {

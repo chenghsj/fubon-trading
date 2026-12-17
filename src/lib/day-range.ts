@@ -157,6 +157,25 @@ export function rangePosition(r: Pick<DayRange, 'high' | 'low' | 'close'>): numb
     return Math.min(100, Math.max(0, pct));
 }
 
+// 報價看板「位階」格超過這個百分比時變色（使用者的順勢過濾：高於開盤且位階超過 70% 不開新空單）
+export const POSITION_HOT_PCT = 70;
+
+export function isPositionHot(pos: number | null): boolean {
+    // 用畫面上的整數判斷：70.4% 顯示成 70%，不能已經變色
+    return pos !== null && Math.round(pos) > POSITION_HOT_PCT;
+}
+
+export function positionText(pos: number | null): string {
+    return pos === null ? '—' : `${Math.round(pos)}%`;
+}
+
+export function positionTitle(pos: number | null, close: number | undefined, open: number | undefined): string {
+    const head = '日內位階：現價在今日最低到最高之間的位置（0% 最低、100% 最高），跟著報價即時更新';
+    if (pos === null) return `${head}\n還沒有區間（最高等於最低或尚未成交）`;
+    const vsOpen = close === undefined || !open ? '' : close > open ? '，現價高於開盤' : close < open ? '，現價低於開盤' : '，現價等於開盤';
+    return `${head}\n目前 ${Math.round(pos)}%${vsOpen}；超過 ${POSITION_HOT_PCT}% 變色`;
+}
+
 export function railTitle(r: DayRange, scale: number | null, fmt: (v: number) => string,
     edges: 'limits' | 'distance' = 'limits', fmtPoints: (v: number) => string = fmt): string {
     const pct = (to: number, from: number) => fmtPct(((to - from) / from) * 100);

@@ -19,7 +19,7 @@ export type IndexField =
     | 'time';
 
 export type StockSection = 'range' | 'stats';
-export type StockField = 'rail' | 'sector' | 'highLow' | 'open' | 'volume' | 'ratio' | 'limits';
+export type StockField = 'rail' | 'sector' | 'highLow' | 'open' | 'volume' | 'ratio' | 'position' | 'limits';
 
 export interface FieldMeta<F extends string> {
     id: F;
@@ -77,6 +77,7 @@ export const STOCK_SECTIONS: readonly SectionMeta<StockSection, StockField>[] = 
             { id: 'open', label: '開' },
             { id: 'volume', label: '量' },
             { id: 'ratio', label: '量比', hint: '只有個股' },
+            { id: 'position', label: '位階', hint: '超過 70% 變色' },
             { id: 'limits', label: '漲跌停' },
         ],
     },

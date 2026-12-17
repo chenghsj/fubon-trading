@@ -490,7 +490,7 @@ describe('個股看板（成對兩行）', () => {
             ['漲停', '2,680', '跌停', '2,200'],
         ]);
         // 開在上排，量與量比在下排（33,257 ÷ 48,000 = 0.69）
-        expect(texts(root.find(hasClass(styles.volGroup)))).toEqual(['開', '2,430', '量', '33,257', '量比', '0.69']);
+        expect(texts(root.find(hasClass(styles.volGroup)))).toEqual(['開', '2,430', '量', '33,257', '量比', '0.69', '位階', '17%']);
     });
 
     it('量比的滑過提示寫出算法與代入數字；昨日量拿不到時顯示空值並說明', () => {
@@ -666,7 +666,7 @@ describe('日內區間軌（有漲跌停且開高低收到齊的商品）', () =
         it('日期對不上：量比顯示空值、提示寫待更新；數字欄與軌道照常', () => {
             display = { quote: { tick: monday }, snapshot: snapshotFriday, book };
             const root = render(STOCK).root;
-            expect(texts(root.find(hasClass(styles.volGroup)))).toEqual(['開', '2,430', '量', '33,257', '量比', '—']);
+            expect(texts(root.find(hasClass(styles.volGroup)))).toEqual(['開', '2,430', '量', '33,257', '量比', '—', '位階', '17%']);
             expect(new Set(ratioTitles(root))).toEqual(new Set(['量比 = 今日累計成交量 ÷ 前一交易日全日成交量\n前一交易日成交量待更新']));
             expect(allText(root.find(hasClass(styles.stockVolTag)))).toBe('量 33,257量比 —');
         });
