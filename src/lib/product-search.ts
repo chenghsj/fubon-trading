@@ -125,7 +125,16 @@ function frontMonths(rows: ContractInfo[]): [ContractInfo, number][] {
     return [[nearRow, 0], [nextRow, 1]].filter((pair): pair is [ContractInfo, number] => !!pair[0]);
 }
 
-function orderedFutures(rows: ContractInfo[]) {
+// 只搜到一種期貨（例如「微台」「TMF」）時列出它全部掛牌月份：近月、次月連續在前，
+// 接著依到期月份排列月契約，週契約最後。
+function allMonths(rows: ContractInfo[]) {
+    const weekly = (row: ContractInfo) => !!row.week_of_month || /(?:^|\s)W\d+(?:\s|$)/.test(normalizeStockSearchText(row.name));
+    const rank = (row: ContractInfo) => row.code.endsWith('R1') ? 0 : row.code.endsWith('R2') ? 1 : weekly(row) ? 3 : 2;
+    return [...rows].sort((a, b) => rank(a) - rank(b) ||
+        (a.delivery_month ?? '').localeCompare(b.delivery_month ?? '') || a.code.localeCompare(b.code));
+}
+
+function orderedFutures(rows: ContractInfo[], listAllMonths = false) {
     const specs = new Map<string, ContractInfo[]>();
     for (const row of rows) {
         const key = `${row.exchange}:${row.root || row.code.slice(0, -2)}`;
@@ -133,6 +142,7 @@ function orderedFutures(rows: ContractInfo[]) {
         if (group) group.push(row);
         else specs.set(key, [row]);
     }
+    if (listAllMonths && specs.size === 1) return allMonths(rows);
     // Never sort the shared source in place.
     return [...specs.values()].flatMap(frontMonths)
         .map(([row, month]) => ({ row, rank: futureRank(row, month) }))
@@ -193,16 +203,27 @@ export interface ProductQuery {
     wantsWarrants: boolean;
 }
 
+// 交易者常用的期貨簡稱：搜尋時換成商品名稱裡實際有的字（「臺」已正規化成「台」）。
+const FUTURE_NICKNAMES: Record<string, string> = { 微台: '微型台指', 小台: '小型台指', 大台: '台指' };
+// 「近月／次月」只描述月份，不在商品名稱裡；拿掉後比對商品，結果本來就把近月、次月排在最前。
+const MONTH_WORDS = /(?:近月|次月)/g;
+
 export function parseProductQuery(rawQuery: string): ProductQuery {
     const raw = normalizeStockSearchText(rawQuery);
+    const wantsMonth = /(?:近月|次月)/.test(raw);
+    let lookup = raw.replace(/(?:權證|warrant|期貨|個股期|future|選擇權|option)/gi, '').replace(MONTH_WORDS, '').replace(/期$/, '').trim();
+    // 只打「近月」時列出台指期家族（臺指、小台、微台）的近月與次月。
+    if (wantsMonth && !lookup) lookup = '台指';
+    const nickname = FUTURE_NICKNAMES[lookup];
+    if (nickname) lookup = nickname;
     return {
         raw,
-        lookup: raw.replace(/(?:權證|warrant|期貨|個股期|future|選擇權|option)/gi, '').replace(/期$/, '').trim() || raw,
+        lookup: lookup || raw,
         // Match the complete name before interpreting type words: an index such
         // as 臺指選擇權波動率指數 is not an option-contract query. Index codes use
         // the direct lookup, so a slow IND batch cannot hide them.
         exactIndex: indexSearchSuggestions(raw).some(row => normalizeStockSearchText(row.name) === raw),
-        wantsFutures: /(?:期貨|個股期|future)/i.test(raw) || /期$/.test(raw),
+        wantsFutures: /(?:期貨|個股期|future)/i.test(raw) || /期$/.test(raw) || wantsMonth || !!nickname,
         wantsOptions: /(?:選擇權|option)/i.test(raw),
         wantsWarrants: /(?:權證|warrant)/i.test(raw),
     };
@@ -265,7 +286,8 @@ export function orderResults(anchor: ProductAnchor, parts: ResultParts, limit: n
         const stockLead = anchor.futuresFirst ? 0 : Math.max(1, limit - Math.min(4, Math.floor(limit / 2)));
         segments = [
             parts.priority, stocks.slice(0, stockLead),
-            parts.futures && orderedFutures(parts.futures).map(futureSuggestion),
+            // 搜尋對象明確是某一種期貨時列全部月份；股票、台指家族等廣泛搜尋只列近月與次月。
+            parts.futures && orderedFutures(parts.futures, !anchor.exactStock && !anchor.indexFutureUnderlying).map(futureSuggestion),
             stocks.slice(stockLead), parts.warrants, parts.indices,
         ];
     }
