@@ -487,10 +487,11 @@ it('keeps futures session boundaries on a native 4h source and falls back to min
         ['2026-09-25T08:45:00', '2026-09-25T13:45:00', () => 1000],
         ['2026-09-25T15:00:00', '2026-09-25T16:00:00', () => 1020],
     ]);
-    fetchMock.mockResolvedValueOnce(nativeBars(minutes, 15)).mockResolvedValueOnce(minutes);
+    // 富邦原生 60 分 K 從 08:45／15:00 起算（session_aligned），label 09:45…13:45、16:00
+    fetchMock.mockResolvedValueOnce(nativeBars(minutes, 60)).mockResolvedValueOnce(minutes);
     const r = mount({ contract: { ...stk, security_type: 'FUT', code: 'TMFR1' }, interval: '4h' });
     await flush();
-    expect(fetchMock.mock.calls[0]![3].timeframe).toBe(15);
+    expect(fetchMock.mock.calls[0]![3]).toMatchObject({ timeframe: 60, sessionAligned: true });
     const series = created.find(s => s.kind === 'Candlestick')!;
     expect(series.last).toMatchObject(['12:45', '13:45', '19:00'].map(time => ({
         time: wallClockToUtc('2026-09-25T' + time + ':00'),

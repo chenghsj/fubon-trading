@@ -433,9 +433,25 @@ class Broker:
             return result
 
     @staticmethod
-    def _candle_rows(queries, session):
+    def _session_offset(at):
+        """Minutes since the futures session open: 08:45 day, 15:00 night."""
+        minute = at.hour * 60 + at.minute
+        return minute - 525 if 300 <= minute < 900 else (minute - 900) % 1440
+
+    @classmethod
+    def _session_label(cls, at, minutes):
+        """Close label of the session-aligned bar holding a bar starting at `at`."""
+        offset = cls._session_offset(at)
+        opened = (at - timedelta(minutes=offset)).replace(second=0, microsecond=0)
+        length = 300 if 300 <= at.hour * 60 + at.minute < 900 else 840
+        index = max(1, math.ceil((offset + 1) / minutes))
+        return min(opened + timedelta(minutes=index * minutes), opened + timedelta(minutes=length))
+
+    @staticmethod
+    def _candle_rows(queries, session, grid=None):
         # Retry the whole session at 1m if a response is off-grid. Mixing
         # widths on overlapping historical/intraday rows double-counts volume.
+        grid = grid or (lambda at: at.minute)
         native = int(session["timeframe"])
         for period in (native, 1) if native > 1 else (1,):
             combined = []
@@ -449,14 +465,14 @@ class Broker:
                 rows = response.get("data", [])
                 if period > 1 and rows and (
                     str(response.get("timeframe")) != str(period)
-                    or any(stamp(row["date"]).minute % period for row in rows)
+                    or any(grid(stamp(row["date"])) % period for row in rows)
                 ):
                     break
                 combined.extend(rows)
             else:
                 return combined
 
-    def kbars(self, key, start, end, *, all_sessions=False, timeframe=1):
+    def kbars(self, key, start, end, *, all_sessions=False, timeframe=1, session_aligned=False):
         if type(timeframe) is not int or timeframe not in (1, 3, 5, 10, 15, 30, 60):
             raise ValueError("不支援的分 K 週期")
         contract = self.market_contract(key)
@@ -488,10 +504,14 @@ class Broker:
             include_both_sessions = all_sessions and kind == "FUT"
             if not all_sessions or kind not in ("STK", "FUT") or (kind == "FUT" and timeframe == 3):
                 timeframe = 1
+            # 富邦原生期貨分 K 從開盤起算（日盤 08:45、夜盤 15:00）。session_aligned
+            # 直接沿用，label 為「開盤 + N 根」；否則維持整點對齊。
+            session_aligned = bool(session_aligned) and include_both_sessions
+            grid = self._session_offset if session_aligned else None
             if include_both_sessions:
-                # Native day bars start at 08:45. Use the largest aligned
-                # divisor to retain the chart's wall-clock boundaries.
-                day_period = math.gcd(timeframe, 45)
+                # Native day bars start at 08:45. For wall-clock boundaries use
+                # the largest aligned divisor.
+                day_period = timeframe if session_aligned else math.gcd(timeframe, 45)
                 sessions = ({"timeframe": str(day_period)},
                             {"session": "afterhours", "timeframe": str(timeframe)})
             else:
@@ -529,7 +549,7 @@ class Broker:
             if end_date >= today:
                 params = dict(symbol=contract.get("target_code") or contract["code"], sort="asc")
                 queries.append((client.intraday.candles, params, include_both_sessions))
-            rows = (row for session in sessions for row in self._candle_rows(queries, session))
+            rows = (row for session in sessions for row in self._candle_rows(queries, session, grid))
             # Prefer a valid intraday update on overlap. Empty placeholders
             # cannot erase a published minute or create an artificial bar.
             by_time = {stamp(r["date"]): r for r in rows
@@ -537,7 +557,8 @@ class Broker:
             for at, row in sorted(by_time.items()):
                 # Fubon labels the start. Group only after de-duplicating
                 # history/intraday overlaps, then label by the closing time.
-                close = at + timedelta(minutes=timeframe - at.minute % timeframe)
+                close = (self._session_label(at, timeframe) if session_aligned
+                         else at + timedelta(minutes=timeframe - at.minute % timeframe))
                 label = close.isoformat()
                 if result["datetime"] and result["datetime"][-1] == label:
                     result["High"][-1] = max(result["High"][-1], number(row["high"]))

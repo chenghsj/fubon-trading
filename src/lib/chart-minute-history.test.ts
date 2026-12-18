@@ -4,12 +4,15 @@ import { aggregate, wallClockToUtc } from './utils/kbars';
 import type { Candle } from './types/market';
 
 describe('historyTimeframe', () => {
-    it('picks a futures source that lands on the 08:45 / 15:00 session boundaries', () => {
-        expect([5, 10, 15, 20, 30, 45, 60, 90, 120, 240].map(m => historyTimeframe('FUT', m)))
-            .toEqual([5, 5, 15, 5, 15, 15, 15, 15, 15, 15]);
-        expect(historyTimeframe('FUT', 2)).toBe(1);
-        expect(historyTimeframe('FUT', 1440)).toBe(60);
+    it('uses native session-aligned futures sources directly', () => {
+        expect([5, 10, 15, 20, 30, 45, 60, 90, 120, 240, 1440].map(m => historyTimeframe('FUT', m, true)))
+            .toEqual([5, 10, 15, 10, 30, 15, 60, 30, 60, 60, 60]);
+        expect(historyTimeframe('FUT', 2, true)).toBe(1);
         expect(historyTimeframe('STK', 60)).toBe(60);
+    });
+
+    it('keeps wall-clock futures sources when not session-aligned', () => {
+        expect([60, 120, 240].map(m => historyTimeframe('FUT', m))).toEqual([60, 60, 15]);
     });
 });
 

@@ -336,6 +336,9 @@ export function CandleChart({
     const canDayOnly = supportsSessionSplit(contract as SessionContractLike);
     // 長日盤期選不適用一般期貨的 13:45 收盤，沿用整點分桶。
     const sessionType = canDayOnly || !hasNightSession(contract.security_type) ? contract.security_type : undefined;
+    // 期貨歷史改取富邦原生、從 08:45／15:00 起算的分 K；快取與 live 更新也照盤別分桶。
+    const alignedType = contract.security_type === 'FUT' ? sessionType : undefined;
+    const sessionAligned = alignedType !== undefined;
     const dayOnly =
         canDayOnly &&
         (onSessionModeChange ? (propMode ?? 'all') : localSessionMode) ===
@@ -1199,7 +1202,7 @@ export function CandleChart({
         let cancelled = false;
         const loadKey = `${contract.code}|${tf.minutes}|${dayOnly}|${marketSession}`;
         loadedKeyRef.current = ''; // freeze tick updates while loading
-        const timeframe = historyTimeframe(contract.security_type, tf.minutes);
+        const timeframe = historyTimeframe(contract.security_type, tf.minutes, sessionAligned);
         const toRaw = (k: Parameters<typeof kbarsToCandles>[0]) => {
             const raw = kbarsToCandles(k);
             const resolution = k.timeframe ?? 1;
@@ -1322,7 +1325,7 @@ export function CandleChart({
                 contract,
                 dateStrOffset(from),
                 dateStrOffset(history.days + 1),
-                { timeoutMs: 30_000, revision: pagingRevision, timeframe },
+                { timeoutMs: 30_000, revision: pagingRevision, timeframe, sessionAligned },
             );
             page
                 .then((k) => {
@@ -1333,7 +1336,7 @@ export function CandleChart({
                         const page = toRaw(k);
                         const boundary = history.raw[0]?.time ?? Infinity;
                         added = (page[0]?.time ?? Infinity) < boundary;
-                        history = prependPage(history, page, k.timeframe ?? 1, from);
+                        history = prependPage(history, page, k.timeframe ?? 1, from, alignedType);
                         cache.set(history.resolution, history);
                     }
                     oldestDay = from;
@@ -1407,7 +1410,7 @@ export function CandleChart({
             if (oldestDay < initialDays) loadMore();
         } else {
             fetchChartHistory(contract, dateStrOffset(initialDays), today, {
-                revision: historySeq, timeframe,
+                revision: historySeq, timeframe, sessionAligned,
                 timeoutMs: 30_000,
             })
                 .then((k) => {
@@ -1427,7 +1430,7 @@ export function CandleChart({
                             let start = raw.length;
                             while (start && raw[start - 1]!.time > end) start--;
                             if (start < raw.length) {
-                                const tail = aggregate(raw.slice(start), history.resolution);
+                                const tail = aggregate(raw.slice(start), history.resolution, alignedType, repairSource.resolution);
                                 history.raw = history.raw.concat(tail);
                             }
                         }
@@ -1456,7 +1459,7 @@ export function CandleChart({
             cancelled = true;
             clearTimeout(warmTimer);
         };
-    }, [contract, tf, historySeq, dayOnly, marketSession, sessionType]);
+    }, [contract, tf, historySeq, dayOnly, marketSession, sessionType, alignedType, sessionAligned]);
 
     const { status: maHistoryStatus, retryBackfill: retryMAHistory } = useMAHistoryBackfill({
         // Automatic gap healing may reload history, but only a user refresh
@@ -1488,7 +1491,7 @@ export function CandleChart({
         const bucketSec = tf.minutes * 60;
         const bucket = liveBucket(trade, tf.minutes, sessionType);
         // Keep inactive resolutions current even during a cold switch.
-        for (const entry of historyRef.current.cache.values()) appendLiveTrade(entry.raw, trade, entry.resolution);
+        for (const entry of historyRef.current.cache.values()) appendLiveTrade(entry.raw, trade, entry.resolution, alignedType);
         if (loadedKeyRef.current !== `${contract.code}|${tf.minutes}|${dayOnly}|${marketSession}`) return;
         const last = barsRef.current.at(-1);
         // live 桶與歷史尾端出現 3 個桶以上的斷層（換時段/上游資料晚發布）
@@ -1543,7 +1546,7 @@ export function CandleChart({
         setEmpty(false);
         // Live candles do not repair a failed history read. Keep its retry
         // state until history succeeds, including for MA warmup.
-    }, [liveQuote, quote?.tick?.volume, contract.code, tf.minutes, dayOnly, marketSession, sessionType, contract.security_type]);
+    }, [liveQuote, quote?.tick?.volume, contract.code, tf.minutes, dayOnly, marketSession, sessionType, alignedType, contract.security_type]);
 
     // 自訂指標增刪改 → 重算指標 effect；被刪掉的型別把殘留實例一併清掉
     const [customVer, setCustomVer] = useState(0);

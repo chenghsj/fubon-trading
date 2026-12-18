@@ -432,11 +432,13 @@ export async function fetchKbars(
     contract: ContractBase,
     start: string,
     end: string,
-    opts?: { timeoutMs?: number; timeframe?: number },
+    opts?: { timeoutMs?: number; timeframe?: number; sessionAligned?: boolean },
 ): Promise<KBars> {
     const body = {
         contract: marketDataContract(contract), start, end,
         ...(opts?.timeframe && opts.timeframe > 1 ? { timeframe: opts.timeframe } : {}),
+        // 期貨原生分 K 從 08:45／15:00 起算，不重切成整點
+        ...(opts?.sessionAligned && opts.timeframe && opts.timeframe > 1 ? { session_aligned: true } : {}),
     };
     for (let attempt = 0; ; attempt++) {
         try {

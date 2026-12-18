@@ -5,11 +5,12 @@ import { aggregate, calendarHistoryDays, dateStrOffset, wallClockToUtc } from '.
 
 // Minute bars start at each session's open; calendar bars follow the trading
 // day when a session type is given (see utils/kbars.candleBucket).
-export function historyTimeframe(kind: SecurityType, minutes: number) {
+// sessionAligned：期貨改用富邦原生、從 08:45／15:00 起算的分 K（後端
+// session_aligned），來源可直接用 60／30 分；否則是整點對齊的來源。
+export function historyTimeframe(kind: SecurityType, minutes: number, sessionAligned = false) {
     if (kind !== 'STK' && kind !== 'FUT') return 1;
-    // 期貨分 K 從 08:45／15:00 起算；後端的 30／60 分是整點對齊，無法重切，
-    // 來源週期須整除 45 分鐘。
-    if (kind === 'FUT' && minutes < 1440) return [15, 5].find(width => minutes % width === 0) ?? 1;
+    // 整點對齊的期貨來源要從 08:45 起算時，只能用整除 45 分的週期。
+    if (kind === 'FUT' && !sessionAligned && minutes === 240) return 15;
     const supported = kind === 'STK' ? [60, 30, 15, 10, 5, 3] : [60, 30, 15, 10, 5];
     return supported.find(width => minutes % width === 0) ?? 1;
 }
@@ -35,11 +36,12 @@ export function compatibleHistory(cache: Map<number, MinuteHistory>, days: numbe
 
 // A wider page can arrive at a coarser resolution than the cached preview.
 // Preserve the finer source separately for switches back and live updates.
-export function prependPage(history: MinuteHistory, page: Candle[], resolution: number, days: number) {
+// sessionType：來源已依盤別對齊時，合併成較粗週期也要依盤別分桶。
+export function prependPage(history: MinuteHistory, page: Candle[], resolution: number, days: number, sessionType?: SecurityType) {
     const width = Math.max(history.resolution, resolution);
-    const recent = history.resolution === width ? history.raw : aggregate(history.raw, width);
+    const recent = history.resolution === width ? history.raw : aggregate(history.raw, width, sessionType, history.resolution);
     const boundary = recent[0]?.time ?? Infinity;
-    const older = (resolution === width ? page : aggregate(page, width)).filter(bar => bar.time < boundary);
+    const older = (resolution === width ? page : aggregate(page, width, sessionType, resolution)).filter(bar => bar.time < boundary);
     return {
         ...history, days, resolution: width,
         raw: older.length ? [...older, ...recent] : recent,
