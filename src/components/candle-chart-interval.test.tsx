@@ -137,23 +137,29 @@ describe('CandleChart interval persistence (#331)', () => {
         expect(series.update).toHaveBeenLastCalledWith({ time: wallClockToUtc('2026-09-25T19:00:00'), open: 1010, high: 1010, low: 1010, close: 1010 });
     });
 
-    it.each([2, 10, 20, 30, 45, 90, 120])('aggregates history and starts a new live bar at the %im boundary', async minutes => {
-        setNow('2026-09-25T12:00:00');
+    it.each([
+        [2, '12:00'], [10, '12:00'], [20, '12:00'], [30, '12:00'], [45, '12:00'], [90, '12:00'],
+        // 股票分 K 從 09:00 起算：120m 的邊界是 11:00、13:00，不是整點偶數小時
+        [120, '13:00'],
+    ] as const)('aggregates history and starts a new live bar at the %im boundary', async (minutes, at) => {
+        setNow(`2026-09-25T${at}:00`);
         saveInstances([]);
-        // Noon is a shared boundary for all of the additional intervals.
-        const noon = wallClockToUtc('2026-09-25T12:00:00');
-        fetchMock.mockResolvedValue(kbars([['2026-09-25T10:00:00', '2026-09-25T12:00:00', t => 1000 + (t - noon) / 60]]));
+        const boundary = wallClockToUtc(`2026-09-25T${at}:00`);
+        const from = new Date((boundary - 2 * 3600) * 1000).toISOString().slice(0, 19);
+        fetchMock.mockResolvedValue(kbars([[from, `2026-09-25T${at}:00`, t => 1000 + (t - boundary) / 60]]));
         const r = mount({ contract: { ...stk }, interval: `${minutes}m` });
         await flush();
         expect(r.root.findByProps({ 'aria-label': `更多 K 線週期，目前為 ${minutes}m` })).toBeDefined();
         const series = created.find(s => s.kind === 'Candlestick')!;
-        expect(series.last.at(-1)).toEqual({ time: noon, open: 1001 - minutes, high: 1000, low: 1001 - minutes, close: 1000 });
+        expect(series.last.at(-1)).toEqual({ time: boundary, open: 1001 - minutes, high: 1000, low: 1001 - minutes, close: 1000 });
         act(() => {
-            quote = { tick: { code: '2330', date: '2026-09-25', time: '12:00:00', close: 1002, volume: 1 } };
+            quote = { tick: { code: '2330', date: '2026-09-25', time: `${at}:00`, close: 1002, volume: 1 } };
             listeners.forEach(l => l());
         });
         await flush();
-        expect(series.update).toHaveBeenLastCalledWith({ time: noon + minutes * 60, open: 1002, high: 1002, low: 1002, close: 1002 });
+        // 尾棒截在 13:30 收盤
+        const next = Math.min(boundary + minutes * 60, wallClockToUtc('2026-09-25T13:30:00'));
+        expect(series.update).toHaveBeenLastCalledWith({ time: next, open: 1002, high: 1002, low: 1002, close: 1002 });
     });
 
     it.each(['1W', '1M'] as const)('loads and switches to the stored %s interval', async interval => {
@@ -306,14 +312,15 @@ it('keeps live OHLC and volume through background backfill and repeated switches
     resolve(kbars([['2026-09-10T09:00:00', '2026-09-10T09:15:00', () => 900]]));
     await flush();
     expect(series.last[0]).toMatchObject({ open: 900 });
-    expect(series.last.at(-1)).toMatchObject({ open: 1010, low: 1005, high: 1020, close: 1020 });
+    // 收盤後的成交併入 13:30 尾棒（與歷史 1 分 K 的分桶一致）
+    expect(series.last.at(-1)).toMatchObject({ open: 1000, low: 1000, high: 1020, close: 1020 });
     await select('1m');
     expect(series.last).toHaveLength(272);
     expect(series.last.at(-2)).toMatchObject({ open: 1010, low: 1005, high: 1010, close: 1005 });
     await tick('13:31:30', 1030);
     await select('15m');
-    expect(series.last.at(-1)).toMatchObject({ open: 1010, low: 1005, high: 1030, close: 1030 });
-    expect(created.filter(s => s.kind === 'Histogram').at(-1)!.last.at(-1)).toMatchObject({ value: 12 });
+    expect(series.last.at(-1)).toMatchObject({ open: 1000, low: 1000, high: 1030, close: 1030 });
+    expect(created.filter(s => s.kind === 'Histogram').at(-1)!.last.at(-1)).toMatchObject({ value: 150 + 12 }); // 13:16–13:30 歷史量＋四筆收盤後成交
     expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
@@ -428,12 +435,13 @@ it('only reuses native bars for compatible intervals and preserves cached live t
     await flush();
     await select('5m');
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(series.last).toHaveLength(55);
+    // 13:30:01 的收盤成交併入 13:30 尾棒，不另開 13:35
+    expect(series.last).toHaveLength(54);
     expect(series.last.at(-1)).toMatchObject({ close: 1020 });
     await select('15m');
     expect(fetchMock.mock.calls[2]!.slice(1, 3)).toEqual([dateStrOffset(20), dateStrOffset(11)]);
     expect(fetchMock.mock.calls[2]![3].timeframe).toBe(15);
-    expect(series.last).toHaveLength(19);
+    expect(series.last).toHaveLength(18);
     await select('1m');
     expect(series.last).toHaveLength(271);
     expect(fetchMock).toHaveBeenCalledTimes(3);

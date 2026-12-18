@@ -312,7 +312,7 @@ export function buildHigherTimeframes(
             if (target.minutes % candidate.resolution !== 0) continue;
             const agg = candidate.resolution === target.minutes
                 ? [...candidate.raw]
-                : aggregate([...candidate.raw], target.minutes, sessionType);
+                : aggregate([...candidate.raw], target.minutes, sessionType, candidate.resolution);
             if (agg.length < 5) continue;
             if (
                 !bestAgg

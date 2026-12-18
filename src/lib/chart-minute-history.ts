@@ -1,14 +1,15 @@
-import { CLOSE_GRACE, sessionWindowFor } from './intraday-session';
+import { CLOSE_GRACE, hasNightSession, sessionWindowFor } from './intraday-session';
 import type { SecurityType } from './types/contract';
 import type { Candle } from './types/market';
 import { aggregate, calendarHistoryDays, dateStrOffset, wallClockToUtc } from './utils/kbars';
 
-// Calendar bars use Taiwan wall-clock days, including the night session's
-// midnight split. Aligned hours retain that boundary and can be re-grouped.
+// Minute bars start at each session's open; calendar bars follow the trading
+// day when a session type is given (see utils/kbars.candleBucket).
 export function historyTimeframe(kind: SecurityType, minutes: number) {
     if (kind !== 'STK' && kind !== 'FUT') return 1;
-    // Four-hour futures candles start at 08:45, not at a whole hour.
-    if (minutes === 240 && kind === 'FUT') return 15;
+    // 期貨分 K 從 08:45／15:00 起算；後端的 30／60 分是整點對齊，無法重切，
+    // 來源週期須整除 45 分鐘。
+    if (kind === 'FUT' && minutes < 1440) return [15, 5].find(width => minutes % width === 0) ?? 1;
     const supported = kind === 'STK' ? [60, 30, 15, 10, 5, 3] : [60, 30, 15, 10, 5];
     return supported.find(width => minutes % width === 0) ?? 1;
 }
@@ -65,7 +66,9 @@ export function barsForWindow(history: MinuteHistory, days: number, minutes: num
         // observed minute before the cutoff can be Friday night's Saturday
         // close when the requested range starts on Monday.
         const previous = raw[start - 1];
-        if (history.includePreviousNight && minutes < 1440 && previous) {
+        // 日／週／月 K 依交易日歸屬時，最舊那根也要帶上它前一晚的夜盤。
+        const tradingDays = !!sessionType && hasNightSession(sessionType);
+        if (history.includePreviousNight && (minutes < 1440 || tradingDays) && previous) {
             const session = sessionWindowFor('FUT', previous.time - CLOSE_GRACE);
             if (session.night && previous.time > session.start) {
                 while (start && raw[start - 1]!.time > session.start) start--;
@@ -73,19 +76,14 @@ export function barsForWindow(history: MinuteHistory, days: number, minutes: num
         }
     }
     // Keep the live series independent of the minute source, including 1m.
-    if (minutes === history.resolution) {
+    // 盤別分桶時同週期也要重切：後端來源是整點對齊，收盤成交可能落在 13:50／14:00。
+    if (minutes === history.resolution && !(sessionType && minutes > 1)) {
         const bars = raw.slice(start);
         // Only the live tail is mutable.
         if (bars.length) bars[bars.length - 1] = { ...bars[bars.length - 1]! };
         return bars;
     }
-    let window = start ? raw.slice(start) : raw;
-    if (minutes === 240 && sessionType && history.resolution > 1) {
-        // Identify each source candle by its first minute so a final print
-        // at 13:45 labelled 14:00 stays in the day session.
-        window = window.map(b => ({ ...b, time: b.time - (history.resolution - 1) * 60 }));
-    }
-    return aggregate(window, minutes, sessionType);
+    return aggregate(start ? raw.slice(start) : raw, minutes, sessionType, history.resolution);
 }
 
 export function appendTrade(bars: Candle[], bucket: number, price: number, volume: number) {
