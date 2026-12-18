@@ -292,16 +292,18 @@ export function buildHigherTimeframes(
     const targets = higherTimeframeTargets(tfMinutes);
     if (targets.length === 0) return [];
 
-    const candidates: { resolution: number; raw: readonly Candle[]; prefer: boolean }[] = [];
+    // source：後端整點對齊的原始來源（以第一分鐘判斷時段）；畫面 bars 已依盤別切好，
+    // 尾棒可能較短，直接用收盤 label 分桶。
+    const candidates: { resolution: number; raw: readonly Candle[]; prefer: boolean; source: boolean }[] = [];
     if (historyCache) {
         for (const entry of historyCache.values()) {
             if (entry.raw.length > 0) {
-                candidates.push({ resolution: entry.resolution, raw: entry.raw, prefer: false });
+                candidates.push({ resolution: entry.resolution, raw: entry.raw, prefer: false, source: true });
             }
         }
     }
     if (bars.length > 0) {
-        candidates.push({ resolution: tfMinutes, raw: bars, prefer: true });
+        candidates.push({ resolution: tfMinutes, raw: bars, prefer: true, source: false });
     }
 
     const out: ChartAiHigherTimeframe[] = [];
@@ -312,7 +314,7 @@ export function buildHigherTimeframes(
             if (target.minutes % candidate.resolution !== 0) continue;
             const agg = candidate.resolution === target.minutes
                 ? [...candidate.raw]
-                : aggregate([...candidate.raw], target.minutes, sessionType);
+                : aggregate([...candidate.raw], target.minutes, sessionType, candidate.source ? candidate.resolution : 1);
             if (agg.length < 5) continue;
             if (
                 !bestAgg

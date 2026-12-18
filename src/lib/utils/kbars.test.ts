@@ -193,3 +193,102 @@ describe('Taiwan wall clock is independent of the machine timezone', () => {
         }
     });
 });
+
+describe('futures minute candles start at each session open', () => {
+    it.each([
+        [10, ['08:55', '09:05'], '13:45'],
+        [20, ['09:05', '09:25'], '13:45'],
+        [30, ['09:15', '09:45'], '13:45'],
+        [45, ['09:30', '10:15'], '13:45'],
+        [60, ['09:45', '10:45'], '13:45'],
+        [90, ['10:15', '11:45'], '13:45'],
+        [120, ['10:45', '12:45'], '13:45'],
+    ])('%im day session: full first bars from 08:45 and the last bar closes at 13:45', (minutes, first, last) => {
+        const bars = aggregate(minBars('2026-08-12T08:45:00', '2026-08-12T13:45:00'), minutes, 'FUT');
+        expect(bars.slice(0, 2).map(b => b.time)).toEqual(first.map(x => t(`2026-08-12T${x}:00`)));
+        expect(bars.at(-1)!.time).toBe(t(`2026-08-12T${last}:00`));
+        expect(bars[0]!.volume).toBe(minutes * 10);
+        expect(bars.reduce((sum, b) => sum + b.volume, 0)).toBe(300 * 10);
+    });
+
+    it('60m night session starts at 15:00 and yields 14 full bars to 05:00', () => {
+        const bars = aggregate(minBars('2026-08-12T15:00:00', '2026-08-13T05:00:00'), 60, 'FUT');
+        expect(bars).toHaveLength(14);
+        expect(bars[0]!.time).toBe(t('2026-08-12T16:00:00'));
+        expect(bars.at(-1)!.time).toBe(t('2026-08-13T05:00:00'));
+        expect(bars.every(b => b.volume === 600)).toBe(true);
+    });
+
+    it('live ticks use the same session-aligned buckets as history', () => {
+        expect(candleBucket(t('2026-08-12T08:45:00'), 60, 'tick', 'FUT')).toBe(t('2026-08-12T09:45:00'));
+        expect(candleBucket(t('2026-08-12T09:44:59'), 60, 'tick', 'FUT')).toBe(t('2026-08-12T09:45:00'));
+        expect(candleBucket(t('2026-08-12T09:45:00'), 60, 'tick', 'FUT')).toBe(t('2026-08-12T10:45:00'));
+        // 13:45 的收盤撮合併入最後一棒，15:00 的夜盤第一筆另開新棒
+        expect(candleBucket(t('2026-08-12T13:45:01'), 60, 'tick', 'FUT')).toBe(t('2026-08-12T13:45:00'));
+        expect(candleBucket(t('2026-08-12T15:00:00'), 60, 'tick', 'FUT')).toBe(t('2026-08-12T16:00:00'));
+    });
+
+    it('re-buckets wall-clock 15m source bars by their first minute', () => {
+        // 後端的 15 分 K：14:00 那根只有 13:45 的收盤成交
+        const source = aggregate(minBars('2026-08-12T08:45:00', '2026-08-12T13:46:00'), 15);
+        expect(source.at(-1)!.time).toBe(t('2026-08-12T14:00:00'));
+        const bars = aggregate(source, 60, 'FUT', 15);
+        expect(bars).toHaveLength(5);
+        expect(bars.at(-1)!.time).toBe(t('2026-08-12T13:45:00'));
+        expect(bars.at(-1)!.volume).toBe(610);
+    });
+
+    it('keeps wall-clock buckets without a session type (long day-session products)', () => {
+        const bars = aggregate(minBars('2026-08-12T08:45:00', '2026-08-12T10:00:00'), 60);
+        expect(bars.map(b => b.time)).toEqual([t('2026-08-12T09:00:00'), t('2026-08-12T10:00:00')]);
+    });
+});
+
+describe('futures daily candles follow the trading day', () => {
+    // 2026-08-13 Thu night → Fri 08-14；Fri night → Mon 08-17
+    const week = [
+        ...minBars('2026-08-12T15:00:00', '2026-08-13T05:00:00'),
+        ...minBars('2026-08-13T08:45:00', '2026-08-13T13:45:00'),
+        ...minBars('2026-08-13T15:00:00', '2026-08-14T05:00:00'),
+        ...minBars('2026-08-14T08:45:00', '2026-08-14T13:45:00'),
+        ...minBars('2026-08-14T15:00:00', '2026-08-15T05:00:00'),
+        ...minBars('2026-08-17T08:45:00', '2026-08-17T13:45:00'),
+    ];
+
+    it('opens each bar at the previous night session and closes at 13:45', () => {
+        const bars = aggregate(week, 1440, 'FUT');
+        expect(bars.map(b => b.time)).toEqual(['2026-08-13', '2026-08-14', '2026-08-17'].map(x => t(x)));
+        // 夜盤 840 分＋日盤 300 分
+        expect(bars.every(b => b.volume === 1140 * 10)).toBe(true);
+        expect(bars[0]!.open).toBe(week[0]!.open);
+    });
+
+    it('assigns live night ticks to the next trading day, skipping the weekend', () => {
+        expect(candleBucket(t('2026-08-13T15:00:00'), 1440, 'tick', 'FUT')).toBe(t('2026-08-14'));
+        expect(candleBucket(t('2026-08-14T02:00:00'), 1440, 'tick', 'FUT')).toBe(t('2026-08-14'));
+        expect(candleBucket(t('2026-08-14T15:00:00'), 1440, 'tick', 'FUT')).toBe(t('2026-08-17'));
+        expect(candleBucket(t('2026-08-15T04:59:00'), 1440, 'tick', 'FUT')).toBe(t('2026-08-17'));
+        // 歷史 label 00:00 是前一天 23:59 那一分鐘
+        expect(candleBucket(t('2026-08-14T00:00:00'), 1440, 'history', 'FUT')).toBe(t('2026-08-14'));
+    });
+
+    it('moves a night session before a holiday to the next observed day session', () => {
+        // 08-18 Tue night, 08-19 Wed holiday, next day session Thu 08-20
+        const bars = aggregate([
+            ...minBars('2026-08-18T08:45:00', '2026-08-18T13:45:00'),
+            ...minBars('2026-08-18T15:00:00', '2026-08-19T05:00:00'),
+            ...minBars('2026-08-20T08:45:00', '2026-08-20T13:45:00'),
+        ], 1440, 'FUT');
+        expect(bars.map(b => b.time)).toEqual([t('2026-08-18'), t('2026-08-20')]);
+    });
+
+    it('puts Friday night into the next week and month', () => {
+        const fri = minBars('2026-07-31T15:00:00', '2026-08-01T05:00:00');
+        expect(aggregate(fri, 10080, 'FUT').map(b => b.time)).toEqual([t('2026-08-03')]);
+        expect(aggregate(fri, 43200, 'FUT').map(b => b.time)).toEqual([t('2026-08-01')]);
+    });
+
+    it('keeps calendar days for stocks', () => {
+        expect(aggregate(minBars('2026-08-12T09:00:00', '2026-08-12T13:30:00'), 1440, 'STK').map(b => b.time)).toEqual([t('2026-08-12')]);
+    });
+});

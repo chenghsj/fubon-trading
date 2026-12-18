@@ -541,3 +541,44 @@ def test_price_limits_are_flagged_while_the_night_ticker_is_stale(market, ticker
     night_market(market, ticker_reference=ticker_reference)
     contract = market.broker.market_contract(dict(code='TMFL6', security_type='FUT'))
     assert contract.get('limits_stale', False) is stale
+
+
+def test_chart_session_aligned_hours_use_native_bars(market):
+    # Native hours start at 08:45 / 15:00; session_aligned keeps them as-is.
+    day = [{"date": f"2026-12-10T{h}:45:00.000+08:00", "open": 1, "high": 2, "low": 0, "close": 1, "volume": 10}
+           for h in ('08', '09', '10', '11', '12')]
+    night = [{"date": "2026-12-09T15:00:00.000+08:00", "open": 3, "high": 4, "low": 2, "close": 3, "volume": 5},
+             {"date": "2026-12-10T04:00:00.000+08:00", "open": 3, "high": 4, "low": 2, "close": 3, "volume": 5}]
+    market.clock[0] = instant('2026-12-14T10:00:00')
+    client = market.broker.sdk.marketdata.rest_client.futopt
+    def candles(timeframe, session='regular', **kwargs):
+        assert timeframe == '60'
+        return dict(timeframe=timeframe, data=night if session == 'afterhours' else day)
+    client.historical = NS(candles=candles)
+    client.intraday.candles = candles
+    result = market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-12-10', '2026-12-14',
+                                 all_sessions=True, timeframe=60, session_aligned=True)
+    assert result['timeframe'] == 60
+    assert [s[11:16] for s in result['datetime']] == ['16:00', '05:00', '09:45', '10:45', '11:45', '12:45', '13:45']
+    assert result['Volume'] == [5, 5, 10, 10, 10, 10, 10]
+
+
+def test_chart_session_aligned_falls_back_to_minutes_and_regroups(market):
+    # A minute fallback still lands in the session-aligned 30m buckets, with
+    # the 13:45 closing print in the last bar.
+    def minute(t):
+        return {"date": f"2026-12-10T{t}:00.000+08:00", "open": 1, "high": 1, "low": 1, "close": 1, "volume": 1}
+    market.clock[0] = instant('2026-12-14T10:00:00')
+    client = market.broker.sdk.marketdata.rest_client.futopt
+    def candles(timeframe, session='regular', **kwargs):
+        if session == 'afterhours':
+            return {'data': []}
+        if timeframe == '30':
+            return dict(timeframe='30', data=[minute('09:00')])  # off the 08:45 grid
+        return dict(data=[minute('08:45'), minute('09:14'), minute('09:15'), minute('13:44'), minute('13:45')])
+    client.historical = NS(candles=candles)
+    client.intraday.candles = candles
+    result = market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-12-10', '2026-12-14',
+                                 all_sessions=True, timeframe=30, session_aligned=True)
+    assert [s[11:16] for s in result['datetime']] == ['09:15', '09:45', '13:45']
+    assert result['Volume'] == [2, 1, 2]

@@ -2,7 +2,7 @@
 
 import type { Candle, KBars } from '../types/market';
 import type { SecurityType } from '../types/contract';
-import { CLOSE_GRACE, sessionWindowFor } from '../intraday-session';
+import { CLOSE_GRACE, hasNightSession, sessionWindowFor } from '../intraday-session';
 
 // kbar datetimes are Taiwan local; encode wall-clock as UTC so the chart
 // axis shows Taiwan session times regardless of viewer timezone.
@@ -34,26 +34,49 @@ export function kbarsToCandles(k: KBars): Candle[] {
     return out;
 }
 
-// Calendar buckets use Taiwan wall-clock encoded as UTC, like the source bars.
+const HOUR = 3600;
+const DAY = 86400;
+const NIGHT_OPEN = 15 * HOUR;
+const NIGHT_CLOSE = 5 * HOUR;
+
+// 有夜盤的期／選，15:00 起的夜盤歸屬下一個交易日（期交所規則）；週末順延到
+// 週一。國定假日沒有交易日曆，aggregate 會用資料中下一個日盤再校正。
+function tradingDay(minuteStart: number, sessionType?: SecurityType): number {
+    const day = Math.floor(minuteStart / DAY) * DAY;
+    if (!sessionType || !hasNightSession(sessionType)) return day;
+    let next = minuteStart - day >= NIGHT_OPEN ? day + DAY : day;
+    const weekday = new Date(next * 1000).getUTCDay();
+    if (weekday === 6) next += 2 * DAY;
+    else if (weekday === 0) next += DAY;
+    return next;
+}
+
 // Week labels are Mondays; month labels are the first day, including short months.
-// 10080 / 43200 are timeframe identifiers, not fixed-length week/month arithmetic.
-export function candleBucket(time: number, minutes: number, source: 'history' | 'tick' = 'history', sessionType?: SecurityType): number {
-    // A history label at 00:00 closes the previous day's 23:59 minute.
-    const calendarTime = source === 'history' ? time - 60 : time;
-    const day = Math.floor(calendarTime / 86400) * 86400;
+function periodBucket(day: number, minutes: number): number {
     if (minutes === 43200) {
-        const date = new Date(calendarTime * 1000);
+        const date = new Date(day * 1000);
         return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1) / 1000;
     }
     if (minutes === 10080) {
-        const weekday = new Date(calendarTime * 1000).getUTCDay();
-        return day - ((weekday + 6) % 7) * 86400;
+        const weekday = new Date(day * 1000).getUTCDay();
+        return day - ((weekday + 6) % 7) * DAY;
     }
-    if (minutes >= 1440) return day;
+    return day;
+}
+
+// Buckets use Taiwan wall-clock encoded as UTC, like the source bars.
+// 10080 / 43200 are timeframe identifiers, not fixed-length week/month arithmetic.
+// 帶 sessionType 時：分 K 從每盤開盤起算（期貨 08:45／15:00、股票 09:00），
+// 尾棒截在收盤；日／週／月 K 依交易日歸屬（夜盤算下一個交易日）。
+// 沒帶 sessionType（長日盤期選等）維持整點分桶與日曆日。
+export function candleBucket(time: number, minutes: number, source: 'history' | 'tick' = 'history', sessionType?: SecurityType): number {
+    // A history label at 00:00 closes the previous day's 23:59 minute.
+    const minuteStart = source === 'history' ? time - 60 : time;
+    if (minutes >= 1440) return periodBucket(tradingDay(minuteStart, sessionType), minutes);
     const seconds = minutes * 60;
-    if (minutes === 240 && sessionType) {
-        // 4h 依每盤開盤起算，尾棒截在收盤，避免 12–16 點把日夜盤合併。
-        // 用一分 K 的收盤標籤選時段，收盤後的定盤也歸入最後一棒。
+    if (sessionType && minutes > 1) {
+        // 用一分 K 的收盤標籤選時段，收盤後的定盤也歸入最後一棒；
+        // 開盤前的試撮併入第一棒。
         const label = source === 'tick' ? Math.floor(time / 60) * 60 + 60 : time;
         const { start, end } = sessionWindowFor(sessionType, label - CLOSE_GRACE);
         const index = Math.max(1, Math.ceil((label - start) / seconds));
@@ -64,17 +87,38 @@ export function candleBucket(time: number, minutes: number, source: 'history' | 
         : Math.ceil(time / seconds) * seconds;
 }
 
-// Aggregate 1-minute candles into N-minute, daily, weekly or monthly bars.
-// 1 分 K 是 close-label-right（label 08:46 = 08:45:00–08:45:59 成交），
-// N 分 K 必須沿用同一慣例：ceil 到桶的收盤 label（5 分 K = 08:50、
-// 08:55…13:45，08:50 那根 = label 08:46–08:50）。floor 會整體早移
-// 一分鐘且開盤桶只剩 4 根。日 K 維持日曆日。
-export function aggregate(candles: Candle[], minutes: number, sessionType?: SecurityType): Candle[] {
+// Aggregate 1-minute (or coarser source) candles into N-minute, daily, weekly
+// or monthly bars. 1 分 K 是 close-label-right（label 08:46 = 08:45:00–08:45:59
+// 成交），N 分 K 沿用同一慣例：label 是桶的收盤分鐘。
+// sourceMinutes：來源 K 棒週期。帶 sessionType 時以來源棒的第一分鐘判斷時段，
+// 13:45 的收盤成交落在 15 分來源的 14:00 棒裡也仍歸日盤。
+export function aggregate(candles: Candle[], minutes: number, sessionType?: SecurityType, sourceMinutes = 1): Candle[] {
     if (minutes <= 1) return candles;
+    const shift = sessionType ? (sourceMinutes - 1) * 60 : 0;
+    let keys: number[] | undefined;
+    if (minutes >= 1440 && sessionType && hasNightSession(sessionType)) {
+        // 夜盤歸屬「下一個有日盤的交易日」：由後往前掃，連假前的夜盤
+        // 跟著資料裡實際的下一個日盤走，不落在休市日。
+        // 即時 tick 只順延週末：連假前夜盤的 live 尾棒要到下次歷史重建才併入。
+        keys = new Array<number>(candles.length);
+        let nextSessionDay: number | undefined;
+        for (let i = candles.length - 1; i >= 0; i--) {
+            const minuteStart = candles[i]!.time - shift - 60;
+            const day = Math.floor(minuteStart / DAY) * DAY;
+            const tod = minuteStart - day;
+            let trading = tradingDay(minuteStart, sessionType);
+            if (tod >= NIGHT_CLOSE && tod < NIGHT_OPEN) nextSessionDay = day;
+            else if (nextSessionDay !== undefined && nextSessionDay > trading && nextSessionDay - trading <= 7 * DAY) {
+                trading = nextSessionDay;
+            }
+            keys[i] = periodBucket(trading, minutes);
+        }
+    }
     const out: Candle[] = [];
     let cur: Candle | null = null;
-    for (const c of candles) {
-        const bucket = candleBucket(c.time, minutes, 'history', sessionType);
+    for (let i = 0; i < candles.length; i++) {
+        const c = candles[i]!;
+        const bucket = keys ? keys[i]! : candleBucket(c.time - shift, minutes, 'history', sessionType);
         if (!cur || cur.time !== bucket) {
             if (cur) out.push(cur);
             cur = { ...c, time: bucket };
