@@ -298,3 +298,14 @@ describe('chart-ai-snapshot', () => {
         expect(payload.drawings[0]!.text.length).toBeLessThanOrEqual(240);
     });
 });
+
+describe('buildHigherTimeframes session-aligned bars', () => {
+    it('keeps the short 120m day-session tail in the 13:45 4h bar', () => {
+        const at = (d: string, h: string) => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10), +h.slice(0, 2), +h.slice(3, 5)) / 1000;
+        const bars = ['2026-08-10', '2026-08-11', '2026-08-12'].flatMap(d =>
+            ['10:45', '12:45', '13:45'].map(h => ({ time: at(d, h), open: 1, high: 1, low: 1, close: 1, volume: 1 })));
+        const [h4] = buildHigherTimeframes(bars, 120, undefined, 'FUT');
+        expect(h4!.interval).toBe('4h');
+        expect(h4!.candles.map(c => c.time).slice(0, 2)).toEqual([at('2026-08-10', '12:45'), at('2026-08-10', '13:45')]);
+    });
+});

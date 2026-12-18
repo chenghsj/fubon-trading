@@ -99,6 +99,7 @@ export function aggregate(candles: Candle[], minutes: number, sessionType?: Secu
     if (minutes >= 1440 && sessionType && hasNightSession(sessionType)) {
         // 夜盤歸屬「下一個有日盤的交易日」：由後往前掃，連假前的夜盤
         // 跟著資料裡實際的下一個日盤走，不落在休市日。
+        // 即時 tick 只順延週末：連假前夜盤的 live 尾棒要到下次歷史重建才併入。
         keys = new Array<number>(candles.length);
         let nextSessionDay: number | undefined;
         for (let i = candles.length - 1; i >= 0; i--) {
