@@ -85,6 +85,7 @@ import {
     useDrawingsSaveFailed,
 } from '../lib/chart-drawings';
 import { useQuote } from '../hooks/use-stream';
+import { useStreamReconnect } from '../hooks/use-stream-reconnect';
 import { useChartPointer, type ChartPointer } from '../hooks/use-chart-pointer';
 import { useOrderLineDrag } from '../hooks/use-order-line-drag';
 import { pointerOwnerMayClickChart } from '../lib/chart-pointer-owner';
@@ -407,6 +408,12 @@ export function CandleChart({
     };
     const gapReloadAtRef = useRef(0);
     const gapRevisionRef = useRef<number | null>(null);
+    // 串流斷線期間的成交不會補送：重連後補抓一次歷史，把少了成交的 K 棒換成完整的
+    useStreamReconnect(() => {
+        if (!barsRef.current.length) return;
+        gapRevisionRef.current = nextChartHistoryRevision();
+        setHistorySeq(gapRevisionRef.current);
+    });
     // 覆蓋率自癒（issue #18 二報）：live 斷層觸發的那次補抓常常太早
     // （上游還沒發布），live bar 一堆積洞就變「內部洞」再也偵測不到 —
     // 載入後直接驗覆蓋率，有缺口就退避排程重抓直到上游補齊（封頂）
@@ -1486,12 +1493,14 @@ export function CandleChart({
         if (!candleSeriesRef.current) return;
         const fed = live.feed(quote, { code: contract.code, dayOnly: dayOnly ? contract.security_type : undefined });
         if (fed.kind !== 'trade') return;
-        const { trade } = fed;
+        const { trade, trades } = fed;
         const series = candleSeriesRef.current;
         const bucketSec = tf.minutes * 60;
         const bucket = liveBucket(trade, tf.minutes, sessionType);
         // Keep inactive resolutions current even during a cold switch.
-        for (const entry of historyRef.current.cache.values()) appendLiveTrade(entry.raw, trade, entry.resolution, alignedType);
+        for (const entry of historyRef.current.cache.values()) {
+            for (const each of trades) appendLiveTrade(entry.raw, each, entry.resolution, alignedType);
+        }
         if (loadedKeyRef.current !== `${contract.code}|${tf.minutes}|${dayOnly}|${marketSession}`) return;
         const last = barsRef.current.at(-1);
         // live 桶與歷史尾端出現 3 個桶以上的斷層（換時段/上游資料晚發布）
@@ -1506,7 +1515,13 @@ export function CandleChart({
             gapRevisionRef.current = nextChartHistoryRevision();
             setHistorySeq(gapRevisionRef.current);
         }
-        const bar = appendTrade(barsRef.current, bucket, trade.price, trade.volume);
+        // 一次通知可能合併多筆成交：逐筆入棒，開高低與跨分鐘的量才會對
+        const touched: Candle[] = [];
+        for (const each of trades) {
+            const hit = appendTrade(barsRef.current, liveBucket(each, tf.minutes, sessionType), each.price, each.volume);
+            if (hit && touched.at(-1) !== hit) touched.push(hit);
+        }
+        const bar = touched.at(-1);
         if (!bar) return;
         if (bar !== last) setDataVersion((v) => v + 1);
         else {
@@ -1528,13 +1543,15 @@ export function CandleChart({
         }
         }
         try {
-            series.update({
-                time: bar.time as UTCTimestamp,
-                open: bar.open,
-                high: bar.high,
-                low: bar.low,
-                close: bar.close,
-            });
+            for (const each of touched) {
+                series.update({
+                    time: each.time as UTCTimestamp,
+                    open: each.open,
+                    high: each.high,
+                    low: each.low,
+                    close: each.close,
+                });
+            }
         } catch {
             // a rejected update (e.g. timestamp older than the series tail)
             // must never take the app down — history reload will resync

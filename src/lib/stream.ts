@@ -47,19 +47,53 @@ export interface QuoteState {
     flashSeq: number; // bumps only on real trades (not simtrade/bidask)
     // 累計的真實成交量：通知會合併多筆 tick，消費端用差分算量。epoch 在 store 重建時換新
     tradeVolume?: { epoch: number; total: number };
+    // 最近的真實成交逐筆紀錄（epoch 同 tradeVolume）：通知合併後 tick 只剩最後一筆，
+    // K 棒要靠這份紀錄把被合併的每一筆價格、時間、量都畫進去
+    tradeLog?: TradeLog;
     // 指數的累計成交金額：同一次通知可能合併好幾筆指數更新，只看最後一筆的 index.amount
     // 會漏掉前面幾筆。total 以 AmountSum 的增量累加（見 nextIndexAmount），sum 是上一筆
     // 採用的 AmountSum。epoch 規則同 tradeVolume
     indexAmount?: { epoch: number; total: number; sum?: number };
 }
 
+/** 一筆真實成交（試撮不記） */
+export interface LoggedTrade {
+    date: string;
+    time: string;
+    price: number;
+    volume: number;
+}
+
+/**
+ * `count` 是這份快照為止累計記了幾筆；`buffer` 由同一個 epoch 的所有快照共用、
+ * 只會往後加，並在過長時丟掉最舊的。第 n 筆（從 0 起算）在
+ * `buffer.items[n - (buffer.count - buffer.items.length)]`。
+ */
+export interface TradeLog {
+    epoch: number;
+    count: number;
+    buffer: { count: number; items: LoggedTrade[] };
+}
+
+// 兩次通知之間最多保留的成交筆數。分頁在背景時瀏覽器會把通知延後到數秒甚至一分鐘
+const TRADE_LOG_KEEP = 2048;
+
+function nextTradeLog(prev: TradeLog | undefined, epoch: number, tick: SseTick): TradeLog {
+    const buffer = prev?.epoch === epoch ? prev.buffer : { count: 0, items: [] };
+    buffer.items.push({ date: tick.date, time: tick.time, price: Number(tick.close), volume: tick.volume });
+    buffer.count += 1;
+    if (buffer.items.length > TRADE_LOG_KEEP * 2) buffer.items.splice(0, buffer.items.length - TRADE_LOG_KEEP);
+    return { epoch, count: buffer.count, buffer };
+}
+
 // tradeVolume 與 indexAmount 共用的 epoch 計數器：只求每次 store 重建都拿到沒用過的值
 let tradeVolumeEpoch = 0;
 
 /** 換掉 tick／bidask／index 其中一種時，兩種累計值都要原樣帶過去 */
-function runningTotals(prev: QuoteState | undefined): Pick<QuoteState, 'tradeVolume' | 'indexAmount'> {
+function runningTotals(prev: QuoteState | undefined): Pick<QuoteState, 'tradeVolume' | 'tradeLog' | 'indexAmount'> {
     return {
         ...(prev?.tradeVolume ? { tradeVolume: prev.tradeVolume } : {}),
+        ...(prev?.tradeLog ? { tradeLog: prev.tradeLog } : {}),
         ...(prev?.indexAmount ? { indexAmount: prev.indexAmount } : {}),
     };
 }
@@ -213,9 +247,13 @@ function nextTickState(prev: QuoteState | undefined, tick: SseTick): QuoteState 
     const tradeVolume = isRealTrade
         ? { epoch: prev?.tradeVolume?.epoch ?? ++tradeVolumeEpoch, total: (prev?.tradeVolume?.total ?? 0) + tick.volume }
         : prev?.tradeVolume;
+    const tradeLog = isRealTrade && Number.isFinite(Number(tick.close))
+        ? nextTradeLog(prev?.tradeLog, tradeVolume!.epoch, tick)
+        : prev?.tradeLog;
     return {
         ...runningTotals(prev),
         ...(tradeVolume ? { tradeVolume } : {}),
+        ...(tradeLog ? { tradeLog } : {}),
         tick,
         bidask: prev?.bidask,
         index: prev?.index,

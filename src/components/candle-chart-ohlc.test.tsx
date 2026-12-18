@@ -235,6 +235,42 @@ describe('CandleChart K 棒讀值（#240）', () => {
         await tick(3, 502, 9);
         expect(value()).toBe(String(before + 3));
     });
+    it('draws every trade of a merged notification into the live candles', async () => {
+        setNow('2026-10-08T09:20:00');
+        fetchMock.mockResolvedValue(DATA);
+        mount({ contract: fut, interval: '1m', onIntervalChange: () => {} });
+        await flush();
+        const candle = created.filter(s => s.kind === 'Candlestick').at(-1)!;
+        const buffer = { count: 0, items: [] as any[] };
+        let total = 0;
+        const trade = (time: string, price: number, volume: number) => {
+            buffer.items.push({ date: '2026-10-08', time, price, volume });
+            buffer.count += 1;
+            total += volume;
+            quote = {
+                tick: { code: 'TXFR1', date: '2026-10-08', time, close: price, volume },
+                tradeVolume: { epoch: 1, total }, tradeLog: { epoch: 1, count: buffer.count, buffer },
+                seq: buffer.count, lastDir: 0, flashSeq: 0,
+            };
+        };
+        const notify = async () => {
+            act(() => listeners.forEach((l) => l()));
+            await flush();
+        };
+        trade('09:20:10', 20030, 1);
+        await notify();
+        candle.update.mockClear();
+        // 同一次通知合併了本分鐘的高點、收盤，以及下一分鐘的開盤
+        trade('09:20:20', 20100, 2);
+        trade('09:20:59', 20050, 1);
+        trade('09:21:01', 20060, 3);
+        trade('09:21:02', 20040, 1);
+        await notify();
+        expect(candle.update.mock.calls.map(([bar]: any[]) => bar)).toEqual([
+            { time: wall('2026-10-08T09:21:00'), open: 20030, high: 20100, low: 20030, close: 20050 },
+            { time: wall('2026-10-08T09:22:00'), open: 20060, high: 20060, low: 20040, close: 20040 },
+        ]);
+    });
     it('groups MA periods in one compact row and follows the hovered bar without warmup lookahead', async () => {
         setNow('2026-10-08T09:16:00');
         fetchMock.mockResolvedValue(DATA);

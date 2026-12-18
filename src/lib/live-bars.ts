@@ -4,7 +4,8 @@
 // 行情通知每 50ms 合併一次（stream.ts QUOTE_FLUSH_MS），同一個視窗內的
 // 多筆成交只會通知最後一筆。quote store 另記累計真實成交量
 // `tradeVolume {epoch,total}`，消費端以前後兩次通知的差分得到「這次通知
-// 涵蓋的成交量」；只看 `tick.volume` 會漏掉被合併的那幾筆。指數的分鐘成交金額
+// 涵蓋的成交量」；只看 `tick.volume` 會漏掉被合併的那幾筆。
+// K 棒還需要每一筆的價格與時間（開高低、跨分鐘的量歸屬），由 `tradeLog` 逐筆補回。指數的分鐘成交金額
 // 同理：store 以 AmountSum 增量記 `indexAmount {epoch,total}`，以 createIndexAmountDelta 取差分。
 import { appendTrade } from './chart-minute-history';
 import { isDaySessionTick } from './intraday-session';
@@ -29,6 +30,12 @@ export interface LiveQuoteLike {
     };
     index?: { code: string; date: string; time: string; close: string | number; amount?: string };
     tradeVolume?: TradeVolume;
+    /** 逐筆成交紀錄（stream.ts TradeLog 的結構子集） */
+    tradeLog?: {
+        epoch: number;
+        count: number;
+        buffer: { count: number; items: { date: string; time: string; price: number; volume: number }[] };
+    };
     indexAmount?: TradeVolume;
     seq?: number;
 }
@@ -110,7 +117,13 @@ export interface LiveTrade {
 
 export type LiveFeedSkip = 'no-quote' | 'other-code' | 'simtrade' | 'bad-price' | 'off-session' | 'duplicate';
 
-export type LiveFeedResult = { kind: 'trade'; trade: LiveTrade } | { kind: 'skip'; reason: LiveFeedSkip };
+/**
+ * `trades`：這次通知涵蓋的每一筆成交，依成交先後；`trade` 是其中最新的一筆。
+ * 沒有逐筆紀錄可比（第一筆通知、指數、store 重建）時只有通知到的那一筆。
+ */
+export type LiveFeedResult =
+    | { kind: 'trade'; trade: LiveTrade; trades: LiveTrade[] }
+    | { kind: 'skip'; reason: LiveFeedSkip };
 
 export interface LiveFeedContext {
     /** 圖表目前的商品 */
@@ -131,6 +144,23 @@ export interface LiveBarAggregator {
 
 export function createLiveBarAggregator(): LiveBarAggregator {
     const volume = createTradeVolumeDelta();
+    // 逐筆紀錄讀到第幾筆；基準規則同成交量差分（換商品、store 重建就沒有前值）
+    let logged: { epoch: number; count: number } | null = null;
+    // 這次通知新增的逐筆成交；沒有可比的前值時回傳空陣列
+    const takeLogged = (quote: LiveQuoteLike): LiveTrade[] => {
+        const log = quote.tradeLog;
+        const from = log && logged?.epoch === log.epoch ? logged.count : undefined;
+        logged = log ? { epoch: log.epoch, count: log.count } : null;
+        if (!log || from === undefined) return [];
+        const { items, count } = log.buffer;
+        const first = count - items.length;
+        const out: LiveTrade[] = [];
+        for (let n = Math.max(from, first); n < log.count; n++) {
+            const item = items[n - first]!;
+            out.push({ code: quote.tick!.code, time: wallClockToUtc(`${item.date}T${item.time}`), price: item.price, volume: item.volume });
+        }
+        return out;
+    };
     let lastTick: object | undefined;
     let lastKey = '';
     let followed = '';
@@ -140,7 +170,10 @@ export function createLiveBarAggregator(): LiveBarAggregator {
     };
     const follow = (code: string) => {
         volume.follow(code);
-        if (followed !== code) rearm();
+        if (followed !== code) {
+            rearm();
+            logged = null;
+        }
         followed = code;
     };
     return {
@@ -148,6 +181,7 @@ export function createLiveBarAggregator(): LiveBarAggregator {
         rearm,
         reset() {
             volume.reset();
+            logged = null;
             rearm();
         },
         feed(quote, ctx) {
@@ -165,6 +199,10 @@ export function createLiveBarAggregator(): LiveBarAggregator {
             // 但量要記進基準，否則下一筆日盤成交會把它們算進來
             if (ctx.dayOnly && !isDaySessionTick(ctx.dayOnly, time)) {
                 volume.take(ctx.code, quote);
+                // 收盤前後擠在同一次通知：最後一筆在盤外，前面屬於日盤的仍要入圖
+                const kind = ctx.dayOnly;
+                const day = quote.tick ? takeLogged(quote).filter(t => isDaySessionTick(kind, t.time)) : [];
+                if (day.length) return { kind: 'trade', trade: day[day.length - 1]!, trades: day };
                 return { kind: 'skip', reason: 'off-session' };
             }
             // 同一筆行情換了物件參照、或圖表其他依賴變動重跑時不重複套用。
@@ -175,7 +213,18 @@ export function createLiveBarAggregator(): LiveBarAggregator {
             if (live === lastTick || key === lastKey) return { kind: 'skip', reason: 'duplicate' };
             lastTick = live;
             lastKey = key;
-            return { kind: 'trade', trade: { code: live.code, time, price, volume: volume.take(ctx.code, quote) } };
+            const total = volume.take(ctx.code, quote);
+            let trades = quote.tick ? takeLogged(quote) : [];
+            if (trades.length) {
+                // 紀錄被截短（兩次通知之間超過保留筆數）時，少掉的量補在最早那筆
+                const known = trades.reduce((sum, t) => sum + t.volume, 0);
+                if (total > known) trades[0] = { ...trades[0]!, volume: trades[0]!.volume + total - known };
+                // 僅日盤：同一次通知裡盤外的成交不入圖，量也不算
+                const kind = ctx.dayOnly;
+                if (kind) trades = trades.filter(t => isDaySessionTick(kind, t.time));
+            }
+            if (!trades.length) trades = [{ code: live.code, time, price, volume: total }];
+            return { kind: 'trade', trade: trades[trades.length - 1]!, trades };
         },
     };
 }
