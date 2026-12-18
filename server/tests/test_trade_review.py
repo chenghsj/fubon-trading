@@ -106,10 +106,24 @@ def test_daily_review_does_not_pair_an_overnight_close_with_a_new_open():
     rows, unmatched = _compute_round_trips(fills, {}, pnl_basis="intraday_fifo_estimate")
     assert rows == []
     assert unmatched == 1
-    fills[0]["octype"] = "New"
+
+
+def test_opposite_new_fills_net_like_taifex():
+    """Real 2026-12-18 pattern: a reversal sent as New orders still closes the open side first."""
+    common = dict(account_key="test", code="TMFA7", security_type="FUT", date="2026-12-18", session="afterhours")
+    fills = [
+        dict(common, id="1", time="01:15:33", price=39830, side="Sell", quantity=2, octype="New"),
+        dict(common, id="2", time="01:40:55", price=39950, side="Buy", quantity=4, octype="New"),
+        dict(common, id="3", time="01:44:55", price=39927, side="Sell", quantity=4, octype="New"),
+        dict(common, id="4", time="01:50:02", price=39977, side="Buy", quantity=2, octype="New"),
+    ]
     rows, unmatched = _compute_round_trips(fills, {}, pnl_basis="intraday_fifo_estimate")
-    assert rows == []
-    assert unmatched == 2
+    assert [(r["direction"], r["quantity"], r["entry_price"], r["exit_price"]) for r in rows] == [
+        ("short", 2, 39830, 39950),
+        ("long", 2, 39950, 39927),
+        ("short", 2, 39927, 39977),
+    ]
+    assert unmatched == 0
 
 
 def test_option_conversion_and_fallback_preserve_strike_and_right():
