@@ -491,7 +491,7 @@ it('keeps futures session boundaries on a native 4h source and falls back to min
     fetchMock.mockResolvedValueOnce(nativeBars(minutes, 60)).mockResolvedValueOnce(minutes);
     const r = mount({ contract: { ...stk, security_type: 'FUT', code: 'TMFR1' }, interval: '4h' });
     await flush();
-    expect(fetchMock.mock.calls[0]![3]).toMatchObject({ timeframe: 60, sessionAligned: true });
+    expect(fetchMock.mock.calls[0]![3]).toMatchObject({ timeframe: 60, sessionAligned: true, nearMonthHistory: true });
     const series = created.find(s => s.kind === 'Candlestick')!;
     expect(series.last).toMatchObject(['12:45', '13:45', '19:00'].map(time => ({
         time: wallClockToUtc('2026-09-25T' + time + ':00'),

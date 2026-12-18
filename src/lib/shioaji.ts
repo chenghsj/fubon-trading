@@ -432,13 +432,15 @@ export async function fetchKbars(
     contract: ContractBase,
     start: string,
     end: string,
-    opts?: { timeoutMs?: number; timeframe?: number; sessionAligned?: boolean },
+    opts?: { timeoutMs?: number; timeframe?: number; sessionAligned?: boolean; nearMonthHistory?: boolean },
 ): Promise<KBars> {
     const body = {
         contract: marketDataContract(contract), start, end,
         ...(opts?.timeframe && opts.timeframe > 1 ? { timeframe: opts.timeframe } : {}),
         // 期貨原生分 K 從 08:45／15:00 起算，不重切成整點
         ...(opts?.sessionAligned && opts.timeframe && opts.timeframe > 1 ? { session_aligned: true } : {}),
+        // 近月合約的歷史改讀近月連續，補上掛牌前的資料（同富邦 App「近月」）
+        ...(opts?.nearMonthHistory ? { near_month_history: true } : {}),
     };
     for (let attempt = 0; ; attempt++) {
         try {

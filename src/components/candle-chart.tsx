@@ -1325,7 +1325,7 @@ export function CandleChart({
                 contract,
                 dateStrOffset(from),
                 dateStrOffset(history.days + 1),
-                { timeoutMs: 30_000, revision: pagingRevision, timeframe, sessionAligned },
+                { timeoutMs: 30_000, revision: pagingRevision, timeframe, sessionAligned, nearMonthHistory: sessionAligned },
             );
             page
                 .then((k) => {
@@ -1378,7 +1378,7 @@ export function CandleChart({
                         cache.has(1) || dateStrOffset(0) !== today) return;
                     const days = TIMEFRAMES['1m'].days;
                     void fetchChartHistory(contract, dateStrOffset(days), today, {
-                        revision: historySeq, timeframe: 1, timeoutMs: 30_000, preload: true,
+                        revision: historySeq, timeframe: 1, timeoutMs: 30_000, preload: true, nearMonthHistory: sessionAligned,
                     }).then(k => {
                         if (historyRef.current.cache !== cache || cache.has(1) || (k.timeframe ?? 1) !== 1) return;
                         const raw = toRaw(k);
@@ -1410,7 +1410,7 @@ export function CandleChart({
             if (oldestDay < initialDays) loadMore();
         } else {
             fetchChartHistory(contract, dateStrOffset(initialDays), today, {
-                revision: historySeq, timeframe, sessionAligned,
+                revision: historySeq, timeframe, sessionAligned, nearMonthHistory: sessionAligned,
                 timeoutMs: 30_000,
             })
                 .then((k) => {

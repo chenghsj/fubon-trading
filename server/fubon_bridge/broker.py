@@ -472,10 +472,24 @@ class Broker:
             else:
                 return combined
 
-    def kbars(self, key, start, end, *, all_sessions=False, timeframe=1, session_aligned=False):
+    def _is_near_month(self, contract):
+        """True when a concrete monthly future is today's near month (R1)."""
+        code = contract["code"]
+        if contract["security_type"] != "FUT" or contract.get("target_code") or not re.fullmatch(r"[A-Z0-9]+[A-L]\d", code):
+            return False
+        try:
+            near = self.contract(dict(code=f"{code[:-2]}R1", security_type="FUT"))
+        except Exception:
+            return False
+        return near.get("target_code") == code
+
+    def kbars(self, key, start, end, *, all_sessions=False, timeframe=1, session_aligned=False, near_month_history=False):
         if type(timeframe) is not int or timeframe not in (1, 3, 5, 10, 15, 30, 60):
             raise ValueError("不支援的分 K 週期")
         contract = self.market_contract(key)
+        # 近月合約的圖表歷史改讀近月連續（1!）：換月後兩者是同一個合約，
+        # 換月前則接上前一個近月，和富邦 App 的「近月」一致。
+        near_month = bool(near_month_history) and all_sessions and self.config.mode != "demo" and self._is_near_month(contract)
         start_date, end_date = date.fromisoformat(start), date.fromisoformat(end)
         if end_date < start_date or (end_date-start_date).days > 365:
             raise ValueError("歷史資料區間須為 0–365 天")
@@ -541,6 +555,9 @@ class Broker:
                     continuous = re.fullmatch(r"([A-Z]+)([123]!)", alias)
                     if continuous:
                         root, contract_month = continuous.groups()
+                    elif near_month:
+                        contract_month = "1!"
+                        result["near_month_continuous"] = True
                     else:
                         contract_month = f'{year}{"ABCDEFGHIJKL".index(month)+1:02d}'
                     params = dict(product=root, contractMonth=contract_month,
