@@ -125,7 +125,16 @@ function frontMonths(rows: ContractInfo[]): [ContractInfo, number][] {
     return [[nearRow, 0], [nextRow, 1]].filter((pair): pair is [ContractInfo, number] => !!pair[0]);
 }
 
-function orderedFutures(rows: ContractInfo[]) {
+// 只搜到一種期貨（例如「微台」「TMF」）時列出它全部掛牌月份：近月、次月連續在前，
+// 接著依到期月份排列月契約，週契約最後。
+function allMonths(rows: ContractInfo[]) {
+    const weekly = (row: ContractInfo) => !!row.week_of_month || /(?:^|\s)W\d+(?:\s|$)/.test(normalizeStockSearchText(row.name));
+    const rank = (row: ContractInfo) => row.code.endsWith('R1') ? 0 : row.code.endsWith('R2') ? 1 : weekly(row) ? 3 : 2;
+    return [...rows].sort((a, b) => rank(a) - rank(b) ||
+        (a.delivery_month ?? '').localeCompare(b.delivery_month ?? '') || a.code.localeCompare(b.code));
+}
+
+function orderedFutures(rows: ContractInfo[], listAllMonths = false) {
     const specs = new Map<string, ContractInfo[]>();
     for (const row of rows) {
         const key = `${row.exchange}:${row.root || row.code.slice(0, -2)}`;
@@ -133,6 +142,7 @@ function orderedFutures(rows: ContractInfo[]) {
         if (group) group.push(row);
         else specs.set(key, [row]);
     }
+    if (listAllMonths && specs.size === 1) return allMonths(rows);
     // Never sort the shared source in place.
     return [...specs.values()].flatMap(frontMonths)
         .map(([row, month]) => ({ row, rank: futureRank(row, month) }))
@@ -276,7 +286,8 @@ export function orderResults(anchor: ProductAnchor, parts: ResultParts, limit: n
         const stockLead = anchor.futuresFirst ? 0 : Math.max(1, limit - Math.min(4, Math.floor(limit / 2)));
         segments = [
             parts.priority, stocks.slice(0, stockLead),
-            parts.futures && orderedFutures(parts.futures).map(futureSuggestion),
+            // 搜尋對象明確是某一種期貨時列全部月份；股票、台指家族等廣泛搜尋只列近月與次月。
+            parts.futures && orderedFutures(parts.futures, !anchor.exactStock && !anchor.indexFutureUnderlying).map(futureSuggestion),
             stocks.slice(stockLead), parts.warrants, parts.indices,
         ];
     }

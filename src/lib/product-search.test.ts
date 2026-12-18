@@ -497,3 +497,31 @@ describe('near-month words and futures nicknames', () => {
         expect(rows[0]!.code).toBe('MXFR1');
     });
 });
+
+describe('all listed months for a single futures product', () => {
+    const tmf = [
+        contract('TMFR1', 'FUT', { name: '微型臺指期貨 近月', root: 'TMF', underlying_code: 'IX0001', delivery_month: '202610', target_code: 'TMFJ6' }),
+        contract('TMFR2', 'FUT', { name: '微型臺指期貨 次月', root: 'TMF', underlying_code: 'IX0001', delivery_month: '202611', target_code: 'TMFK6' }),
+        contract('TMFF7', 'FUT', { name: '微型臺指期貨 06', root: 'TMF', underlying_code: 'IX0001', delivery_month: '202706' }),
+        contract('TMFJ6', 'FUT', { name: '微型臺指期貨 10', root: 'TMF', underlying_code: 'IX0001', delivery_month: '202610' }),
+        contract('TMFK6', 'FUT', { name: '微型臺指期貨 11', root: 'TMF', underlying_code: 'IX0001', delivery_month: '202611' }),
+        contract('TMFL6', 'FUT', { name: '微型臺指期貨 12', root: 'TMF', underlying_code: 'IX0001', delivery_month: '202612' }),
+        contract('TMFC7', 'FUT', { name: '微型臺指期貨 03', root: 'TMF', underlying_code: 'IX0001', delivery_month: '202703' }),
+    ];
+    beforeEach(() => {
+        mocks.catalog.mockResolvedValue([]);
+        mocks.futureRoots.mockResolvedValue([{ root: 'TMF', name: '微型臺指' }, { root: 'MXF', name: '小型臺指' }]);
+        mocks.futures.mockImplementation(async ({ root, underlyingCode }) =>
+            tmf.filter(row => (!root || row.root === root) && (!underlyingCode || row.underlying_code === underlyingCode)));
+    });
+
+    it.each(['微台', 'TMF', '微型台指'])('%s lists continuous months first, then every month by expiry', async query => {
+        const codes = (await search(query, false, 10)).filter(row => row.security_type === 'FUT').map(row => row.code);
+        expect(codes).toEqual(['TMFR1', 'TMFR2', 'TMFJ6', 'TMFK6', 'TMFL6', 'TMFC7', 'TMFF7']);
+    });
+
+    it('keeps only near and next months for the broad index family', async () => {
+        const codes = (await search('台指', false, 10)).filter(row => row.security_type === 'FUT').map(row => row.code);
+        expect(codes).toEqual(['TMFR1', 'TMFR2']);
+    });
+});
