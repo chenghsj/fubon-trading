@@ -582,3 +582,37 @@ def test_chart_session_aligned_falls_back_to_minutes_and_regroups(market):
                                  all_sessions=True, timeframe=30, session_aligned=True)
     assert [s[11:16] for s in result['datetime']] == ['09:15', '09:45', '13:45']
     assert result['Volume'] == [2, 1, 2]
+
+
+@pytest.mark.parametrize('near_symbol,expected', [('TMFL6', '1!'), ('TMFA7', '202612')])
+def test_chart_near_month_history_reads_the_continuous_contract(market, near_symbol, expected):
+    # The near month's chart history comes from Fubon's continuous month (1!),
+    # so it extends before the contract listed. Other months keep their own.
+    market.rows['TMF1!'] = {s: dict(row, symbol=near_symbol) for s, row in INDEX.items()}
+    market.clock[0] = instant('2026-12-14T10:00:00')
+    client = market.broker.sdk.marketdata.rest_client.futopt
+    months = []
+    def candles(timeframe, session='regular', **kwargs):
+        if 'contractMonth' in kwargs:
+            months.append(kwargs['contractMonth'])
+        return {'data': [{"date": "2026-12-10T08:45:00.000+08:00", "open": 1, "high": 1, "low": 1, "close": 1, "volume": 1}]}
+    client.historical = NS(candles=candles)
+    client.intraday.candles = candles
+    result = market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-12-10', '2026-12-14',
+                                 all_sessions=True, near_month_history=True)
+    assert set(months) == {expected}
+    assert result.get('near_month_continuous', False) is (expected == '1!')
+
+
+def test_chart_near_month_history_is_opt_in(market):
+    market.rows['TMF1!'] = deepcopy(INDEX)
+    market.clock[0] = instant('2026-12-14T10:00:00')
+    client = market.broker.sdk.marketdata.rest_client.futopt
+    months = []
+    def candles(timeframe, session='regular', **kwargs):
+        months.append(kwargs.get('contractMonth'))
+        return {'data': []}
+    client.historical = NS(candles=candles)
+    client.intraday.candles = candles
+    market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-12-10', '2026-12-14', all_sessions=True)
+    assert '1!' not in months

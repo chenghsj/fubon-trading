@@ -24,6 +24,14 @@ describe('chart history request sharing', () => {
         await fetchChartHistory({ ...contract }, '2026-09-01', '2026-09-12');
         expect(mocks.fetch).toHaveBeenCalledOnce();
     });
+    it('keeps near-month continuous history apart from the contract own history', async () => {
+        const { fetchChartHistory } = await import('./chart-history');
+        const future = { ...contract, code: 'TMFA7', exchange: 'TAIFEX', security_type: 'FUT' } as const;
+        await fetchChartHistory(future, '2026-09-01', '2026-09-12');
+        await fetchChartHistory(future, '2026-09-01', '2026-09-12', { nearMonthHistory: true });
+        expect(mocks.fetch).toHaveBeenCalledTimes(2);
+        expect(mocks.fetch.mock.calls[1]![3]).toMatchObject({ nearMonthHistory: true });
+    });
     it('gives separate panels fresh revisions instead of reusing local counter 1', async () => {
         const { fetchChartHistory, nextChartHistoryRevision } = await import('./chart-history');
         const first = nextChartHistoryRevision();

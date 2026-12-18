@@ -642,7 +642,8 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     def kbars(body: dict = Body(...)):
         key = ContractKey.model_validate(body["contract"]).model_dump()
         return broker.kbars(key, body["start"], body["end"], all_sessions=True, timeframe=body.get("timeframe", 1),
-                            session_aligned=body.get("session_aligned") is True)
+                            session_aligned=body.get("session_aligned") is True,
+                            near_month_history=body.get("near_month_history") is True)
 
     @app.post("/api/v1/research/history")
     def research_history(body: HistoryRequest):
