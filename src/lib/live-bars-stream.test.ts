@@ -1,5 +1,5 @@
 // live-bars × 真實 quote store：tick_fop 原始事件經 stream.ts 的 50ms 通知合併後，
-// 圖表端只看到最後一筆 tick；累計量差分要把被合併的成交全部算進來。
+// 圖表端只看到最後一筆 tick；被合併的成交要靠累計量差分與逐筆紀錄全部算進來。
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
@@ -56,7 +56,7 @@ it('a coalesced notification carries every trade into the live bar', async () =>
     const drain = () => {
         for (const quote of notified.splice(0)) {
             const fed = agg.feed(quote as never, { code: 'TXFJ6' });
-            if (fed.kind === 'trade') appendLiveTrade(bars, fed.trade, 1);
+            if (fed.kind === 'trade') for (const trade of fed.trades) appendLiveTrade(bars, trade, 1);
         }
     };
 
@@ -74,8 +74,8 @@ it('a coalesced notification carries every trade into the live bar', async () =>
     await vi.advanceTimersByTimeAsync(60);
     expect(notified).toHaveLength(1);
     drain();
-    // 量以真實成交 2+5+3 計；試撮的天地價不入 K 棒。最高價只看得到通知到的那筆
-    expect(bars).toEqual([expect.objectContaining({ close: 20012, high: 20012, volume: 11 })]);
+    // 量以真實成交 2+5+3 計；試撮的天地價不入 K 棒。被合併的 20015 仍是最高價
+    expect(bars).toEqual([expect.objectContaining({ close: 20012, high: 20015, low: 20008, volume: 11 })]);
 
     // 試撮單獨成一次通知：不入圖、不吃量
     source.emit('tick_fop', tickFop('09:14:31.000000', 25000, 99, 110, true));
@@ -85,7 +85,83 @@ it('a coalesced notification carries every trade into the live bar', async () =>
     source.emit('tick_fop', tickFop('09:14:32.010000', 20014, 6, 120));
     await vi.advanceTimersByTimeAsync(60);
     drain();
-    expect(bars).toEqual([expect.objectContaining({ close: 20014, high: 20014, volume: 21 })]);
+    expect(bars).toEqual([expect.objectContaining({ close: 20014, high: 20015, volume: 21 })]);
+});
+
+// 2026-12-19 夜盤實例：行情延後一次湧入時，圖表只拿到最後一筆，02:00 那根開在
+// 39645（富邦 App 是 39617）、前一根也沒收在自己的最後一筆
+it('a burst spanning a minute boundary keeps each bar\'s own open, close and volume', async () => {
+    const stream = await import('./stream');
+    const { appendLiveTrade, createLiveBarAggregator } = await import('./live-bars');
+    const { wallClockToUtc } = await import('./utils/kbars');
+    stream.ensureStream();
+    m.options!.onOwn();
+    const source = FakeEventSource.last!;
+    const agg = createLiveBarAggregator();
+    const bars: { time: number; open: number; high: number; low: number; close: number; volume: number }[] = [];
+    const notify = async () => {
+        await vi.advanceTimersByTimeAsync(60);
+        const fed = agg.feed(stream.getQuote('TXFJ6'), { code: 'TXFJ6' });
+        if (fed.kind === 'trade') for (const trade of fed.trades) appendLiveTrade(bars, trade, 1);
+        return fed;
+    };
+
+    source.emit('tick_fop', tickFop('01:59:30.000000', 39596, 1, 100));
+    await notify();
+    source.emit('tick_fop', tickFop('01:59:58.000000', 39622, 2, 102));
+    source.emit('tick_fop', tickFop('01:59:59.900000', 39620, 1, 103));
+    source.emit('tick_fop', tickFop('02:00:00.100000', 39617, 4, 107));
+    source.emit('tick_fop', tickFop('02:00:01.000000', 39615, 1, 108));
+    source.emit('tick_fop', tickFop('02:00:03.000000', 39645, 3, 111));
+    const fed = await notify();
+    expect(fed).toMatchObject({ kind: 'trade', trade: { price: 39645, volume: 3 } });
+    expect(bars).toEqual([
+        { time: wallClockToUtc('2026/10/08T02:00:00'), open: 39596, high: 39622, low: 39596, close: 39620, volume: 4 },
+        { time: wallClockToUtc('2026/10/08T02:01:00'), open: 39617, high: 39645, low: 39615, close: 39645, volume: 8 },
+    ]);
+    // 同一份行情重送不再入棒
+    expect(agg.feed(stream.getQuote('TXFJ6'), { code: 'TXFJ6' })).toEqual({ kind: 'skip', reason: 'duplicate' });
+});
+
+it('only day-session trades of a merged notification enter a day-only chart', async () => {
+    const stream = await import('./stream');
+    const { createLiveBarAggregator } = await import('./live-bars');
+    stream.ensureStream();
+    m.options!.onOwn();
+    const source = FakeEventSource.last!;
+    const agg = createLiveBarAggregator();
+    const feed = async () => {
+        await vi.advanceTimersByTimeAsync(60);
+        return agg.feed(stream.getQuote('TXFJ6'), { code: 'TXFJ6', dayOnly: 'FUT' });
+    };
+    source.emit('tick_fop', tickFop('08:30:00.000000', 20000, 1, 1));
+    expect(await feed()).toEqual({ kind: 'skip', reason: 'off-session' });
+    // 盤前殘留的成交與開盤後的成交擠在同一次通知：只有開盤後的入圖
+    source.emit('tick_fop', tickFop('08:44:59.000000', 20001, 2, 3));
+    source.emit('tick_fop', tickFop('08:45:00.000000', 20005, 5, 8));
+    source.emit('tick_fop', tickFop('08:45:01.000000', 20004, 1, 9));
+    const fed = await feed();
+    expect(fed.kind === 'trade' && fed.trades.map(t => [t.price, t.volume])).toEqual([[20005, 5], [20004, 1]]);
+});
+
+it('a truncated trade log still accounts for the whole volume', async () => {
+    const stream = await import('./stream');
+    const { createLiveBarAggregator } = await import('./live-bars');
+    stream.ensureStream();
+    m.options!.onOwn();
+    const source = FakeEventSource.last!;
+    const agg = createLiveBarAggregator();
+    source.emit('tick_fop', tickFop('09:00:00.000000', 20000, 1, 1));
+    await vi.advanceTimersByTimeAsync(60);
+    agg.feed(stream.getQuote('TXFJ6'), { code: 'TXFJ6' });
+    for (let n = 1; n <= 5000; n++) source.emit('tick_fop', tickFop('09:00:01.000000', 20000 + n, 1, 1 + n));
+    await vi.advanceTimersByTimeAsync(60);
+    const fed = agg.feed(stream.getQuote('TXFJ6'), { code: 'TXFJ6' });
+    if (fed.kind !== 'trade') throw new Error('expected trades');
+    expect(fed.trades.length).toBeLessThan(5000);
+    expect(fed.trades.reduce((sum, t) => sum + t.volume, 0)).toBe(5000);
+    expect(fed.trade.price).toBe(25000);
+    expect(stream.getQuote('TXFJ6')!.tradeLog!.buffer.items.length).toBeLessThanOrEqual(4096);
 });
 
 // Shioaji Server 1.7 的 quote_idx 照送上游 QuoteIdxV1 欄位（Amount 為這一筆更新的成交金額，
