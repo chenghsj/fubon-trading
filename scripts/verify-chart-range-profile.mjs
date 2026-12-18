@@ -57,11 +57,11 @@ function makeBars(){
 }
 let chart,series,layer,bars;
 window.qa={
-  mount({theme,width,height,selected}){
+  mount({theme,width,height,selected,behind}){
     chart?.remove();bars=makeBars();
     const c=themes[theme];document.body.style.background=c.bg;document.body.style.color=c.text;
     const host=document.querySelector('#chart');host.style.width=width+'px';host.style.height=height+'px';
-    document.querySelector('#caption').textContent='固定範圍分價量 · '+theme+' · '+width+'×'+height+(selected?' · 選取中':'');
+    document.querySelector('#caption').textContent='固定範圍分價量 · '+theme+' · '+width+'×'+height+(selected?' · 選取中':'')+(behind?' · K 棒後方':'');
     chart=createChart(host,{width,height,layout:{background:{type:'solid',color:c.bg},textColor:c.text,attributionLogo:false},grid:{vertLines:{visible:false},horzLines:{color:c.grid}},timeScale:{timeVisible:true}});
     series=chart.addSeries(CandlestickSeries,{upColor:c.up,downColor:c.down,borderUpColor:c.up,borderDownColor:c.down,wickUpColor:c.up,wickDownColor:c.down});
     series.setData(bars.map(({volume,...b})=>b));
@@ -69,7 +69,7 @@ window.qa={
     layer.themeMode=theme;layer.background=c.bg;
     series.attachPrimitive(layer);
     const a={time:bars[30].time,price:36090},b={time:bars[89].time,price:35930};
-    layer.setState({drawings:[{id:'vp',tool:'vprofile',anchors:[a,b],style:{color:c.color,width:1,dash:'solid',fillOpacity:0.06,opacity:1},locked:false,hidden:false,createdAt:0,updatedAt:0}],draft:null,selectedIds:selected?['vp']:[],hoverId:null,measure:null,editingId:null});
+    layer.setState({drawings:[{id:'vp',tool:'vprofile',anchors:[a,b],style:{color:c.color,width:1,dash:'solid',fillOpacity:0.06,opacity:1},locked:false,hidden:false,...(behind?{behind:true}:{}),createdAt:0,updatedAt:0}],draft:null,selectedIds:selected?['vp']:[],hoverId:null,measure:null,editingId:null});
     chart.timeScale().fitContent();
   },
   profile(){const d=layer.state.drawings[0];const p=layer.rangeProfile(d.anchors[0].time,d.anchors[1].time);if(!p)return null;const r=p.rows[p.poc];return{rows:p.rows.length,poc:(r.low+r.high)/2,low:p.rows[0].low,high:p.rows.at(-1).high,total:p.total};},
@@ -111,6 +111,8 @@ const server=await createServer({configFile:false,root:process.cwd(),envDir:proc
         await shot(`range-profile-${theme}`);
         await qa('mount', { theme, width: 1000, height: 560, selected: true }); await settle();
         await shot(`range-profile-selected-${theme}`);
+        await qa('mount', { theme, width: 1000, height: 560, selected: false, behind: true }); await settle();
+        await shot(`range-profile-behind-${theme}`);
     }
     expect(pageErrors).toEqual([]); expect(blocked).toEqual([]);
     console.log(JSON.stringify({ passed: true, shots, artifacts }, null, 2));

@@ -246,8 +246,8 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
         const style = d.style;
         const shape: Shape | null = shapeOf(d.tool, pts, size, d);
         if (!shape) return;
-        // 後方物件在上層只補畫文字類標籤（目前只有斐波那契有）
-        if (part === 'labels' && shape.kind !== 'fib') return;
+        // 後方物件在上層只補畫文字類標籤（斐波那契的比例、分價量的 POC）
+        if (part === 'labels' && shape.kind !== 'fib' && d.tool !== 'vprofile') return;
         ctx.save();
         ctx.strokeStyle = style.color;
         // 選取中加粗當作視覺回饋；命中範圍由 geometry 獨立控制，
@@ -271,6 +271,10 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
                 this._stroke(ctx, hr, vr, shape);
                 break;
             case 'rect': {
+                if (part === 'labels') {
+                    this._paintRangeProfile(ctx, hr, vr, size, d.anchors, shape, style, lineAlpha, fmt, part);
+                    break;
+                }
                 const x = shape.left * hr;
                 const y = shape.top * vr;
                 const w = (shape.right - shape.left) * hr;
@@ -284,7 +288,7 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
                 ctx.strokeRect(x, y, w, h);
                 if (d.tool === 'vprofile') {
                     ctx.setLineDash([]);
-                    this._paintRangeProfile(ctx, hr, vr, size, d.anchors, shape, style, lineAlpha, fmt);
+                    this._paintRangeProfile(ctx, hr, vr, size, d.anchors, shape, style, lineAlpha, fmt, part);
                 }
                 break;
             }
@@ -406,6 +410,7 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
         style: DrawingStyle,
         lineAlpha: number,
         fmt: (p: number) => string,
+        part: PaintPart,
     ): void {
         const a = anchors[0];
         const b = anchors[1];
@@ -415,7 +420,8 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
         if (!profile || !yOf) return;
         const maxW = Math.max(0, rect.right - rect.left) * PROFILE_WIDTH_RATIO;
         const base = ctx.globalAlpha;
-        for (const row of profile.rows) {
+        // 後方物件：橫條與 POC 線在 K 棒後方（body），價格標籤補畫在前方（labels）
+        for (const row of part === 'labels' ? [] : profile.rows) {
             const y1 = yOf(row.high);
             const y2 = yOf(row.low);
             if (y1 === null || y2 === null) continue;
@@ -437,10 +443,13 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
         const pocY = yOf(pocPrice);
         ctx.globalAlpha = lineAlpha;
         if (pocY === null || pocY < 0 || pocY > size.height) return;
-        ctx.strokeStyle = style.color;
-        ctx.lineWidth = Math.max(1, style.width) * hr;
-        ctx.setLineDash([6 * hr, 4 * hr]);
-        this._stroke(ctx, hr, vr, { a: { x: rect.left, y: pocY }, b: { x: size.width, y: pocY } });
+        if (part !== 'labels') {
+            ctx.strokeStyle = style.color;
+            ctx.lineWidth = Math.max(1, style.width) * hr;
+            ctx.setLineDash([6 * hr, 4 * hr]);
+            this._stroke(ctx, hr, vr, { a: { x: rect.left, y: pocY }, b: { x: size.width, y: pocY } });
+        }
+        if (part === 'body') return;
         ctx.setLineDash([]);
         ctx.font = `600 ${11 * vr}px sans-serif`;
         ctx.textAlign = 'right';
