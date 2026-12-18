@@ -290,6 +290,14 @@ export function shapeOf(
             const seg = clipLine(a, b, size, -Infinity, Infinity);
             return seg ? { kind: 'line', ...seg } : null;
         }
+        case 'vprofile':
+            return {
+                kind: 'rect',
+                left: Math.min(a.x, b.x),
+                right: Math.max(a.x, b.x),
+                top: Math.min(a.y, b.y),
+                bottom: Math.max(a.y, b.y),
+            };
         case 'box':
             return {
                 kind: 'rect',

@@ -282,6 +282,8 @@ const chartDrawingStore: DrawingStorePort = {
 
 type TextTx = { id: string; key: string; context: string; before: Drawing[]; created: boolean; value?: string; invalidated?: boolean };
 
+const EMPTY_BARS: readonly (OhlcBar & { volume: number })[] = [];
+
 export function useChartDrawings(opts: {
     contract: ContractBase;
     // 週期／交易時段等會替換投影資料的 context。
@@ -290,8 +292,8 @@ export function useChartDrawings(opts: {
     chartRef: React.RefObject<IChartApi | null>;
     seriesRef: React.RefObject<ISeriesApi<'Candlestick'> | null>;
     getTimes: () => number[];
-    // 磁吸用的 K 棒（開高低收）
-    getBars?: () => readonly OhlcBar[];
+    // 磁吸用的 K 棒（開高低收）；帶量時固定範圍分價量也用它
+    getBars?: () => readonly (OhlcBar & { volume?: number })[];
     // 交易模式（點價買賣／停損／停利／警示）武裝時交出滑鼠 — 那一下
     // 點擊屬於下單，畫圖不能攔截
     tradeArmed: boolean;
@@ -450,7 +452,16 @@ export function useChartDrawings(opts: {
     useEffect(() => {
         const series = seriesRef.current;
         if (!series) return;
-        const layer = new DrawingLayer(() => getTimesRef.current());
+        const layer = new DrawingLayer(
+            () => getTimesRef.current(),
+            () => {
+                const bars = getBarsRef.current?.() ?? EMPTY_BARS;
+                // 沒帶量的 K 棒（測試替身）不畫分價量
+                return bars.length && typeof bars[0]!.volume === 'number'
+                    ? (bars as readonly (OhlcBar & { volume: number })[])
+                    : EMPTY_BARS;
+            },
+        );
         series.attachPrimitive(layer);
         layerRef.current = layer;
         layer.onDrawn = () => onDrawnRef.current();

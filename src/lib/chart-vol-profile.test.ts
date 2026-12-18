@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Time } from 'lightweight-charts';
 import {
+    barIndexRange,
     buildVolumeProfile,
     nextVolProfileDensity,
     visibleProfileBars,
@@ -95,5 +96,23 @@ describe('nextVolProfileDensity', () => {
         expect(nextVolProfileDensity('coarse')).toBe('normal');
         expect(nextVolProfileDensity('normal')).toBe('fine');
         expect(nextVolProfileDensity('fine')).toBe('coarse');
+    });
+});
+
+describe('barIndexRange', () => {
+    const bars = [{ time: 60 }, { time: 120 }, { time: 180 }, { time: 240 }];
+    it('含兩端、不管兩點順序', () => {
+        expect(barIndexRange(bars, 120, 180)).toEqual({ start: 1, end: 2 });
+        expect(barIndexRange(bars, 180, 120)).toEqual({ start: 1, end: 2 });
+    });
+    it('錨點落在 K 棒之間時只取範圍內的 K 棒', () => {
+        expect(barIndexRange(bars, 90, 200)).toEqual({ start: 1, end: 2 });
+        expect(barIndexRange(bars, 0, 1000)).toEqual({ start: 0, end: 3 });
+    });
+    it('範圍內沒有 K 棒回 null', () => {
+        expect(barIndexRange(bars, 130, 170)).toBeNull();
+        expect(barIndexRange(bars, 300, 400)).toBeNull();
+        expect(barIndexRange([], 0, 100)).toBeNull();
+        expect(barIndexRange(bars, NaN, 100)).toBeNull();
     });
 });

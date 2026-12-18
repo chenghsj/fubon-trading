@@ -43,3 +43,40 @@ describe('前方／後方分流', () => {
         expect(plan(list, 'front')).toEqual(['t:all']);
     });
 });
+
+describe('固定範圍分價量', () => {
+    const k = (time: number, low: number, high: number, volume: number, up = true) =>
+        ({ time, open: up ? low : high, high, low, close: up ? high : low, volume });
+
+    it('只統計時間範圍內的 K 棒，POC 落在量最大的價位', () => {
+        const bars = [k(60, 100, 101, 1000), k(120, 100, 101, 10), k(180, 110, 111, 30), k(240, 110, 111, 5)];
+        const layer = new DrawingLayer(() => bars.map((b) => b.time), () => bars);
+        const p = layer.rangeProfile(240, 120)!;
+        expect(p.total).toBeCloseTo(45);
+        const poc = p.rows[p.poc]!;
+        expect(poc.low).toBeGreaterThanOrEqual(110);
+    });
+
+    it('範圍內沒有 K 棒、或沒有帶量的資料時不畫', () => {
+        const bars = [k(60, 100, 101, 10)];
+        expect(new DrawingLayer(() => [60], () => bars).rangeProfile(100, 200)).toBeNull();
+        expect(new DrawingLayer(() => [60]).rangeProfile(0, 100)).toBeNull();
+    });
+
+    it('最新一根就地更新量時重算，沒變就沿用上次結果', () => {
+        const bars = [k(60, 100, 101, 10), k(120, 100, 101, 10)];
+        const layer = new DrawingLayer(() => bars.map((b) => b.time), () => bars);
+        const first = layer.rangeProfile(0, 200)!;
+        expect(layer.rangeProfile(0, 200)).toBe(first);
+        bars[1]!.volume = 50;
+        expect(layer.rangeProfile(0, 200)!.total).toBeCloseTo(60);
+    });
+
+    it('整份資料換掉（切週期）就重算', () => {
+        let bars = [k(60, 100, 101, 10)];
+        const layer = new DrawingLayer(() => bars.map((b) => b.time), () => bars);
+        expect(layer.rangeProfile(0, 100)!.total).toBeCloseTo(10);
+        bars = [k(60, 100, 101, 99)];
+        expect(layer.rangeProfile(0, 100)!.total).toBeCloseTo(99);
+    });
+});

@@ -296,6 +296,11 @@ describe('各工具的形狀', () => {
         expect(Number.isFinite(s.b.x) && Number.isFinite(s.b.y)).toBe(true);
     });
 
+    it('固定範圍分價量跟方框一樣是兩個對角的矩形（命中判定與控制點共用）', () => {
+        expect(shapeOf('vprofile', [b, a], SIZE)).toEqual(shapeOf('box', [b, a], SIZE));
+        expect(hitTest('vprofile', [a, b], SIZE, { x: 150, y: 120 })).toEqual({ kind: 'body' });
+    });
+
     it('方框把任意兩個對角正規化成左上／右下', () => {
         expect(shapeOf('box', [b, a], SIZE)).toEqual({
             kind: 'rect',

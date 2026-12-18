@@ -19,6 +19,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 
 import {
     BringToFront,
+    ChartBarDecreasing,
     ChartNoAxesGantt,
     ChevronDown,
     ChevronRight,
@@ -110,6 +111,7 @@ export const TOOL_ICON: Record<DrawingToolId, ComponentType<{ size?: number }>> 
     extended: MoveDiagonal,
     channel: Equal,
     box: Square,
+    vprofile: ChartBarDecreasing,
     fib: ChartNoAxesGantt,
     text: Type,
     measure: Ruler,
@@ -742,7 +744,7 @@ export function ChartDrawingOverlays({ api }: { api: ChartDrawingsApi }) {
                         max={100}
                         onChange={(v) => api.applyStyle({ opacity: v })}
                     />
-                    {sel.some((d) => d.tool === 'box' || d.tool === 'channel') && (
+                    {sel.some((d) => d.tool === 'box' || d.tool === 'vprofile' || d.tool === 'channel') && (
                         <OpacitySlider
                             label='填色'
                             value={style.fillOpacity}
@@ -937,7 +939,7 @@ export function DrawingSettingsDialog({
     };
     const d = drawing;
     const style = d.style;
-    const showsFill = d.tool === 'box' || d.tool === 'channel';
+    const showsFill = d.tool === 'box' || d.tool === 'vprofile' || d.tool === 'channel';
     const names = ANCHOR_NAMES[d.tool] ?? (d.anchors.length === 1 ? ['位置'] : ['起點', '終點']);
     const [text, setText] = useState(d.text ?? '');
 
