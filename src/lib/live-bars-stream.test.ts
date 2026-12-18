@@ -142,6 +142,13 @@ it('only day-session trades of a merged notification enter a day-only chart', as
     source.emit('tick_fop', tickFop('08:45:01.000000', 20004, 1, 9));
     const fed = await feed();
     expect(fed.kind === 'trade' && fed.trades.map(t => [t.price, t.volume])).toEqual([[20005, 5], [20004, 1]]);
+    // 收盤前最後一筆與盤外的成交擠在同一次通知：日盤那筆仍入圖，盤外的量不留到下一筆
+    source.emit('tick_fop', tickFop('13:44:59.980000', 20010, 4, 13));
+    source.emit('tick_fop', tickFop('14:10:00.000000', 20011, 9, 22));
+    const closing = await feed();
+    expect(closing.kind === 'trade' && closing.trades.map(t => [t.price, t.volume])).toEqual([[20010, 4]]);
+    source.emit('tick_fop', tickFop('14:10:01.000000', 20012, 1, 23));
+    expect(await feed()).toEqual({ kind: 'skip', reason: 'off-session' });
 });
 
 it('a truncated trade log still accounts for the whole volume', async () => {

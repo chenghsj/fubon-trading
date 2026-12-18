@@ -199,7 +199,10 @@ export function createLiveBarAggregator(): LiveBarAggregator {
             // 但量要記進基準，否則下一筆日盤成交會把它們算進來
             if (ctx.dayOnly && !isDaySessionTick(ctx.dayOnly, time)) {
                 volume.take(ctx.code, quote);
-                if (quote.tick) takeLogged(quote);
+                // 收盤前後擠在同一次通知：最後一筆在盤外，前面屬於日盤的仍要入圖
+                const kind = ctx.dayOnly;
+                const day = quote.tick ? takeLogged(quote).filter(t => isDaySessionTick(kind, t.time)) : [];
+                if (day.length) return { kind: 'trade', trade: day[day.length - 1]!, trades: day };
                 return { kind: 'skip', reason: 'off-session' };
             }
             // 同一筆行情換了物件參照、或圖表其他依賴變動重跑時不重複套用。
