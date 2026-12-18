@@ -567,7 +567,9 @@ def _match_fifo_round_trips(
         remaining = qty
         q = queues[(*key, -sign)]
 
-        while remaining > 1e-9 and q and not (skip_unmatched_close and octype == "New"):
+        # TAIFEX nets opposite positions whatever the order says, so a "New" fill
+        # still closes what is open on the other side before it opens anything.
+        while remaining > 1e-9 and q:
             head_index = 0
             if same_day_first:
                 fill_day = _fubon_fill_day(fill)
@@ -669,14 +671,20 @@ def _compute_round_trips(
     future_products: dict[str, Any] | None = None,
     sort_key: Callable[[dict[str, Any]], Any] = _session_sort_key,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Match opposing intraday fills per (account_key, code) using FIFO."""
+    """Match opposing intraday fills per (account_key, code) using FIFO.
+
+    Broker fills are matched the same way as the account P&L panel
+    (``match_futopt_range_pnl``), so both show the same round trips.
+    """
+    broker = pnl_basis == "intraday_fifo_estimate"
     round_trips, unmatched_count, _, _ = _match_fifo_round_trips(
         fills,
         catalog,
         pnl_basis=pnl_basis,
         future_products=future_products,
         sort_key=sort_key,
-        skip_unmatched_close=pnl_basis == "intraday_fifo_estimate",
+        skip_unmatched_close=broker,
+        same_day_first=broker,
     )
     return round_trips, unmatched_count
 
