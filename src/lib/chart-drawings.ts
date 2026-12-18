@@ -22,6 +22,7 @@ export type DrawingTool =
     | 'channel' // 平行通道：兩點決定基準線，第三點決定平行線的價差
     | 'box' // 方框：兩個對角決定的矩形
     | 'fib' // 斐波那契回撤：兩點（起點＝1、終點＝0）間的比例價位
+    | 'vprofile' // 固定範圍分價量：兩個對角框出時間範圍，統計範圍內 K 棒的分價量
     | 'text'; // 文字註記：錨定在時間／價格上的文字框
 
 // 工具列分組。部位工具（第二期）還沒有工具，工具列不顯示空的組。
@@ -57,6 +58,7 @@ export const DRAWING_TOOL_DEFS: DrawingToolDef[] = [
     { tool: 'vertical', group: 'lines', label: '垂直線', hint: '標記時間點（點一下）', shortcut: 'V' },
     { tool: 'channel', group: 'lines', label: '平行通道', hint: '兩點畫基準線，第三點決定通道寬度', shortcut: 'P' },
     { tool: 'box', group: 'shapes', label: '方框', hint: '兩個對角決定的區域', shortcut: 'R' },
+    { tool: 'vprofile', group: 'shapes', label: '固定範圍分價量', hint: '框出一段 K 棒，統計這段的分價量與 POC', shortcut: 'G' },
     { tool: 'fib', group: 'fib', label: '斐波那契回撤', hint: '起點到終點的回撤比例價位', shortcut: 'F' },
     { tool: 'text', group: 'notes', label: '文字註記', hint: '點一下放置文字，雙擊可編輯', shortcut: 'N' },
     { tool: 'measure', group: 'measure', label: '價差量測', hint: '點兩下量點數、漲跌幅、K 棒數與時間（Esc 或點一下清除）', shortcut: 'M' },
@@ -219,6 +221,7 @@ export const TOOL_DEFAULT_COLORS: Record<DrawingThemeMode, Record<DrawingTool, s
         extended: '#9b87f5',
         channel: '#9b87f5',
         box: '#9aa3b5',
+        vprofile: '#ff922b',
         fib: '#3bc9db',
         text: '#b197fc',
     },
@@ -230,6 +233,7 @@ export const TOOL_DEFAULT_COLORS: Record<DrawingThemeMode, Record<DrawingTool, s
         extended: '#6741d9',
         channel: '#6741d9',
         box: '#6b7280',
+        vprofile: '#e8590c',
         fib: '#0c8599',
         text: '#7048e8',
     },

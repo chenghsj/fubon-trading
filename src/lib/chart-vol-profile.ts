@@ -165,6 +165,41 @@ export function visibleProfileBars(
     return out;
 }
 
+/** 固定範圍分價量的列數（與可見範圍分價量的「中」相同） */
+export const RANGE_PROFILE_ROWS = 24;
+
+/**
+ * 時間落在 [from, to]（含兩端、順序不拘）的 K 棒索引範圍；bars 依時間遞增。
+ * 沒有任何一根落在範圍內時回 null。
+ */
+export function barIndexRange(
+    bars: readonly { time: number }[],
+    from: number,
+    to: number,
+): { start: number; end: number } | null {
+    const lo = Math.min(from, to);
+    const hi = Math.max(from, to);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null;
+    // 第一根 time ≥ lo
+    let a = 0;
+    let b = bars.length;
+    while (a < b) {
+        const mid = (a + b) >> 1;
+        if (bars[mid]!.time < lo) a = mid + 1;
+        else b = mid;
+    }
+    const start = a;
+    // 第一根 time > hi
+    b = bars.length;
+    while (a < b) {
+        const mid = (a + b) >> 1;
+        if (bars[mid]!.time <= hi) a = mid + 1;
+        else b = mid;
+    }
+    const end = a - 1;
+    return end >= start ? { start, end } : null;
+}
+
 /** K 棒依時間遞增：二分搜尋該時間的 K 棒量 */
 export function volumeAtTime(bars: readonly { time: number; volume: number }[], time: number): number | undefined {
     let lo = 0;
