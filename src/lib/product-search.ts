@@ -193,16 +193,27 @@ export interface ProductQuery {
     wantsWarrants: boolean;
 }
 
+// 交易者常用的期貨簡稱：搜尋時換成商品名稱裡實際有的字（「臺」已正規化成「台」）。
+const FUTURE_NICKNAMES: Record<string, string> = { 微台: '微型台指', 小台: '小型台指', 大台: '台指' };
+// 「近月／次月」只描述月份，不在商品名稱裡；拿掉後比對商品，結果本來就把近月、次月排在最前。
+const MONTH_WORDS = /(?:近月|次月)/g;
+
 export function parseProductQuery(rawQuery: string): ProductQuery {
     const raw = normalizeStockSearchText(rawQuery);
+    const wantsMonth = /(?:近月|次月)/.test(raw);
+    let lookup = raw.replace(/(?:權證|warrant|期貨|個股期|future|選擇權|option)/gi, '').replace(MONTH_WORDS, '').replace(/期$/, '').trim();
+    // 只打「近月」時列出台指期家族（臺指、小台、微台）的近月與次月。
+    if (wantsMonth && !lookup) lookup = '台指';
+    const nickname = FUTURE_NICKNAMES[lookup];
+    if (nickname) lookup = nickname;
     return {
         raw,
-        lookup: raw.replace(/(?:權證|warrant|期貨|個股期|future|選擇權|option)/gi, '').replace(/期$/, '').trim() || raw,
+        lookup: lookup || raw,
         // Match the complete name before interpreting type words: an index such
         // as 臺指選擇權波動率指數 is not an option-contract query. Index codes use
         // the direct lookup, so a slow IND batch cannot hide them.
         exactIndex: indexSearchSuggestions(raw).some(row => normalizeStockSearchText(row.name) === raw),
-        wantsFutures: /(?:期貨|個股期|future)/i.test(raw) || /期$/.test(raw),
+        wantsFutures: /(?:期貨|個股期|future)/i.test(raw) || /期$/.test(raw) || wantsMonth || !!nickname,
         wantsOptions: /(?:選擇權|option)/i.test(raw),
         wantsWarrants: /(?:權證|warrant)/i.test(raw),
     };
