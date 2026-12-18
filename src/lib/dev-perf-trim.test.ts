@@ -27,12 +27,15 @@ describe('startDevPerfTrim', () => {
     it('真的會釋放累積的 measure 紀錄', async () => {
         vi.useRealTimers(); // fake timers 會連 performance 一起替換
         const stop = startDevPerfTrim(performance, 10);
-        for (let i = 0; i < 50; i += 1) performance.measure(`​Row${i}`);
-        expect(performance.getEntriesByType('measure').length).toBeGreaterThanOrEqual(50);
+        try {
+            for (let i = 0; i < 50; i += 1) performance.measure(`​Row${i}`);
+            expect(performance.getEntriesByType('measure').length).toBeGreaterThanOrEqual(50);
 
-        await new Promise(resolve => setTimeout(resolve, 30));
-        expect(performance.getEntriesByType('measure')).toHaveLength(0);
-        stop();
+            await new Promise(resolve => setTimeout(resolve, 30));
+            expect(performance.getEntriesByType('measure')).toHaveLength(0);
+        } finally {
+            stop();
+        }
     });
 
     it('沒有 User Timing API 時不排程也不丟錯', () => {
