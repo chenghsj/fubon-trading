@@ -204,7 +204,8 @@ import { createPriceFormatSync } from '../lib/chart-price-format';
 import { useTickBandsVersion } from '../lib/tick-bands';
 import { setChartCrosshairFree, useChartCrosshairFree } from '../lib/chart-price-prefs';
 import {
-    attachPanAutoScale, dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, setLogPriceRange, wheelZoomFactor, zoomLogPriceRange, zoomPriceRange,
+    attachPanAutoScale, dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, logZoomBase, setLogPriceRange, wheelZoomFactor, zoomLogPriceRange, zoomPriceRange,
+    type LogRangeMemo,
 } from '../lib/price-axis-zoom';
 import { createOhlcStore } from '../lib/ohlc-legend';
 import { HighLowLayer, type HighLowStyle } from '../lib/chart-highlow';
@@ -1041,6 +1042,8 @@ export function CandleChart({
         // 以游標價位為中心伸縮。其餘滾輪（含觸控板 ctrl＋滾輪的捏合）照舊縮放時間軸。
         const syncAuto = () => setPriceAutoScale(candles.priceScale().options().autoScale !== false);
         syncPriceAutoRef.current = syncAuto;
+        // 對數座標下上次滾輪設進去的精確區間（讀回值會被四捨五入，見 logZoomBase）
+        let logRangeMemo: LogRangeMemo | null = null;
         const onWheel = (e: WheelEvent) => {
             if (e.ctrlKey || e.metaKey || !e.deltaY) return;
             // 拖曳委託線／畫圖物件中（handleScale 已關）：不得改動價格軸
@@ -1061,11 +1064,20 @@ export function CandleChart({
             const factor = wheelZoomFactor(wheelDeltaPx(e.deltaY, e.deltaMode));
             // 對數座標：在對數空間伸縮，且 setVisibleRange 吃的是內部對數座標（見 setLogPriceRange）
             const log = priceScaleLogRef.current;
-            const next = log ? zoomLogPriceRange(range, anchor, factor, minSpan) : zoomPriceRange(range, anchor, factor, minSpan);
+            const next = log
+                ? zoomLogPriceRange(logZoomBase(range, logRangeMemo, minSpan / 8), anchor, factor, minSpan)
+                : zoomPriceRange(range, anchor, factor, minSpan);
             if (!next) return;
             scale.setAutoScale(false);
-            if (!log) scale.setVisibleRange(next);
-            else if (!setLogPriceRange(scale, next)) scale.setAutoScale(true);
+            logRangeMemo = null;
+            if (!log) {
+                scale.setVisibleRange(next);
+            } else if (setLogPriceRange(scale, next)) {
+                const read = scale.getVisibleRange();
+                if (read) logRangeMemo = { exact: next, read };
+            } else {
+                scale.setAutoScale(true);
+            }
             syncAuto();
         };
         // 拖曳價格軸／雙擊價格軸復原由圖表本身處理，事後讀回狀態。

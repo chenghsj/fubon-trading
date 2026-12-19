@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, PanAutoScaleTracker, setLogPriceRange,
+    dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, logZoomBase, PanAutoScaleTracker, setLogPriceRange,
     wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomLogPriceRange, zoomPriceRange,
 } from './price-axis-zoom';
 
@@ -216,5 +216,27 @@ describe('setLogPriceRange', () => {
         expect(setLogPriceRange(scale, { from: 0, to: 10 })).toBe(false);
         expect(scale.getVisibleRange()).toBeNull();
         expect(setLogPriceRange({ setVisibleRange: () => {}, getVisibleRange: () => null }, { from: 1, to: 2 })).toBe(false);
+    });
+});
+
+describe('logZoomBase', () => {
+    it('讀回值與上次設完時一樣：沿用精確區間，小幅滾動才累積得起來', () => {
+        const memo = { exact: { from: 19849.58, to: 20150.42 }, read: { from: 19850, to: 20150 } };
+        expect(logZoomBase({ from: 19850, to: 20150 }, memo, 0.5)).toBe(memo.exact);
+        // 連續小幅拉遠：每次都從精確值出發，區間持續變寬（不被四捨五入吃掉）
+        let exact = { from: 19850, to: 20150 };
+        const round = (r: { from: number; to: number }) => ({ from: Math.round(r.from), to: Math.round(r.to) });
+        for (let i = 0; i < 20; i++) {
+            const base = logZoomBase(round(exact), { exact, read: round(exact) }, 0.5);
+            exact = zoomLogPriceRange(base, 20000, 1.0028)!;
+        }
+        expect(exact.to - exact.from).toBeGreaterThan(315);
+    });
+
+    it('價格軸被別的操作動過：改用讀回值；下緣被捨成 0 時墊到 floor', () => {
+        const memo = { exact: { from: 100.2, to: 200.4 }, read: { from: 100, to: 200 } };
+        expect(logZoomBase({ from: 110, to: 210 }, memo, 0.5)).toEqual({ from: 110, to: 210 });
+        expect(logZoomBase({ from: 0, to: 3 }, null, 0.05)).toEqual({ from: 0.05, to: 3 });
+        expect(zoomLogPriceRange(logZoomBase({ from: 0, to: 3 }, null, 0.05), 1, 0.8)).not.toBeNull();
     });
 });

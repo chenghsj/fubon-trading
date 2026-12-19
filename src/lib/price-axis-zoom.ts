@@ -89,6 +89,24 @@ export function setLogPriceRange(scale: LogPriceScale, range: PriceRange): boole
     return true;
 }
 
+/** 上一次在對數座標下設進去的精確區間，與當時讀回（已四捨五入）的區間。 */
+export interface LogRangeMemo { exact: PriceRange; read: PriceRange }
+
+/**
+ * 對數座標下這一下滾輪要拿來伸縮的基準區間。
+ *
+ * 對數模式的 getVisibleRange 會把價格四捨五入到最小跳動：直接拿它當基準，小幅滾動
+ * （觸控板）每次都被捨掉而累積不起來，下緣也可能被捨成 0 而無法取對數。所以讀回值
+ * 與上次設完時讀到的一樣（沒有別的東西動過價格軸）就沿用上次的精確區間；否則用
+ * 讀回值，並把非正的下緣墊到 floor（半個跳動）。
+ */
+export function logZoomBase(read: PriceRange, memo: LogRangeMemo | null, floor: number): PriceRange {
+    if (memo && memo.read.from === read.from && memo.read.to === read.to) return memo.exact;
+    const lo = Math.min(read.from, read.to);
+    const hi = Math.max(read.from, read.to);
+    return { from: lo > 0 ? lo : Math.min(floor, hi / 2), to: hi };
+}
+
 export interface WheelLike {
     clientX: number; clientY: number; deltaY: number;
     altKey: boolean; ctrlKey: boolean; metaKey: boolean;
