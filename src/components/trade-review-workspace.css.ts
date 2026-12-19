@@ -29,6 +29,27 @@ export const safetyBanner = styleVariants({
     },
 });
 
+export const costToggle = style({
+    selectors: {
+        '&&': {
+            width: '100%',
+            justifyContent: 'flex-start',
+            gap: '6px',
+            minWidth: 0,
+        },
+    },
+});
+
+export const costSummary = style({
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    fontFamily: vars.font.mono,
+    fontSize: '0.68rem',
+    color: vars.color.mutedForeground,
+});
+
 export const dateInput = style({
     height: '1.75rem',
     padding: '0 6px',

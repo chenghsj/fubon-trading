@@ -339,6 +339,30 @@ describe('TradeReviewWorkspace', () => {
         expect(screen.getByTestId('trade-review-verdict')).toBeDefined();
     });
 
+    it('keeps the fee and tax settings collapsed behind a summary until expanded, and remembers the choice', async () => {
+        const user = userEvent.setup();
+        const view = render(<TradeReviewWorkspace active />);
+        await screen.findByTestId('trade-review-kpis');
+
+        const toggle = screen.getByRole('button', { name: /手續費／期交稅/ });
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        expect(toggle.textContent).toMatch(/臺指 \d+.* · 稅 [\d.]+%/);
+        expect(screen.queryByLabelText(/臺指手續費/)).toBeNull();
+
+        await user.click(toggle);
+        expect(toggle.getAttribute('aria-expanded')).toBe('true');
+        expect(screen.getByLabelText(/臺指手續費/)).toBeDefined();
+        expect(screen.getByLabelText(/期交稅率/)).toBeDefined();
+
+        // 重新開啟面板時沿用上次的展開狀態
+        view.unmount();
+        render(<TradeReviewWorkspace active />);
+        await screen.findByTestId('trade-review-kpis');
+        expect(screen.getByLabelText(/臺指手續費/)).toBeDefined();
+        await user.click(screen.getByRole('button', { name: /手續費／期交稅/ }));
+        expect(screen.queryByLabelText(/臺指手續費/)).toBeNull();
+    });
+
     it('asks follow-up questions about a saved review and keeps the thread', async () => {
         const user = userEvent.setup();
         const answered: TradeReviewResponse = {

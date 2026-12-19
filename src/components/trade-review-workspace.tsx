@@ -23,7 +23,7 @@ import { Input } from '@/components/ui/input';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
 import { AiProviderOptions } from './ai-provider-options';
 import { FuturesCostFields } from './futures-cost-fields';
-import { useTradeReviewCost } from '../lib/costs';
+import { reviewFee, reviewTaxRate, useCostSettings, useTradeReviewCost } from '../lib/costs';
 import { TerminalDialog } from './terminal-dialog';
 import { TradeReviewFollowUps } from './trade-review-followups';
 import { cn } from '@/lib/utils';
@@ -597,6 +597,21 @@ function clampRangeEnd(start: string, end: string): string {
     return end > latest ? latest : end;
 }
 
+const COST_OPEN_KEY = 'fubon.tradeReview.costOpen.v1';
+
+function readCostOpen(): boolean {
+    try { return localStorage.getItem(COST_OPEN_KEY) === '1'; } catch { return false; }
+}
+
+function writeCostOpen(open: boolean): void {
+    try { localStorage.setItem(COST_OPEN_KEY, open ? '1' : '0'); } catch { /* 無法保存時只影響下次開啟的預設 */ }
+}
+
+// 費率摘要：去掉浮點雜訊，不補多餘的 0
+function fmtCost(value: number): string {
+    return String(Number(value.toFixed(4)));
+}
+
 function hasSnapshotActivity(snapshot: DailyTradeSnapshot | null): boolean {
     if (!snapshot) return false;
     return (
@@ -631,6 +646,17 @@ export function TradeReviewView({
     const [showHistory, setShowHistory] = useState(false);
     const [copied, setCopied] = useState(false);
     const [showReportModal, setShowReportModal] = useState(false);
+    // 費稅設定很少改又佔版面：預設收合，只顯示目前費率摘要；展開狀態記在本機
+    const [showCost, setShowCost] = useState(() => readCostOpen());
+    const costSettings = useCostSettings();
+    const costSummary = [
+        `臺指 ${fmtCost(reviewFee('TXF', costSettings).perSide * 2)}`,
+        `小台 ${fmtCost(reviewFee('MXF', costSettings).perSide * 2)}`,
+        `微台 ${fmtCost(reviewFee('TMF', costSettings).perSide * 2)}`,
+        `股期 ${fmtCost(reviewFee('STOCK_FUT', costSettings).perSide * 2)}`,
+        `其他 ${fmtCost(reviewFee('OTHER_FUT', costSettings).perSide * 2)}`,
+        `稅 ${fmtCost(reviewTaxRate(costSettings) * 100)}%`,
+    ].join(' · ');
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => () => {
@@ -1120,7 +1146,27 @@ privMoney ? (
                     </div>
                 </div>
 
-                {source === 'broker' && <FuturesCostFields className={styles.costFields} />}
+                {source === 'broker' && (
+                    <div>
+                        <Button
+                            size="compact"
+                            variant="ghost"
+                            className={styles.costToggle}
+                            aria-expanded={showCost}
+                            title="手續費（元／口，來回）與期交稅率，用於估算配對損益"
+                            onClick={() => {
+                                const next = !showCost;
+                                setShowCost(next);
+                                writeCostOpen(next);
+                            }}
+                        >
+                            {showCost ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                            <span>手續費／期交稅</span>
+                            {!showCost && <span className={styles.costSummary}>{costSummary}</span>}
+                        </Button>
+                        {showCost && <FuturesCostFields className={styles.costFields} />}
+                    </div>
+                )}
 
                 <div className={dialogStyles.promptRow}>
                     <Input
