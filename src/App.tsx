@@ -342,6 +342,10 @@ function BlockBody({
                         onShowPivotChange={(show) =>
                             onSessionConfigChange(block.id, { chartPivot: show ? true : undefined })
                         }
+                        logScale={block.chartLogScale === true}
+                        onLogScaleChange={(log) =>
+                            onSessionConfigChange(block.id, { chartLogScale: log ? true : undefined })
+                        }
                     />
                 </>
             ) : (

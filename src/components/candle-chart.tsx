@@ -32,6 +32,7 @@ import {
     LineSeries,
     LineStyle,
     LineType,
+    PriceScaleMode,
     TickMarkType,
     type IChartApi,
     type IPriceLine,
@@ -285,6 +286,8 @@ export function CandleChart({
     onShowVolProfileChange,
     showPivot: showPivotProp,
     onShowPivotChange,
+    logScale: logScaleProp,
+    onLogScaleChange,
 }: {
     panelId?: string;
     contract: ContractBase;
@@ -316,6 +319,9 @@ export function CandleChart({
     // 三關價（前一交易日高低點推算的上關／中關／下關）：存法同 K 棒讀值。缺省 = 隱藏
     showPivot?: boolean;
     onShowPivotChange?: (show: boolean) => void;
+    // 價格座標用對數：存法同 K 棒讀值。缺省 = 線性
+    logScale?: boolean;
+    onLogScaleChange?: (log: boolean) => void;
 }) {
     const hostRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
@@ -373,6 +379,14 @@ export function CandleChart({
         setLocalShowPivot(!showPivot);
         onShowPivotChange?.(!showPivot);
     };
+    const [localLogScale, setLocalLogScale] = useState(logScaleProp ?? false);
+    const logScale = onLogScaleChange ? logScaleProp === true : localLogScale;
+    const toggleLogScale = () => {
+        setLocalLogScale(!logScale);
+        onLogScaleChange?.(!logScale);
+    };
+    // 主圖價格軸目前是否為對數（組合商品一律線性）；給事件處理與視窗還原讀
+    const priceScaleLogRef = useRef(false);
     // A view choice, like a manual price-axis zoom: keep it local to this chart.
     // Far-away overlays stay outside the candle-focused view until requested.
     const [includeIndicatorsInScale, setIncludeIndicatorsInScale] = useState(false);
@@ -1020,6 +1034,9 @@ export function CandleChart({
             if (!pane) return;
             const rect = pane.getBoundingClientRect();
             if (!isPriceZoomWheel(e, rect, chart.priceScale('right').width())) return;
+            // 對數座標下不攔：lightweight-charts 5.2 的 setVisibleRange 在對數模式把數值直接當成
+            // 內部對數座標（getVisibleRange 卻回價格），照價格設定會把畫面縮壞。改拖曳價格軸縮放
+            if (priceScaleLogRef.current) return;
             const scale = candles.priceScale();
             const range = scale.getVisibleRange();
             if (!range) return;
@@ -1159,6 +1176,25 @@ export function CandleChart({
         [contract],
     );
 
+    // 價格座標模式：只改主圖右側價格軸；均線等疊在主圖的指標與畫圖都用同一個軸換算，
+    // 成交量與副圖指標各有自己的軸不受影響。組合商品的價差可能是負的，對數軸畫不出來，一律線性
+    const priceScaleLog = logScale && !isCombo;
+    priceScaleLogRef.current = priceScaleLog;
+    const appliedLogRef = useRef(false);
+    useEffect(() => {
+        const scale = chartRef.current?.priceScale('right');
+        if (!scale) return;
+        const switched = appliedLogRef.current !== priceScaleLog;
+        appliedLogRef.current = priceScaleLog;
+        scale.applyOptions({
+            mode: priceScaleLog ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+            // 切換時一併打開自動縮放：手動縮放過價格軸後切換，會用舊的價格範圍換算，K 棒可能跑出畫面。
+            // 沒切換（剛掛上、仍是線性）不動，免得蓋掉還原中的手動縮放
+            ...(switched ? { autoScale: true } : {}),
+        });
+        if (switched) syncPriceAutoRef.current();
+    }, [priceScaleLog]);
+
     // 最高／最低標記：顯示開關、主題配色、價格小數位（與 K 棒讀值一致）
     useEffect(() => {
         highLowRef.current?.setStyle({
@@ -1239,7 +1275,8 @@ export function CandleChart({
                     span: range.to - range.from,
                     padding: Math.max(0, offset),
                     rightTime: offset >= 0 ? null : logicalToTime(bars.map(b => b.time), drawn.minutes * 60, range.to),
-                    prices: price?.options().autoScale === false ? price.getVisibleRange() : null,
+                    // 對數座標下不記手動價格範圍（setVisibleRange 在對數模式不能照價格還原，見滾輪縮放處）
+                    prices: price?.options().autoScale === false && !priceScaleLogRef.current ? price.getVisibleRange() : null,
                 };
             }
         }
@@ -1401,7 +1438,7 @@ export function CandleChart({
                 const to = viewport.rightTime == null ? last + viewport.padding :
                     Math.max(0, Math.min(last, timeToLogical(bars.map(b => b.time), tf.minutes * 60, viewport.rightTime)));
                 timeScale?.setVisibleLogicalRange({ from: to - viewport.span, to });
-                if (viewport.prices) priceScale?.setVisibleRange(viewport.prices);
+                if (viewport.prices && !priceScaleLogRef.current) priceScale?.setVisibleRange(viewport.prices);
                 syncPriceAutoRef.current();
             } else if (!sameView) {
                 // Avoid an animation that can keep running into a later switch.
@@ -2021,6 +2058,15 @@ export function CandleChart({
         } catch {
             // pane API differences must never take the chart down
         }
+        // 對數座標只給主圖：lightweight-charts 會把主圖 right 軸的設定當成之後新建
+        // pane 的預設，副圖重建後明確設回線性
+        try {
+            for (let i = chart.panes().length - 1; i >= 1; i--) {
+                chart.priceScale('right', i).applyOptions({ mode: PriceScaleMode.Normal });
+            }
+        } catch {
+            // pane API differences must never take the chart down
+        }
         paneAssignRef.current = paneAssign;
         // Reserve an opaque information strip above each pane's data. The
         // inset is a pixel margin read on every autoscale pass, so it follows
@@ -2605,6 +2651,19 @@ export function CandleChart({
                 >
                     三關
                 </Button>
+                {!isCombo && (
+                    <Button size="compact" variant="ghost"
+                        className={styles.iconBtnToggle[logScale ? 'on' : 'off']}
+                        onClick={toggleLogScale}
+                        title={logScale
+                            ? '價格座標：對數（同樣的漲跌幅同樣高）— 點擊切回線性'
+                            : '價格座標：線性 — 點擊切換對數（同樣的漲跌幅同樣高，適合看長期走勢）'}
+                        aria-label='對數座標'
+                        aria-pressed={logScale}
+                    >
+                        對數
+                    </Button>
+                )}
                 <Button size="compact" variant="ghost"
                     className={styles.iconBtnToggle[gridStyle === 'none' ? 'off' : 'on']}
                     onClick={() => setChartGridStyle(nextChartGridStyle(gridStyle))}
