@@ -8,7 +8,7 @@
 import { useSyncExternalStore } from 'react';
 
 export const CHART_HOVER_PRICE_KEY = 'sj-pro-chart-hover-price';
-// 十字線自由移動（#422）：開啟＝橫線與價格標籤停在游標所在價位（Normal）；
+// 十字線自由移動（#422；開關在 K 線工具列，所有圖共用）：開啟＝橫線與價格標籤停在游標所在價位（Normal）；
 // 關閉（預設）＝維持 lightweight-charts 的 Magnet，吸到 K 棒收盤價
 export const CHART_CROSSHAIR_FREE_KEY = 'sj-pro-chart-crosshair-free';
 

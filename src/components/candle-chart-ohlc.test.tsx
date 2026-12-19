@@ -38,6 +38,7 @@ vi.mock('../lib/chart-history', () => ({
 }));
 
 import { CandleChart } from './candle-chart';
+import { getChartCrosshairFree } from '../lib/chart-price-prefs';
 import { newInstance, saveInstances } from '../lib/indicator-defs';
 
 const fut = { code: 'TXFR1', security_type: 'FUT', exchange: 'TAIFEX', target_code: 'TXFJ6', tick: 1 } as any;
@@ -511,6 +512,25 @@ describe('CandleChart K 棒讀值（#240）', () => {
         await flush();
         expect(pv(r).props.disabled).toBe(true);
         expect(pv(r).props['aria-pressed']).toBe(false);
+    });
+
+    it('十字線自由移動：工具列開關寫入共用偏好，另一張圖跟著變', async () => {
+        setNow('2026-10-08T09:16:00');
+        fetchMock.mockResolvedValue(DATA);
+        const btn = (r: ReactTestRenderer) =>
+            r.root.findAll((n) => n.type === 'button' && n.props['aria-label'] === '十字線自由移動')[0]!;
+        const a = mount({ contract: fut });
+        const b = mount({ contract: stk });
+        await flush();
+        expect(btn(a).props['aria-pressed']).toBe(false);
+        expect(btn(a).props.title).toContain('吸附 K 棒收盤價');
+        act(() => btn(a).props.onClick());
+        expect(getChartCrosshairFree()).toBe(true);
+        expect(btn(a).props['aria-pressed']).toBe(true);
+        expect(btn(b).props['aria-pressed']).toBe(true);
+        act(() => btn(b).props.onClick());
+        expect(getChartCrosshairFree()).toBe(false);
+        expect(btn(a).props['aria-pressed']).toBe(false);
     });
 
     it('對數座標：工具列開關跟面板設定、套到主圖右側價格軸；彈出視窗在元件內切換；組合商品不給', async () => {

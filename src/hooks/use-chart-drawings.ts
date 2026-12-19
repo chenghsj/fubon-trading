@@ -309,7 +309,7 @@ export function useChartDrawings(opts: {
     pnlPerPoint?: number | null;
     // 圖表背景色：畫圖標籤的描邊（halo）用
     chartBackground?: string;
-    // 沒在畫圖時的十字線模式（#422 設定「十字線自由移動」）；缺省＝不改圖表原本的模式
+    // 沒在畫圖時的十字線模式（#422 K 線工具列「十字線自由移動」）；缺省＝不改圖表原本的模式
     crosshairMode?: CrosshairMode;
 }): ChartDrawingsApi {
     const { contract, hostRef, chartRef, seriesRef, getTimes, tradeArmed } = opts;
@@ -541,7 +541,7 @@ export function useChartDrawings(opts: {
     }, [syncCrosshairMode]);
 
     // 工具武裝／收起、量測開始／結束（含 Esc、交易模式接手）都要同步十字線模式；
-    // 設定「十字線自由移動」切換（含其他視窗改的）也要同步
+    // 「十字線自由移動」切換（含其他視窗改的）也要同步
     useEffect(syncCrosshairMode, [syncCrosshairMode, tool, measuring, tradeArmed, opts.crosshairMode]);
 
     // 資料／選取變動時重繪；draft 變動時由事件處理器自己呼叫 pushState

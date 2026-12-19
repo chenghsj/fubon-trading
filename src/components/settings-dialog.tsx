@@ -77,9 +77,7 @@ import {
     type LimitStyle,
 } from '../lib/limit-style-prefs';
 import {
-    setChartCrosshairFree,
     setChartHoverPricePick,
-    useChartCrosshairFree,
     useChartHoverPricePick,
 } from '../lib/chart-price-prefs';
 import {
@@ -439,7 +437,6 @@ export function AccountsSection() {
 export function RiskSection() {
     const risk = useRiskSettings();
     const hoverPricePick = useChartHoverPricePick();
-    const crosshairFree = useChartCrosshairFree();
     const dailyPnl = getDailyPnl();
     // 金額遮蔽也要蓋住這裡的損益估算 — 隱私開關不該在設定 dialog 裡漏底
     const privMoney = usePrivacyMoney();
@@ -556,23 +553,6 @@ export function RiskSection() {
             </Field>
             <span className={hud.emptyHint}>
                 {'預設關閉，避免游標掃過圖表時改寫已填好的委託價；關閉時仍可點擊 K 線圖或五檔帶價。'}
-            </span>
-            <Field orientation="horizontal" className={hud.switchRow}>
-                <span
-                    className={hud.switchLabel}
-                    title='K 線圖十字線的橫線與價格標籤停在游標所在價位，不吸到 K 棒收盤價'
-                >
-                    十字線自由移動
-                </span>
-                <Switch
-                    aria-label={'十字線自由移動'}
-                    checked={crosshairFree}
-                    title={crosshairFree ? '關閉十字線自由移動（橫線吸到 K 棒收盤價）' : '啟用十字線自由移動'}
-                    onCheckedChange={() => setChartCrosshairFree(!crosshairFree)}
-                />
-            </Field>
-            <span className={hud.emptyHint}>
-                {'預設關閉：十字線橫線吸到 K 棒收盤價。開啟後停在游標所在價位，價格標籤依跳動點顯示，就是點下去帶入的價格。'}
             </span>
             <span className={hud.settingLabel}>快捷鍵 Hotkeys</span>
             <Field orientation="horizontal" className={hud.switchRow}>
