@@ -29,25 +29,11 @@ export const safetyBanner = styleVariants({
     },
 });
 
-export const costToggle = style({
+// 交易檢討的控制區列數多：各列之間用同一個間距，換行的列也一樣，不會有的擠有的鬆
+export const reviewControls = style({
     selectors: {
-        '&&': {
-            width: '100%',
-            justifyContent: 'flex-start',
-            gap: '6px',
-            minWidth: 0,
-        },
+        '&&': { gap: vars.space.sm },
     },
-});
-
-export const costSummary = style({
-    minWidth: 0,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-    fontFamily: vars.font.mono,
-    fontSize: '0.68rem',
-    color: vars.color.mutedForeground,
 });
 
 export const dateInput = style({

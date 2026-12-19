@@ -93,6 +93,11 @@ it('配對損益帶入費稅設定，改手續費後自動重查', async () => {
     render(<FubonAccountQuery tab={4} />);
     await waitFor(() => expect(queryNative).toHaveBeenCalledTimes(1), { timeout: 2000 });
     expect(queryNative.mock.calls[0]![0]).toMatchObject({ fee_micro_per_lot: 28, fee_stock_per_lot: 40, fee_per_lot: 28, tax_rate_pct: 0.002 });
+    // 費稅欄位預設收合，只顯示目前費率摘要；展開後才能改
+    expect(screen.queryByLabelText('股期手續費（元／口，來回）')).toBeNull();
+    const toggle = screen.getByRole('button', { name: /手續費／期交稅/ });
+    expect(toggle.textContent).toContain('股期 40');
+    fireEvent.click(toggle);
     const fee = screen.getByLabelText('股期手續費（元／口，來回）');
     fireEvent.change(fee, { target: { value: '36' } });
     fireEvent.blur(fee);
