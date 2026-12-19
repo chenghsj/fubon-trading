@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TradeReviewWorkspace } from './trade-review-workspace';
@@ -422,6 +422,55 @@ describe('TradeReviewWorkspace', () => {
         expect(screen.queryByTestId('trade-review-kpis')).toBeNull();
         expect(screen.queryByTestId('trade-review-verdict')).toBeNull();
         expect(JSON.parse(localStorage.getItem('fubon.chartAi.prefs.v1')!).provider).toBe(cliId);
+    });
+
+    it('defaults to today and reviews a date range once the start date is moved back', async () => {
+        const user = userEvent.setup();
+        mocks.fetchDailySummary.mockImplementation(async (payload: { date: string; start_date?: string }) => ({
+            ...snapshotFixture,
+            date: payload.date,
+            start_date: payload.start_date ?? payload.date,
+        }));
+        render(<TradeReviewWorkspace active />);
+        await screen.findByTestId('trade-review-kpis');
+
+        const start = screen.getByLabelText('起始日期') as HTMLInputElement;
+        const end = screen.getByLabelText('結束日期') as HTMLInputElement;
+        const today = end.value;
+        expect(start.value).toBe(today);
+        expect(mocks.fetchDailySummary.mock.calls.at(-1)![0]).not.toHaveProperty('start_date');
+
+        const shift = (day: string, days: number) => {
+            const d = new Date(`${day}T00:00:00Z`);
+            d.setUTCDate(d.getUTCDate() + days);
+            return d.toISOString().slice(0, 10);
+        };
+        const weekAgo = shift(today, -6);
+        fireEvent.change(start, { target: { value: weekAgo } });
+        await waitFor(() => expect(mocks.fetchDailySummary.mock.calls.at(-1)![0]).toMatchObject({
+            date: today,
+            start_date: weekAgo,
+        }));
+        expect(await screen.findByText(new RegExp(`${weekAgo} ~ ${today} · `))).toBeDefined();
+
+        await screen.findByTestId('trade-review-kpis');
+        await user.click(screen.getByRole('button', { name: '開始 AI 檢討' }));
+        await waitFor(() => expect(mocks.requestReview.mock.calls.at(-1)![0]).toMatchObject({
+            date: today,
+            start_date: weekAgo,
+        }));
+
+        // 迄日早於起日：起日跟著拉到同一天，回到單日
+        const earlier = shift(weekAgo, -3);
+        fireEvent.change(end, { target: { value: earlier } });
+        await waitFor(() => expect(start.value).toBe(earlier));
+        await waitFor(() => expect(mocks.fetchDailySummary.mock.calls.at(-1)![0].date).toBe(earlier));
+        expect(mocks.fetchDailySummary.mock.calls.at(-1)![0]).not.toHaveProperty('start_date');
+
+        // 期間超過 31 天：迄日拉近到上限
+        fireEvent.change(end, { target: { value: today } });
+        fireEvent.change(start, { target: { value: shift(today, -60) } });
+        await waitFor(() => expect(end.value).toBe(shift(today, -30)));
     });
 
     it('writes an engine change back to the agent settings shared with chart analysis', async () => {

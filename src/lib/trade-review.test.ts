@@ -4,6 +4,7 @@ import {
     fillPositionTitle,
     deleteTradeReview,
     formatTradeReviewForCopy,
+    tradeReviewPeriodLabel,
     type TradeReviewResponse,
 } from './trade-review';
 
@@ -13,6 +14,12 @@ afterEach(() => {
 });
 
 describe('trade-review client helpers', () => {
+    it('labels a single day by its date and a range by both ends', () => {
+        expect(tradeReviewPeriodLabel({ date: '2026-12-14' })).toBe('2026-12-14');
+        expect(tradeReviewPeriodLabel({ date: '2026-12-14', start_date: '2026-12-14' })).toBe('2026-12-14');
+        expect(tradeReviewPeriodLabel({ date: '2026-12-14', start_date: '2026-12-10' })).toBe('2026-12-10 ~ 2026-12-14');
+    });
+
     it('sends Content-Type: application/json on deleteTradeReview', async () => {
         const fetchMock = vi.fn().mockResolvedValue(
             new Response(JSON.stringify({ deleted: true, id: 'rev_123456' }), {

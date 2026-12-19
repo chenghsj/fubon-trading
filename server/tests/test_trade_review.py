@@ -474,6 +474,55 @@ def test_paper_mode_reads_real_broker_readonly_with_sdk_constants_and_partial_wa
     write_guard.assert_not_called()
 
 
+def test_broker_date_range_reads_the_whole_period_in_one_query_per_section(monkeypatch, tmp_path):
+    broker, _ = _build_paper_broker_with_readonly_sdk(monkeypatch)
+    analyzer = ChartAnalyzer(binary_finder=lambda _n, _e: None)
+    service = TradeReviewService(broker, analyzer, TradeReviewStore(ResearchStore(tmp_path / "r.db")), clock=lambda: NOW_AT)
+
+    snap = service.daily_summary(
+        DailyTradeSummaryRequest(source="broker", start_date=date(2026, 12, 10), include_market_context=False)
+    )
+    assert (snap["start_date"], snap["date"]) == ("2026-12-10", "2026-12-14")
+
+    sdk = broker.sdk
+    fut_ranges = {call.args[2:] for call in sdk.futopt.filled_history.call_args_list}
+    assert ("20261210", "20261214") in fut_ranges  # 日盤：整段期間一次查
+    assert ("20261209", "20261214") in fut_ranges  # 夜盤：往前多一天，接午夜後的成交
+    assert sdk.futopt_accounting.close_position_record.call_args.args[1:] == ("20261210", "20261214")
+    assert sdk.stock.filled_history.call_args.args[1:] == ("20261210", "20261214")
+    # 當日委託只有今天，前幾天的另外從委託歷史補
+    assert sdk.futopt.order_history.call_args.args[1:] == ("20261213", "20261213")
+    assert sdk.stock.order_history.call_args.args[1:] == ("20261210", "20261213")
+    assert any("2026-12-13 之前僅查詢成交與平倉紀錄" in w for w in snap["warnings"])
+
+    # 12/14 的成交照樣列入；券商權益裡的已實現損益只有今天，不當成整段期間的數字
+    m = snap["metrics"]
+    assert m["fill_count"] == 3 and m["round_trip_count"] == 1
+    assert m["estimated_intraday_gross_pnl"] == 500.0
+    single = service.daily_summary(DailyTradeSummaryRequest(source="broker", include_market_context=False))
+    assert single["start_date"] == "2026-12-14"
+    assert single["metrics"]["authoritative_realized_pnl"] == 500.0
+    assert m["authoritative_realized_pnl"] != 500.0 or m["authoritative_realized_pnl"] is None
+
+    prompt = build_trade_review_prompt(snap)[1]
+    assert "交易期間：2026-12-10 ~ 2026-12-14" in prompt and "【期間關鍵數據" in prompt
+    assert "交易日期：2026-12-14" in build_trade_review_prompt(single)[1]
+
+
+@pytest.mark.parametrize(
+    ("start", "message"),
+    [(date(2026, 12, 15), "起日不可晚於迄日"), (date(2026, 11, 13), "一次最多檢討 31 天")],
+)
+def test_date_range_bounds_are_rejected(tmp_path, start, message):
+    broker = Broker(Config(mode="demo"))
+    service = TradeReviewService(
+        broker, ChartAnalyzer(binary_finder=lambda _n, _e: None), TradeReviewStore(ResearchStore(tmp_path / "r.db")),
+        clock=lambda: NOW_AT,
+    )
+    with pytest.raises(ValueError, match=message):
+        service.daily_summary(DailyTradeSummaryRequest(source="paper", start_date=start))
+
+
 def test_rate_limit_retry_once_and_past_date_omits_live_positions(monkeypatch, tmp_path):
     broker, _ = _build_paper_broker_with_readonly_sdk(monkeypatch)
     sleeps: list[float] = []
@@ -577,6 +626,23 @@ def test_paper_source_reads_local_paper_book_and_fifo_metrics(tmp_path):
     assert m["total_fee"] == 80.0
     assert m["total_tax"] == 20.0
     assert m["authoritative_realized_pnl"] == 100.0  # 200 gross - 80 fee - 20 tax
+
+    # 把第二段來回搬到前一個交易日：單日只剩一段，12/11–12/14 兩段都在
+    earlier = datetime(2026, 12, 11, 9, 30, tzinfo=TAIPEI)
+    for key, at in (("p3", earlier), ("p4", earlier.replace(minute=40))):
+        row = broker.paper.orders[key]
+        row["status"]["order_ts"] = row["status"]["deals"][0]["ts"] = at.timestamp()
+        row["paper"]["day"] = row["paper"]["filledDay"] = "2026-12-11"
+    one_day = service.daily_summary(DailyTradeSummaryRequest(source="paper", include_market_context=False, refresh=True))
+    assert one_day["metrics"]["round_trip_count"] == 1 and one_day["metrics"]["fill_count"] == 2
+    ranged = service.daily_summary(
+        DailyTradeSummaryRequest(source="paper", include_market_context=False, start_date=date(2026, 12, 11))
+    )
+    rm = ranged["metrics"]
+    assert (ranged["start_date"], ranged["date"]) == ("2026-12-11", "2026-12-14")
+    assert rm["fill_count"] == 4 and rm["round_trip_count"] == 2 and rm["order_count"] == 4
+    assert [f["date"] for f in ranged["fills"]] == ["2026-12-11", "2026-12-11", "2026-12-14", "2026-12-14"]
+    assert rm["win_count"] == 1 and rm["loss_count"] == 1
 
 
 def test_ai_review_execution_persistence_empty_guard_and_http_security(monkeypatch, tmp_path):

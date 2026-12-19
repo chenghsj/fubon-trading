@@ -219,8 +219,18 @@ export interface DailyMarketContext {
     multiplier: number | null;
 }
 
+// 檢討期間：單日回傳日期，多日回傳「起 ~ 迄」。date 是迄日；舊紀錄沒有 start_date，視為單日
+export function tradeReviewPeriodLabel(value: { date: string; start_date?: string | null }): string {
+    const start = value.start_date || value.date;
+    return start === value.date ? value.date : `${start} ~ ${value.date}`;
+}
+
+export const TRADE_REVIEW_MAX_RANGE_DAYS = 31;
+
 export interface DailyTradeSnapshot {
     date: string;
+    // 檢討多日時的起日；單日時等於 date（舊版後端沒有這欄）
+    start_date?: string;
     is_today: boolean;
     source: TradeSource;
     mode: string;
@@ -266,6 +276,7 @@ export interface TradeReviewStructured {
 export interface TradeReviewResponse {
     id: string;
     date: string;
+    start_date?: string;
     source: TradeSource;
     mode: string;
     read_only?: boolean;
@@ -309,6 +320,8 @@ export interface TradeReviewFollowUpPayload {
 
 export interface DailyTradeSummaryRequestPayload {
     date?: string;
+    // 檢討一段日期時的起日；不帶就是只看 date 那一天
+    start_date?: string;
     source: TradeSource;
     account?: NativeAccountSelector | null;
     include_market_context: boolean;
@@ -322,6 +335,8 @@ export interface DailyTradeSummaryRequestPayload {
 
 export interface TradeReviewRequestPayload {
     date?: string;
+    // 檢討一段日期時的起日；不帶就是只看 date 那一天
+    start_date?: string;
     source: TradeSource;
     account?: NativeAccountSelector | null;
     include_market_context: boolean;
@@ -426,7 +441,7 @@ export async function deleteTradeReview(
 export function formatTradeReviewForCopy(result: TradeReviewResponse): string {
     const lines: string[] = [];
     const sourceText = result.source === 'broker' ? '富邦真實交易（唯讀）' : 'Paper 模擬帳簿';
-    lines.push(`# ${result.date} 交易檢討（${sourceText} · ${result.account_scope}）`);
+    lines.push(`# ${tradeReviewPeriodLabel(result)} 交易檢討（${sourceText} · ${result.account_scope}）`);
     const r = result.review;
     if (r) {
         if (r.grade) lines.push(`- 評等：${r.grade}`);

@@ -52,6 +52,8 @@ import {
     requestTradeReview,
     TRADE_REVIEW_FOCUS_OPTIONS,
     type DailyTradeSnapshot,
+    TRADE_REVIEW_MAX_RANGE_DAYS,
+    tradeReviewPeriodLabel,
     type NativeAccountSelector,
     type TradeReviewAccount,
     type TradeReviewAccountsResponse,
@@ -140,8 +142,11 @@ export interface TradeReviewController {
     accountsError: string | null;
     source: TradeSource;
     setSource: (source: TradeSource) => void;
+    // 檢討期間的迄日；單日檢討時起訖相同
     date: string;
     setDate: (date: string) => void;
+    startDate: string;
+    setStartDate: (date: string) => void;
     accountKey: string;
     setAccountKey: (key: string) => void;
     availableAccounts: TradeReviewAccount[];
@@ -183,6 +188,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
     const [source, setSourceState] = useState<TradeSource>('broker');
     const [sourceInitialized, setSourceInitialized] = useState(false);
     const [date, setDateState] = useState<string>(() => todayStr());
+    const [startDate, setStartDateState] = useState<string>(() => todayStr());
     const [accountKey, setAccountKeyState] = useState<string>(ALL_ACCOUNTS_VALUE);
     const [includeMarketContext, setIncludeMarketContext] = useState(true);
     const [focus, setFocus] = useState<TradeReviewFocus>('comprehensive');
@@ -243,11 +249,22 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         setAccountKeyState(ALL_ACCOUNTS_VALUE);
     }, [resetReviewScope, source, sourceInitialized]);
 
+    // 起訖互相夾住：迄日早於起日時把起日拉到同一天，期間超過上限時把另一端拉近
     const setDate = useCallback((next: string) => {
         if (next === date) return;
         resetReviewScope();
         setDateState(next);
+        setStartDateState((prev) => clampRangeStart(prev, next));
     }, [date, resetReviewScope]);
+
+    const setStartDate = useCallback((next: string) => {
+        if (next === startDate) return;
+        resetReviewScope();
+        setStartDateState(next);
+        setDateState((prev) => clampRangeEnd(next, prev));
+    }, [resetReviewScope, startDate]);
+
+    const rangeParams = useMemo(() => (startDate < date ? { start_date: startDate } : {}), [date, startDate]);
 
     const setAccountKey = useCallback((next: string) => {
         if (next === accountKey) return;
@@ -350,6 +367,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         void fetchDailyTradeSummary(
             {
                 date,
+                ...rangeParams,
                 source,
                 account: selectedAccount,
                 include_market_context: includeMarketContext,
@@ -370,7 +388,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 setSnapshot(null);
                 setLoadingSummary(false);
             });
-    }, [active, cost, date, includeMarketContext, selectedAccount, source]);
+    }, [active, cost, date, includeMarketContext, rangeParams, selectedAccount, source]);
 
     useEffect(() => {
         if (!active || !sourceInitialized) return;
@@ -432,6 +450,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         void requestTradeReview(
             {
                 date,
+                ...rangeParams,
                 source,
                 account: selectedAccount,
                 include_market_context: includeMarketContext,
@@ -463,7 +482,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 setFailedProvider(concreteProviderId);
                 setAnalyzing(false);
             });
-    }, [cost, date, focus, includeMarketContext, resolveAiRequest, selectedAccount, source, userNotes]);
+    }, [cost, date, focus, includeMarketContext, rangeParams, resolveAiRequest, selectedAccount, source, userNotes]);
 
     const selectReview = useCallback((item: TradeReviewResponse) => {
         askAbortRef.current?.abort();
@@ -520,6 +539,8 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         setSource,
         date,
         setDate,
+        startDate,
+        setStartDate,
         accountKey,
         setAccountKey,
         availableAccounts,
@@ -534,7 +555,9 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         providersResp,
         providersError,
         loadingProviders,
-        snapshot: snapshot?.source === source && snapshot.date === date ? snapshot : null,
+        snapshot: snapshot?.source === source && snapshot.date === date && (snapshot.start_date ?? snapshot.date) === startDate
+            ? snapshot
+            : null,
         loadingSummary,
         summaryError,
         refreshSummary: loadSummary,
@@ -553,6 +576,24 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         askError,
         askQuestion,
     };
+}
+
+function shiftDate(day: string, days: number): string {
+    const d = new Date(`${day}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+}
+
+function clampRangeStart(start: string, end: string): string {
+    if (start > end) return end;
+    const earliest = shiftDate(end, -(TRADE_REVIEW_MAX_RANGE_DAYS - 1));
+    return start < earliest ? earliest : start;
+}
+
+function clampRangeEnd(start: string, end: string): string {
+    if (end < start) return start;
+    const latest = shiftDate(start, TRADE_REVIEW_MAX_RANGE_DAYS - 1);
+    return end > latest ? latest : end;
 }
 
 function hasSnapshotActivity(snapshot: DailyTradeSnapshot | null): boolean {
@@ -601,6 +642,8 @@ export function TradeReviewView({
         setSource,
         date,
         setDate,
+        startDate,
+        setStartDate,
         accountKey,
         setAccountKey,
         availableAccounts,
@@ -718,7 +761,10 @@ export function TradeReviewView({
 
     const selectCls = compact ? dialogStyles.panelSelectTrigger : dialogStyles.selectTrigger;
     const canAnalyze = hasSnapshotActivity(snapshot) && !loadingSummary && !analyzing;
-    const m = snapshot?.metrics ?? (review?.source === source && review.date === date ? review.metrics : null);
+    const m = snapshot?.metrics ?? (review?.source === source && review.date === date && (review.start_date ?? review.date) === startDate
+        ? review.metrics
+        : null);
+    const periodText = startDate < date ? `${startDate} ~ ${date}` : date;
     const sectionStatus = Object.entries(snapshot?.section_status ?? {});
     const sectionUnavailable = (section: string) => sectionStatus.some(
         ([key, status]) => key.endsWith(`:${section}`) && ['error', 'partial', 'unavailable'].includes(status),
@@ -766,7 +812,7 @@ export function TradeReviewView({
                     <span>{bannerText}</span>
                     {snapshot && (
                         <span className={styles.kpiSub}>
-                            {snapshot.date} · {snapshot.accounts.length} 帳戶
+                            {tradeReviewPeriodLabel(snapshot)} · {snapshot.accounts.length} 帳戶
                         </span>
                     )}
                 </div>
@@ -785,10 +831,23 @@ export function TradeReviewView({
                         </SelectControl>
                     </label>
 
-                    <label className={dialogStyles.controlField}>
+                    <div className={dialogStyles.controlField}>
                         <span>日期</span>
                         <Input
-                            aria-label="交易日期"
+                            aria-label="起始日期"
+                            title={`起始日期（一次最多 ${TRADE_REVIEW_MAX_RANGE_DAYS} 天）`}
+                            type="date"
+                            max={todayStr()}
+                            className={styles.dateInput}
+                            value={startDate}
+                            onChange={(e) => {
+                                if (e.target.value) setStartDate(e.target.value);
+                            }}
+                        />
+                        <span>至</span>
+                        <Input
+                            aria-label="結束日期"
+                            title={`結束日期（一次最多 ${TRADE_REVIEW_MAX_RANGE_DAYS} 天）`}
                             type="date"
                             max={todayStr()}
                             className={styles.dateInput}
@@ -797,7 +856,7 @@ export function TradeReviewView({
                                 if (e.target.value) setDate(e.target.value);
                             }}
                         />
-                    </label>
+                    </div>
 
                     <label className={dialogStyles.controlField}>
                         <span>帳戶</span>
@@ -979,9 +1038,9 @@ export function TradeReviewView({
                         <span className={dialogStyles.statusLeft}>
                             <Loader2 size={14} className={`${dialogStyles.spinner} animate-spin`} aria-hidden />
                             {analyzing
-                                ? `正在以 ${activeEngineLabel} 分析 ${date} 交易紀錄（${elapsedSec}s）…`
+                                ? `正在以 ${activeEngineLabel} 分析 ${periodText} 交易紀錄（${elapsedSec}s）…`
                                 : loadingSummary
-                                    ? `正在讀取 ${date} 交易資料…`
+                                    ? `正在讀取 ${periodText} 交易資料…`
                                     : '正在檢查本機 AI 引擎…'}
                         </span>
                         {analyzing && (
@@ -1319,8 +1378,8 @@ export function TradeReviewView({
                 {snapshot && !hasSnapshotActivity(snapshot) && !loadingSummary && !summaryError && (
                     <div className={dialogStyles.emptyState}>
                         {sectionUnavailable('fills') || sectionUnavailable('orders') || sectionUnavailable('positions')
-                            ? `${snapshot.date} 交易資料取得不完整，請參考查詢提示。`
-                            : `${snapshot.date} 查無任何委託、成交或持倉資料；可切換日期或資料來源後重新讀取。`}
+                            ? `${tradeReviewPeriodLabel(snapshot)} 交易資料取得不完整，請參考查詢提示。`
+                            : `${tradeReviewPeriodLabel(snapshot)} 查無任何委託、成交或持倉資料；可切換日期或資料來源後重新讀取。`}
                     </div>
                 )}
 
@@ -1330,7 +1389,7 @@ export function TradeReviewView({
                             <div className={dialogStyles.metaItems}>
                                 <span>{review.provider_label}</span>
                                 {review.model && <span>模型 {review.model}</span>}
-                                <span>{review.date}</span>
+                                <span>{tradeReviewPeriodLabel(review)}</span>
                                 <span>{review.source === 'broker' ? '富邦真實交易' : 'Paper 模擬'}</span>
                                 <span>{review.duration_seconds}s</span>
                             </div>
@@ -1467,7 +1526,7 @@ export function TradeReviewView({
 
                 {!analyzing && !review && !reviewError && hasSnapshotActivity(snapshot) && (
                     <div className={dialogStyles.emptyState}>
-                        已載入 {snapshot?.date} 交易資料，可輸入今日筆記並按「開始 AI 檢討」產出檢討報告。
+                        已載入 {snapshot ? tradeReviewPeriodLabel(snapshot) : ''} 交易資料，可輸入今日筆記並按「開始 AI 檢討」產出檢討報告。
                     </div>
                 )}
 
@@ -1493,7 +1552,7 @@ export function TradeReviewView({
                                             className={styles.historyLoadBtn}
                                             onClick={() => selectReview(item)}
                                         >
-                                            <span>{item.date}</span>
+                                            <span>{tradeReviewPeriodLabel(item)}</span>
                                             <span>{item.review?.grade ? `[${item.review.grade}]` : ''}</span>
                                             <span className={styles.historyVerdict}>
                                                 {privMoney ? '檢討報告' : sanitizeText(item.review?.verdict || item.analysis.slice(0, 60) || '檢討報告')}
@@ -1554,7 +1613,7 @@ export function TradeReviewDialog({
                 <div className={dialogStyles.titleGroup}>
                     <ClipboardList size={16} className={dialogStyles.titleIcon} aria-hidden />
                     <span className={dialogStyles.titleText}>
-                        AI 當日交易檢討 · {controller.date}
+                        AI 交易檢討 · {controller.startDate < controller.date ? `${controller.startDate} ~ ` : ''}{controller.date}
                     </span>
                     <span className={dialogStyles.contextBadge}>
                         {controller.source === 'broker' ? '富邦真實交易（唯讀）' : 'Paper 模擬'}

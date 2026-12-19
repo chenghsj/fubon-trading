@@ -100,6 +100,8 @@ class DailyTradeSummaryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     date: Date | None = None
+    # 檢討一段日期時的起日（含）；不帶就是只看 date 那一天。date 是迄日
+    start_date: Date | None = None
     source: Literal["broker", "paper"] = "broker"
     account: NativeAccount | None = None
     include_market_context: bool = True
@@ -118,6 +120,8 @@ class TradeReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     date: Date | None = None
+    # 檢討一段日期時的起日（含）；不帶就是只看 date 那一天。date 是迄日
+    start_date: Date | None = None
     source: Literal["broker", "paper"] = "broker"
     account: NativeAccount | None = None
     include_market_context: bool = True
@@ -140,6 +144,14 @@ class TradeReviewRequest(BaseModel):
     @classmethod
     def _validate_model(cls, value: str) -> str:
         return validate_model_name(value)
+
+
+# 一次最多檢討幾天（含起訖）
+MAX_REVIEW_RANGE_DAYS = 31
+
+
+def _range_days(start: Date, end: Date) -> list[Date]:
+    return [start + timedelta(days=i) for i in range((end - start).days + 1)]
 
 
 # 一筆檢討最多追問幾輪；組提示時只帶最近幾輪問答，避免提示無限變長
@@ -842,6 +854,8 @@ def _build_metrics(
     source: Literal["broker", "paper"],
     target_date: Date,
     is_today: bool,
+    # 檢討多日時為 False：券商權益裡的已實現損益與費稅只有今天一天，不能當成整段期間的數字
+    single_day: bool = True,
     orders: list[dict[str, Any]],
     fills: list[dict[str, Any]],
     round_trips: list[dict[str, Any]],
@@ -909,7 +923,7 @@ def _build_metrics(
                 pnl = _safe_float(row.get("pnl"))
                 if pnl is not None:
                     realized_parts.append(pnl)
-        if is_today and equities:
+        if is_today and single_day and equities:
             for eq in equities:
                 if eq.get("account_type") == "F":
                     fut_pnl = _safe_float(eq.get("fut_realized_pnl"))
@@ -945,7 +959,7 @@ def _build_metrics(
                 if t_val is not None:
                     tax_sum += t_val
                     has_tax = True
-        if (not has_fee or not has_tax) and is_today and equities:
+        if (not has_fee or not has_tax) and is_today and single_day and equities:
             eq_fee = 0.0
             eq_tax = 0.0
             eq_has_fee = False
@@ -1164,6 +1178,13 @@ def _redact_accounts(text: str, accounts: list[dict[str, Any]]) -> str:
     return cleaned
 
 
+def _period_label(snapshot: dict[str, Any]) -> str:
+    """`2026-12-14`, or `2026-12-10 ~ 2026-12-14` when the review covers several days."""
+    end = str(snapshot.get("date") or "")
+    start = str(snapshot.get("start_date") or end)
+    return end if start == end else f"{start} ~ {end}"
+
+
 def build_trade_review_prompt(
     snapshot: dict[str, Any],
     *,
@@ -1186,6 +1207,9 @@ def build_trade_review_prompt(
     )
 
     m = snapshot.get("metrics", {})
+    multi_day = _period_label(snapshot) != str(snapshot.get("date") or "")
+    # 多日檢討時，區段標題不再說「當日」
+    scope = "期間" if multi_day else "當日"
     source_label = (
         "富邦真實帳戶（Paper 唯讀檢視）"
         if snapshot.get("source") == "broker"
@@ -1205,14 +1229,19 @@ def build_trade_review_prompt(
     ]
     sections.append(
         "【檢討範圍與基本摘要】\n"
-        f"- 交易日期：{snapshot.get('date')}\n"
+        + (
+            f"- 交易期間：{_period_label(snapshot)}（多日檢討：下方統計與明細涵蓋整段期間，請一併點出跨日的行為模式）\n"
+            if multi_day
+            else f"- 交易日期：{snapshot.get('date')}\n"
+        )
+        +
         f"- 資料來源：{source_label}\n"
         f"- 檢討視角：{focus_title}\n"
         + ("- 涵蓋帳戶（已去識別化）：\n  " + "\n  ".join(acct_lines) if acct_lines else "- 涵蓋帳戶：未指定")
     )
 
     kpi_lines = [
-        "【當日關鍵數據（系統預先計算，請勿自行重算誤差）】",
+        f"【{scope}關鍵數據（系統預先計算，請勿自行重算誤差）】",
         f"- 委託筆數：{m.get('order_count', 0)}（完全成交 {m.get('filled_order_count', 0)} / 已取消 {m.get('cancelled_order_count', 0)} / 失敗 {m.get('failed_order_count', 0)}"
         + (f" / 撤單率 {m['cancel_rate']*100:.1f}%" if m.get("cancel_rate") is not None else "")
         + "）",
@@ -1273,7 +1302,7 @@ def build_trade_review_prompt(
 
     round_trips = snapshot.get("round_trips") or []
     if round_trips:
-        rt_lines = [f"【當日盤中 FIFO 配對交易段（共 {len(round_trips)} 段，列示前 {min(len(round_trips), _MAX_PROMPT_ROUND_TRIPS)} 段）】"]
+        rt_lines = [f"【{scope}盤中 FIFO 配對交易段（共 {len(round_trips)} 段，列示前 {min(len(round_trips), _MAX_PROMPT_ROUND_TRIPS)} 段）】"]
         for i, rt in enumerate(round_trips[:_MAX_PROMPT_ROUND_TRIPS], 1):
             dir_zh = "做多" if rt["direction"] == "long" else "做空"
             hold_txt = f"{rt['holding_minutes']}分" if rt.get("holding_minutes") is not None else "—"
@@ -1337,7 +1366,7 @@ def build_trade_review_prompt(
 
     market_ctx = snapshot.get("market_context") or []
     if market_ctx:
-        ctx_lines = ["【主要交易商品當日 5 分 K 結構摘要】"]
+        ctx_lines = [f"【主要交易商品{scope} 5 分 K 結構摘要】"]
         for ctx in market_ctx:
             ctx_lines.append(
                 f"- {ctx['code']}：開 {_fmt_num(ctx.get('day_open'))} / 高 {_fmt_num(ctx.get('day_high'))} / "
@@ -1926,15 +1955,28 @@ class TradeReviewService:
             )
         return out
 
-    def _fetch_broker_data(self, accounts: list[dict[str, Any]], target_date: Date, today: Date) -> dict[str, Any]:
+    def _fetch_broker_data(
+        self,
+        accounts: list[dict[str, Any]],
+        target_date: Date,
+        today: Date,
+        start_date: Date | None = None,
+    ) -> dict[str, Any]:
+        """Read orders, fills and accounting rows for ``start_date``..``target_date`` (one day when no start is given)."""
+        start_date = start_date or target_date
+        multi_day = start_date < target_date
+        range_dates = set(_range_days(start_date, target_date))
         is_today = target_date == today
         yyyymmdd = target_date.strftime("%Y%m%d")
+        start_ymd = start_date.strftime("%Y%m%d")
+        yesterday = today - timedelta(days=1)
+        yesterday_ymd = yesterday.strftime("%Y%m%d")
         days_ago = (today - target_date).days
         active_td = _active_taifex_trading_date(self.clock()) if is_today else today
         include_active_night = is_today and active_td > today
-        fut_allowed_dates = {target_date, active_td} if include_active_night else {target_date}
+        fut_allowed_dates = range_dates | {active_td} if include_active_night else range_dates
         night_end_ymd = active_td.strftime("%Y%m%d") if include_active_night else yyyymmdd
-        night_start_ymd = (target_date - timedelta(days=1)).strftime("%Y%m%d")
+        night_start_ymd = (start_date - timedelta(days=1)).strftime("%Y%m%d")
         fut_night_notice_added = False
 
         orders: list[dict[str, Any]] = []
@@ -1975,6 +2017,17 @@ class TradeReviewService:
                     except Exception as exc:
                         section_status[f"{acct_key}:orders"] = "error"
                         warnings.append(f"{acct['anonymized_label']} 當日委託查詢失敗：{exc}")
+                    if multi_day:
+                        # 當日委託只有今天；昨天的另外從委託歷史補
+                        try:
+                            raw_orders = self._read_sdk(sdk.futopt.order_history, raw_acct, yesterday_ymd, yesterday_ymd)
+                            norm_orders = self._normalize_broker_orders(raw_orders, acct, yesterday, allowed_dates=range_dates)
+                            orders.extend(norm_orders)
+                            if norm_orders and section_status.get(f"{acct_key}:orders") == "empty":
+                                section_status[f"{acct_key}:orders"] = "ok"
+                        except Exception as exc:
+                            section_status[f"{acct_key}:orders"] = "partial"
+                            warnings.append(f"{acct['anonymized_label']} 歷史委託查詢失敗：{exc}")
                 elif days_ago <= 1:
                     try:
                         raw_orders = self._read_sdk(sdk.futopt.order_history, raw_acct, yyyymmdd, yyyymmdd)
@@ -1987,6 +2040,10 @@ class TradeReviewService:
                 else:
                     section_status[f"{acct_key}:orders"] = "unavailable"
                     warnings.append(f"{acct['anonymized_label']} 期權委託歷史僅支援最近兩日，{target_date.isoformat()} 僅查詢成交與平倉紀錄。")
+                if multi_day and days_ago <= 1 and start_date < yesterday:
+                    warnings.append(
+                        f"{acct['anonymized_label']} 期權委託歷史僅支援最近兩日，{yesterday.isoformat()} 之前僅查詢成交與平倉紀錄。"
+                    )
 
                 # 2. Filled history (iterate distinct market types, deduplicate)
                 deduped: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -1996,7 +2053,7 @@ class TradeReviewService:
                     try:
                         mt_const = self._futopt_market_type(mt_name)
                         is_night_mkt = "Night" in mt_name
-                        row_allowed = fut_allowed_dates if is_night_mkt else {target_date}
+                        row_allowed = fut_allowed_dates if is_night_mkt else range_dates
                         if is_night_mkt:
                             # Fubon stamps night fills with the session's opening day, so
                             # this morning's 00:00–05:00 fills carry yesterday's date.
@@ -2012,7 +2069,7 @@ class TradeReviewService:
                                 )
                         else:
                             raw_fills = self._read_sdk(
-                                sdk.futopt.filled_history, raw_acct, mt_const, yyyymmdd, yyyymmdd
+                                sdk.futopt.filled_history, raw_acct, mt_const, start_ymd, yyyymmdd
                             )
                         spreads = [row for row in raw_fills if isinstance(row, dict) and row.get("symbol_leg2")]
                         skipped_spreads += len(spreads)
@@ -2028,7 +2085,7 @@ class TradeReviewService:
                     except Exception as exc:
                         fill_errors.append(f"{mt_name}: {exc}")
                 fills.extend(deduped.values())
-                history_notice = _futopt_fill_history_notice(target_date, today)
+                history_notice = _futopt_fill_history_notice(start_date, today)
                 if history_notice:
                     warnings.append(f"{acct['anonymized_label']} {history_notice}")
                 if deduped:
@@ -2047,15 +2104,15 @@ class TradeReviewService:
                     if include_active_night:
                         try:
                             raw_closes = self._read_sdk(
-                                sdk.futopt_accounting.close_position_record, raw_acct, yyyymmdd, night_end_ymd
+                                sdk.futopt_accounting.close_position_record, raw_acct, start_ymd, night_end_ymd
                             )
                         except ValueError:
                             raw_closes = self._read_sdk(
-                                sdk.futopt_accounting.close_position_record, raw_acct, yyyymmdd, yyyymmdd
+                                sdk.futopt_accounting.close_position_record, raw_acct, start_ymd, yyyymmdd
                             )
                     else:
                         raw_closes = self._read_sdk(
-                            sdk.futopt_accounting.close_position_record, raw_acct, yyyymmdd, yyyymmdd
+                            sdk.futopt_accounting.close_position_record, raw_acct, start_ymd, yyyymmdd
                         )
                     parsed_closes = 0
                     for row in raw_closes:
@@ -2165,10 +2222,20 @@ class TradeReviewService:
                     except Exception as exc:
                         section_status[f"{acct_key}:orders"] = "error"
                         warnings.append(f"{acct['anonymized_label']} 當日委託查詢失敗：{exc}")
+                    if multi_day:
+                        try:
+                            raw_orders = self._read_sdk(sdk.stock.order_history, raw_acct, start_ymd, yesterday_ymd)
+                            norm_orders = self._normalize_broker_orders(raw_orders, acct, yesterday, allowed_dates=range_dates)
+                            orders.extend(norm_orders)
+                            if norm_orders and section_status.get(f"{acct_key}:orders") == "empty":
+                                section_status[f"{acct_key}:orders"] = "ok"
+                        except Exception as exc:
+                            section_status[f"{acct_key}:orders"] = "partial"
+                            warnings.append(f"{acct['anonymized_label']} 歷史委託查詢失敗：{exc}")
                 elif days_ago < 30:
                     try:
-                        raw_orders = self._read_sdk(sdk.stock.order_history, raw_acct, yyyymmdd, yyyymmdd)
-                        norm_orders = self._normalize_broker_orders(raw_orders, acct, target_date)
+                        raw_orders = self._read_sdk(sdk.stock.order_history, raw_acct, start_ymd, yyyymmdd)
+                        norm_orders = self._normalize_broker_orders(raw_orders, acct, target_date, allowed_dates=range_dates)
                         orders.extend(norm_orders)
                         section_status[f"{acct_key}:orders"] = "ok" if norm_orders else "empty"
                     except Exception as exc:
@@ -2180,8 +2247,8 @@ class TradeReviewService:
 
                 if days_ago < 30:
                     try:
-                        raw_fills = self._read_sdk(sdk.stock.filled_history, raw_acct, yyyymmdd, yyyymmdd)
-                        norm_fills = self._normalize_broker_fills(raw_fills, acct, target_date)
+                        raw_fills = self._read_sdk(sdk.stock.filled_history, raw_acct, start_ymd, yyyymmdd)
+                        norm_fills = self._normalize_broker_fills(raw_fills, acct, target_date, allowed_dates=range_dates)
                         for item in norm_fills:
                             item.pop("dedupe_key", None)
                         fills.extend(norm_fills)
@@ -2200,7 +2267,7 @@ class TradeReviewService:
                         if not isinstance(row, dict):
                             continue
                         rec_date = _parse_date_opt(row.get("date"))
-                        if rec_date != target_date:
+                        if rec_date not in range_dates:
                             continue
                         profit = _safe_float(row.get("realized_profit")) or 0.0
                         loss = _safe_float(row.get("realized_loss")) or 0.0
@@ -2286,6 +2353,32 @@ class TradeReviewService:
             "warnings": warnings,
             "section_status": section_status,
         }
+
+    def _fetch_paper_range(
+        self, accounts: list[dict[str, Any]], start_date: Date, target_date: Date, today: Date
+    ) -> dict[str, Any]:
+        """Merge the local paper book day by day; positions and equity come from the last day."""
+        merged: dict[str, Any] | None = None
+        rank = {"ok": 3, "error": 2, "empty": 1, "unavailable": 0}
+        for day in _range_days(start_date, target_date):
+            data = self._fetch_paper_data(accounts, day, today)
+            if merged is None:
+                merged = data
+                continue
+            for key in ("orders", "fills"):
+                seen = {row["id"] for row in merged[key]}
+                merged[key].extend(row for row in data[key] if row["id"] not in seen)
+            merged["paper_overviews"].extend(data["paper_overviews"])
+            merged["warnings"].extend(w for w in data["warnings"] if w not in merged["warnings"])
+            merged["positions"], merged["equities"] = data["positions"], data["equities"]
+            for key, status in data["section_status"].items():
+                # 持倉與權益只看最後一天；委託與成交只要有一天有資料就算有
+                if key.endswith((":positions", ":equity")) or rank.get(status, 0) > rank.get(
+                    merged["section_status"].get(key, "unavailable"), 0
+                ):
+                    merged["section_status"][key] = status
+        assert merged is not None
+        return merged
 
     def _fetch_paper_data(self, accounts: list[dict[str, Any]], target_date: Date, today: Date) -> dict[str, Any]:
         is_today = target_date == today
@@ -2478,12 +2571,14 @@ class TradeReviewService:
         target_date: Date,
         warnings: list[str],
         future_products: dict[str, Any] | None = None,
+        start_date: Date | None = None,
     ) -> list[dict[str, Any]]:
         if not fills or not traded_symbols:
             return []
+        start_date = start_date or target_date
 
         sec_by_code = {f["code"]: f.get("security_type", "FUT") for f in fills if f.get("code")}
-        start_str = (target_date - timedelta(days=3)).isoformat()
+        start_str = (start_date - timedelta(days=3)).isoformat()
         end_day = max((target_date, *(_parse_date_opt(f.get("date")) or target_date for f in fills)))
         # 期貨夜盤歷史記在下一個交易日底下：有夜盤成交時往後多抓幾天（跨週末、連假），
         # 午夜前的夜盤成交才拿得到 K 線（broker 會再截到今天為止）
@@ -2526,7 +2621,7 @@ class TradeReviewService:
 
             bars.sort(key=lambda bar: bar["ts"])
             bars_by_time = {bar["ts"]: bar for bar in bars}
-            day_bars = [b for b in bars if b["dt"].date() == target_date]
+            day_bars = [b for b in bars if start_date <= b["dt"].date() <= target_date]
             if day_bars:
                 day_high = max(b["high"] for b in day_bars)
                 day_low = min(b["low"] for b in day_bars)
@@ -2568,8 +2663,14 @@ class TradeReviewService:
         target_date = req.date or today
         if target_date > today:
             raise ValueError("查詢日期不可晚於今日")
-        if req.source == "broker" and (today - target_date).days > 365:
+        start_date = req.start_date or target_date
+        if start_date > target_date:
+            raise ValueError("起日不可晚於迄日")
+        if (target_date - start_date).days >= MAX_REVIEW_RANGE_DAYS:
+            raise ValueError(f"一次最多檢討 {MAX_REVIEW_RANGE_DAYS} 天")
+        if req.source == "broker" and (today - start_date).days > 365:
             raise ValueError("單次查詢日期不可早於一年前")
+        multi_day = start_date < target_date
 
         acct_key_filter = (
             f"{req.account.account_type}:{req.account.broker_id}:{req.account.account_id}"
@@ -2579,7 +2680,7 @@ class TradeReviewService:
         cache_key = (
             self.broker.instance_id,
             req.source,
-            target_date.isoformat(),
+            f"{start_date.isoformat()}~{target_date.isoformat()}",
             acct_key_filter,
             req.include_market_context,
             _futopt_cost(req),
@@ -2592,9 +2693,9 @@ class TradeReviewService:
 
         resolved_accounts, account_scope = self._resolve_accounts(req.source, req.account)
         raw_data = (
-            self._fetch_broker_data(resolved_accounts, target_date, today)
+            self._fetch_broker_data(resolved_accounts, target_date, today, start_date)
             if req.source == "broker"
-            else self._fetch_paper_data(resolved_accounts, target_date, today)
+            else self._fetch_paper_range(resolved_accounts, start_date, target_date, today)
         )
 
         with self.broker.lock:
@@ -2617,6 +2718,7 @@ class TradeReviewService:
             source=req.source,
             target_date=target_date,
             is_today=(target_date == today),
+            single_day=not multi_day,
             orders=orders,
             fills=fills,
             round_trips=round_trips,
@@ -2638,6 +2740,7 @@ class TradeReviewService:
                 target_date,
                 warnings,
                 future_products=future_products,
+                start_date=start_date,
             )
 
         public_accounts = [
@@ -2651,8 +2754,11 @@ class TradeReviewService:
             for a in resolved_accounts
         ]
 
+        if multi_day and req.source == "broker" and metrics["authoritative_realized_pnl"] is None:
+            warnings.append("多日檢討沒有券商的期間已實現損益，損益以成交 FIFO 配對估算，期初已有的部位平倉不會計入。")
         snapshot = {
             "date": target_date.isoformat(),
+            "start_date": start_date.isoformat(),
             "is_today": target_date == today,
             "source": req.source,
             "mode": self.broker.config.mode,
@@ -2682,6 +2788,7 @@ class TradeReviewService:
     async def analyze(self, req: TradeReviewRequest) -> dict[str, Any]:
         summary_req = DailyTradeSummaryRequest(
             date=req.date,
+            start_date=req.start_date,
             source=req.source,
             account=req.account,
             include_market_context=req.include_market_context,
@@ -2701,7 +2808,7 @@ class TradeReviewService:
         if not has_activity:
             raise TradeReviewError(
                 400,
-                f"{snapshot['date']} 查無任何委託、成交或持倉資料，無法進行交易檢討",
+                f"{_period_label(snapshot)} 查無任何委託、成交或持倉資料，無法進行交易檢討",
             )
 
         system_prompt, user_prompt = build_trade_review_prompt(
@@ -2728,6 +2835,7 @@ class TradeReviewService:
         record = {
             "id": uuid.uuid4().hex,
             "date": snapshot["date"],
+            "start_date": snapshot["start_date"],
             "source": snapshot["source"],
             "mode": snapshot["mode"],
             "read_only": snapshot["read_only"],
