@@ -502,11 +502,50 @@ def test_broker_date_range_reads_the_whole_period_in_one_query_per_section(monke
     single = service.daily_summary(DailyTradeSummaryRequest(source="broker", include_market_context=False))
     assert single["start_date"] == "2026-12-14"
     assert single["metrics"]["authoritative_realized_pnl"] == 500.0
-    assert m["authoritative_realized_pnl"] != 500.0 or m["authoritative_realized_pnl"] is None
+    # 範圍內有期權帳戶：多日不顯示權威已實現損益，並提示改用配對估算
+    assert m["authoritative_realized_pnl"] is None
+    assert any("多日檢討沒有券商的期間已實現損益" in w for w in snap["warnings"])
+    # 當日委託與委託歷史回傳同一批委託：依 id 只留一筆
+    assert len({o["id"] for o in snap["orders"]}) == len(snap["orders"]) == single["metrics"]["order_count"]
 
     prompt = build_trade_review_prompt(snap)[1]
     assert "交易期間：2026-12-10 ~ 2026-12-14" in prompt and "【期間關鍵數據" in prompt
     assert "交易日期：2026-12-14" in build_trade_review_prompt(single)[1]
+
+
+def test_stock_history_has_no_30_day_cutoff_and_splits_long_ranges(monkeypatch, tmp_path):
+    broker, _ = _build_paper_broker_with_readonly_sdk(monkeypatch)
+    analyzer = ChartAnalyzer(binary_finder=lambda _n, _e: None)
+    service = TradeReviewService(broker, analyzer, TradeReviewStore(ResearchStore(tmp_path / "r.db")), clock=lambda: NOW_AT)
+    sdk = broker.sdk
+
+    # 迄日在 30 天以前也照查；31 天的區間拆成 30 天 + 1 天兩次查詢
+    snap = service.daily_summary(
+        DailyTradeSummaryRequest(
+            source="broker", start_date=date(2026, 9, 1), date=date(2026, 10, 1), include_market_context=False
+        )
+    )
+    expected = [("20260901", "20260930"), ("20261001", "20261001")]
+    assert [call.args[1:] for call in sdk.stock.filled_history.call_args_list] == expected
+    assert [call.args[1:] for call in sdk.stock.order_history.call_args_list] == expected
+    assert not any("最多 30 日" in w for w in snap["warnings"])
+    assert snap["section_status"]["S:9800:SECRET_STK_884455:fills"] != "unavailable"
+
+
+def test_multi_day_prompt_lists_the_latest_rows_and_names_the_cutoff():
+    fills = [
+        {"anonymized_account": "期權帳戶 #1", "date": f"2026-12-{10 + i // 30:02d}", "time": "09:00:00",
+         "code": "TMFL6", "security_type": "FUT", "session": "regular", "side": "Buy", "quantity": 1,
+         "unit": "口", "price": 23000 + i, "octype": "新倉"}
+        for i in range(100)
+    ]
+    snap = {"date": "2026-12-13", "start_date": "2026-12-10", "source": "broker", "metrics": {}, "fills": fills}
+    prompt = build_trade_review_prompt(snap)[1]
+    assert "共 100 筆，列示最近 80 筆（2026-12-10 起），更早的 20 筆只計入上方統計" in prompt
+    assert "@ 23099 " in prompt and "@ 23019 " not in prompt and "@ 23020 " in prompt
+    # 單日仍從頭列起
+    single = build_trade_review_prompt({**snap, "start_date": "2026-12-13"})[1]
+    assert "共 100 筆，列示前 80 筆" in single and "@ 23000 " in single and "@ 23099 " not in single
 
 
 @pytest.mark.parametrize(

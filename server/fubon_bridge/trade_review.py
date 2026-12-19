@@ -34,6 +34,8 @@ from .portfolio_data import PortfolioData, trading_date
 
 
 _SNAPSHOT_CACHE_TTL = 60.0
+# 富邦股票委託／成交歷史單次查詢的日期跨度上限
+_STOCK_HISTORY_SPAN_DAYS = 30
 _MAX_PROMPT_ROUND_TRIPS = 60
 _MAX_PROMPT_FILLS = 80
 _MAX_PROMPT_ORDERS = 40
@@ -1185,6 +1187,26 @@ def _period_label(snapshot: dict[str, Any]) -> str:
     return end if start == end else f"{start} ~ {end}"
 
 
+def _prompt_rows(
+    rows: list[dict[str, Any]], limit: int, unit: str, multi_day: bool, date_key: str
+) -> tuple[list[dict[str, Any]], str]:
+    """Rows to list in the prompt and the note that says which ones.
+
+    A single day lists the first ``limit`` rows. A multi-day review lists the latest
+    ones instead, so the detail covers the most recent days, and names the cut-off.
+    """
+    if len(rows) <= limit:
+        return rows, f"列示前 {len(rows)} {unit}"
+    if not multi_day:
+        return rows[:limit], f"列示前 {limit} {unit}"
+    shown = rows[-limit:]
+    since = str(shown[0].get(date_key) or "")[:10]
+    return shown, (
+        f"列示最近 {limit} {unit}" + (f"（{since} 起）" if since else "")
+        + f"，更早的 {len(rows) - limit} {unit}只計入上方統計，請勿推測其細節"
+    )
+
+
 def build_trade_review_prompt(
     snapshot: dict[str, Any],
     *,
@@ -1302,8 +1324,9 @@ def build_trade_review_prompt(
 
     round_trips = snapshot.get("round_trips") or []
     if round_trips:
-        rt_lines = [f"【{scope}盤中 FIFO 配對交易段（共 {len(round_trips)} 段，列示前 {min(len(round_trips), _MAX_PROMPT_ROUND_TRIPS)} 段）】"]
-        for i, rt in enumerate(round_trips[:_MAX_PROMPT_ROUND_TRIPS], 1):
+        shown_trips, trips_note = _prompt_rows(round_trips, _MAX_PROMPT_ROUND_TRIPS, "段", multi_day, "exit_at")
+        rt_lines = [f"【{scope}盤中 FIFO 配對交易段（共 {len(round_trips)} 段，{trips_note}）】"]
+        for i, rt in enumerate(shown_trips, 1):
             dir_zh = "做多" if rt["direction"] == "long" else "做空"
             hold_txt = f"{rt['holding_minutes']}分" if rt.get("holding_minutes") is not None else "—"
             rt_lines.append(
@@ -1315,13 +1338,14 @@ def build_trade_review_prompt(
 
     fills = snapshot.get("fills") or []
     if fills:
-        fill_lines = [f"【成交明細時間軸（共 {len(fills)} 筆，列示前 {min(len(fills), _MAX_PROMPT_FILLS)} 筆）】"]
+        shown_fills, fills_note = _prompt_rows(fills, _MAX_PROMPT_FILLS, "筆", multi_day, "date")
+        fill_lines = [f"【成交明細時間軸（共 {len(fills)} 筆，{fills_note}）】"]
         if any(f.get("range_pct") is not None for f in fills):
             fill_lines.append(
                 "（成交當下日內位階＝(成交價−該盤已知最低)÷(已知最高−已知最低)，"
                 "只用該盤開盤到成交那一刻的價格，不含之後才出現的高低點；較開盤＝成交價減該盤開盤價）"
             )
-        for i, f in enumerate(fills[:_MAX_PROMPT_FILLS], 1):
+        for i, f in enumerate(shown_fills, 1):
             side_zh = "買進" if f.get("side") == "Buy" else "賣出"
             ctx_parts = []
             if f.get("range_pct") is not None:
@@ -1670,6 +1694,16 @@ class TradeReviewService:
                 return []
             raise ValueError(msg)
         return []
+
+    def _read_stock_history(self, fn, raw_acct, start: Date, end: Date) -> list[Any]:
+        """Read stock order/fill history for any range; one call covers at most 30 days, so longer ranges are split."""
+        rows: list[Any] = []
+        chunk_start = start
+        while chunk_start <= end:
+            chunk_end = min(end, chunk_start + timedelta(days=_STOCK_HISTORY_SPAN_DAYS - 1))
+            rows.extend(self._read_sdk(fn, raw_acct, chunk_start.strftime("%Y%m%d"), chunk_end.strftime("%Y%m%d")))
+            chunk_start = chunk_end + timedelta(days=1)
+        return rows
 
     def accounts(self) -> dict[str, Any]:
         mode = self.broker.config.mode
@@ -2021,7 +2055,13 @@ class TradeReviewService:
                         # 當日委託只有今天；昨天的另外從委託歷史補
                         try:
                             raw_orders = self._read_sdk(sdk.futopt.order_history, raw_acct, yesterday_ymd, yesterday_ymd)
-                            norm_orders = self._normalize_broker_orders(raw_orders, acct, yesterday, allowed_dates=range_dates)
+                            # 當日委託與委託歷史可能回傳同一筆（例如昨晚夜盤），依 id 只留一筆
+                            seen_ids = {o["id"] for o in orders}
+                            norm_orders = [
+                                o
+                                for o in self._normalize_broker_orders(raw_orders, acct, yesterday, allowed_dates=range_dates)
+                                if o["id"] not in seen_ids
+                            ]
                             orders.extend(norm_orders)
                             if norm_orders and section_status.get(f"{acct_key}:orders") == "empty":
                                 section_status[f"{acct_key}:orders"] = "ok"
@@ -2224,41 +2264,40 @@ class TradeReviewService:
                         warnings.append(f"{acct['anonymized_label']} 當日委託查詢失敗：{exc}")
                     if multi_day:
                         try:
-                            raw_orders = self._read_sdk(sdk.stock.order_history, raw_acct, start_ymd, yesterday_ymd)
-                            norm_orders = self._normalize_broker_orders(raw_orders, acct, yesterday, allowed_dates=range_dates)
+                            raw_orders = self._read_stock_history(sdk.stock.order_history, raw_acct, start_date, yesterday)
+                            # 當日委託與委託歷史可能回傳同一筆（例如昨晚夜盤），依 id 只留一筆
+                            seen_ids = {o["id"] for o in orders}
+                            norm_orders = [
+                                o
+                                for o in self._normalize_broker_orders(raw_orders, acct, yesterday, allowed_dates=range_dates)
+                                if o["id"] not in seen_ids
+                            ]
                             orders.extend(norm_orders)
                             if norm_orders and section_status.get(f"{acct_key}:orders") == "empty":
                                 section_status[f"{acct_key}:orders"] = "ok"
                         except Exception as exc:
                             section_status[f"{acct_key}:orders"] = "partial"
                             warnings.append(f"{acct['anonymized_label']} 歷史委託查詢失敗：{exc}")
-                elif days_ago < 30:
+                else:
                     try:
-                        raw_orders = self._read_sdk(sdk.stock.order_history, raw_acct, start_ymd, yyyymmdd)
+                        raw_orders = self._read_stock_history(sdk.stock.order_history, raw_acct, start_date, target_date)
                         norm_orders = self._normalize_broker_orders(raw_orders, acct, target_date, allowed_dates=range_dates)
                         orders.extend(norm_orders)
                         section_status[f"{acct_key}:orders"] = "ok" if norm_orders else "empty"
                     except Exception as exc:
                         section_status[f"{acct_key}:orders"] = "error"
                         warnings.append(f"{acct['anonymized_label']} 歷史委託查詢失敗：{exc}")
-                else:
-                    section_status[f"{acct_key}:orders"] = "unavailable"
-                    warnings.append(f"{acct['anonymized_label']} 股票委託歷史每次最多 30 日，未查詢該日委託。")
 
-                if days_ago < 30:
-                    try:
-                        raw_fills = self._read_sdk(sdk.stock.filled_history, raw_acct, start_ymd, yyyymmdd)
-                        norm_fills = self._normalize_broker_fills(raw_fills, acct, target_date, allowed_dates=range_dates)
-                        for item in norm_fills:
-                            item.pop("dedupe_key", None)
-                        fills.extend(norm_fills)
-                        section_status[f"{acct_key}:fills"] = "ok" if norm_fills else "empty"
-                    except Exception as exc:
-                        section_status[f"{acct_key}:fills"] = "error"
-                        warnings.append(f"{acct['anonymized_label']} 成交明細查詢失敗：{exc}")
-                else:
-                    section_status[f"{acct_key}:fills"] = "unavailable"
-                    warnings.append(f"{acct['anonymized_label']} 股票成交歷史每次最多 30 日，未查詢該日成交。")
+                try:
+                    raw_fills = self._read_stock_history(sdk.stock.filled_history, raw_acct, start_date, target_date)
+                    norm_fills = self._normalize_broker_fills(raw_fills, acct, target_date, allowed_dates=range_dates)
+                    for item in norm_fills:
+                        item.pop("dedupe_key", None)
+                    fills.extend(norm_fills)
+                    section_status[f"{acct_key}:fills"] = "ok" if norm_fills else "empty"
+                except Exception as exc:
+                    section_status[f"{acct_key}:fills"] = "error"
+                    warnings.append(f"{acct['anonymized_label']} 成交明細查詢失敗：{exc}")
 
                 try:
                     raw_realized = self._read_sdk(sdk.accounting.realized_gains_and_loses, raw_acct)
@@ -2754,8 +2793,12 @@ class TradeReviewService:
             for a in resolved_accounts
         ]
 
-        if multi_day and req.source == "broker" and metrics["authoritative_realized_pnl"] is None:
-            warnings.append("多日檢討沒有券商的期間已實現損益，損益以成交 FIFO 配對估算，期初已有的部位平倉不會計入。")
+        if multi_day and req.source == "broker":
+            # 多日時券商只有股票的已實現損益；範圍內有期權帳戶時不拿它當整段期間的損益
+            if any(a["account_type"] == "F" for a in resolved_accounts):
+                metrics["authoritative_realized_pnl"] = None
+            if metrics["authoritative_realized_pnl"] is None:
+                warnings.append("多日檢討沒有券商的期間已實現損益，損益以成交 FIFO 配對估算，期初已有的部位平倉不會計入。")
         snapshot = {
             "date": target_date.isoformat(),
             "start_date": start_date.isoformat(),
