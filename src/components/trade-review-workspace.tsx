@@ -52,12 +52,6 @@ import {
     requestTradeReview,
     TRADE_REVIEW_FOCUS_OPTIONS,
     type DailyTradeSnapshot,
-    TRADE_REVIEW_SESSION_OPTIONS,
-    resolveTradeReviewWindow,
-    sameTradeReviewWindow,
-    tradeReviewWindowLabel,
-    type TradeReviewSessionPreset,
-    type TradeReviewTimeWindow,
     type NativeAccountSelector,
     type TradeReviewAccount,
     type TradeReviewAccountsResponse,
@@ -148,12 +142,6 @@ export interface TradeReviewController {
     setSource: (source: TradeSource) => void;
     date: string;
     setDate: (date: string) => void;
-    sessionPreset: TradeReviewSessionPreset;
-    setSessionPreset: (preset: TradeReviewSessionPreset) => void;
-    customWindow: TradeReviewTimeWindow;
-    setCustomWindow: (window: TradeReviewTimeWindow) => void;
-    // 目前生效的檢討時段；null＝全部時段
-    timeWindow: TradeReviewTimeWindow | null;
     accountKey: string;
     setAccountKey: (key: string) => void;
     availableAccounts: TradeReviewAccount[];
@@ -195,8 +183,6 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
     const [source, setSourceState] = useState<TradeSource>('broker');
     const [sourceInitialized, setSourceInitialized] = useState(false);
     const [date, setDateState] = useState<string>(() => todayStr());
-    const [sessionPreset, setSessionPresetState] = useState<TradeReviewSessionPreset>('all');
-    const [customWindow, setCustomWindowState] = useState<TradeReviewTimeWindow>({ from: '08:45', to: '13:45' });
     const [accountKey, setAccountKeyState] = useState<string>(ALL_ACCOUNTS_VALUE);
     const [includeMarketContext, setIncludeMarketContext] = useState(true);
     const [focus, setFocus] = useState<TradeReviewFocus>('comprehensive');
@@ -262,27 +248,6 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         resetReviewScope();
         setDateState(next);
     }, [date, resetReviewScope]);
-
-    const timeWindow = useMemo(
-        () => resolveTradeReviewWindow(sessionPreset, customWindow),
-        [customWindow, sessionPreset],
-    );
-    const windowParams = useMemo(
-        () => (timeWindow ? { time_from: timeWindow.from, time_to: timeWindow.to } : {}),
-        [timeWindow],
-    );
-
-    const setSessionPreset = useCallback((next: TradeReviewSessionPreset) => {
-        if (next === sessionPreset) return;
-        resetReviewScope();
-        setSessionPresetState(next);
-    }, [resetReviewScope, sessionPreset]);
-
-    const setCustomWindow = useCallback((next: TradeReviewTimeWindow) => {
-        if (next.from === customWindow.from && next.to === customWindow.to) return;
-        resetReviewScope();
-        setCustomWindowState(next);
-    }, [customWindow, resetReviewScope]);
 
     const setAccountKey = useCallback((next: string) => {
         if (next === accountKey) return;
@@ -390,7 +355,6 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 include_market_context: includeMarketContext,
                 refresh: forceRefresh,
                 ...(source === 'broker' ? cost : {}),
-                ...windowParams,
             },
             controller.signal,
         )
@@ -406,7 +370,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 setSnapshot(null);
                 setLoadingSummary(false);
             });
-    }, [active, cost, date, includeMarketContext, selectedAccount, source, windowParams]);
+    }, [active, cost, date, includeMarketContext, selectedAccount, source]);
 
     useEffect(() => {
         if (!active || !sourceInitialized) return;
@@ -478,7 +442,6 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 effort: resolved.effectiveEffort,
                 save: true,
                 ...(source === 'broker' ? cost : {}),
-                ...windowParams,
             },
             controller.signal,
         )
@@ -500,7 +463,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 setFailedProvider(concreteProviderId);
                 setAnalyzing(false);
             });
-    }, [cost, date, focus, includeMarketContext, resolveAiRequest, selectedAccount, source, userNotes, windowParams]);
+    }, [cost, date, focus, includeMarketContext, resolveAiRequest, selectedAccount, source, userNotes]);
 
     const selectReview = useCallback((item: TradeReviewResponse) => {
         askAbortRef.current?.abort();
@@ -557,11 +520,6 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         setSource,
         date,
         setDate,
-        sessionPreset,
-        setSessionPreset,
-        customWindow,
-        setCustomWindow,
-        timeWindow,
         accountKey,
         setAccountKey,
         availableAccounts,
@@ -576,9 +534,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         providersResp,
         providersError,
         loadingProviders,
-        snapshot: snapshot?.source === source && snapshot.date === date && sameTradeReviewWindow(snapshot, timeWindow)
-            ? snapshot
-            : null,
+        snapshot: snapshot?.source === source && snapshot.date === date ? snapshot : null,
         loadingSummary,
         summaryError,
         refreshSummary: loadSummary,
@@ -645,11 +601,6 @@ export function TradeReviewView({
         setSource,
         date,
         setDate,
-        sessionPreset,
-        setSessionPreset,
-        customWindow,
-        setCustomWindow,
-        timeWindow,
         accountKey,
         setAccountKey,
         availableAccounts,
@@ -766,15 +717,8 @@ export function TradeReviewView({
         ?? (prefs.provider === 'auto' ? 'AI 引擎' : prefs.provider);
 
     const selectCls = compact ? dialogStyles.panelSelectTrigger : dialogStyles.selectTrigger;
-    // 選了時段時，時段內要有委託或成交才檢討（只有持倉不算）
-    const hasWindowActivity = !timeWindow || (!!snapshot && (snapshot.orders.length > 0 || snapshot.fills.length > 0));
-    const canAnalyze = hasSnapshotActivity(snapshot) && hasWindowActivity && !loadingSummary && !analyzing;
-    const m = snapshot?.metrics ?? (
-        review?.source === source && review.date === date && sameTradeReviewWindow(review, timeWindow)
-            ? review.metrics
-            : null
-    );
-    const windowText = tradeReviewWindowLabel(timeWindow);
+    const canAnalyze = hasSnapshotActivity(snapshot) && !loadingSummary && !analyzing;
+    const m = snapshot?.metrics ?? (review?.source === source && review.date === date ? review.metrics : null);
     const sectionStatus = Object.entries(snapshot?.section_status ?? {});
     const sectionUnavailable = (section: string) => sectionStatus.some(
         ([key, status]) => key.endsWith(`:${section}`) && ['error', 'partial', 'unavailable'].includes(status),
@@ -822,7 +766,7 @@ export function TradeReviewView({
                     <span>{bannerText}</span>
                     {snapshot && (
                         <span className={styles.kpiSub}>
-                            {snapshot.date}{windowText ? ` ${windowText}` : ''} · {snapshot.accounts.length} 帳戶
+                            {snapshot.date} · {snapshot.accounts.length} 帳戶
                         </span>
                     )}
                 </div>
@@ -854,45 +798,6 @@ export function TradeReviewView({
                             }}
                         />
                     </label>
-
-                    <label className={dialogStyles.controlField}>
-                        <span>時段</span>
-                        <SelectControl
-                            aria-label="檢討時段"
-                            className={selectCls}
-                            value={sessionPreset}
-                            onValueChange={(value) => setSessionPreset(value as TradeReviewSessionPreset)}
-                        >
-                            {TRADE_REVIEW_SESSION_OPTIONS.map((opt) => (
-                                <SelectOption key={opt.id} value={opt.id}>{opt.label}</SelectOption>
-                            ))}
-                        </SelectControl>
-                    </label>
-
-                    {sessionPreset === 'custom' && (
-                        <div className={dialogStyles.controlField}>
-                            <Input
-                                aria-label="時段開始時間"
-                                type="time"
-                                className={styles.timeInput}
-                                value={customWindow.from}
-                                onChange={(e) => {
-                                    if (e.target.value) setCustomWindow({ ...customWindow, from: e.target.value.slice(0, 5) });
-                                }}
-                            />
-                            <span>至</span>
-                            <Input
-                                aria-label="時段結束時間"
-                                type="time"
-                                className={styles.timeInput}
-                                value={customWindow.to}
-                                onChange={(e) => {
-                                    if (e.target.value) setCustomWindow({ ...customWindow, to: e.target.value.slice(0, 5) });
-                                }}
-                            />
-                            {!timeWindow && <span className={styles.kpiSub}>起訖不可相同</span>}
-                        </div>
-                    )}
 
                     <label className={dialogStyles.controlField}>
                         <span>帳戶</span>
@@ -1411,12 +1316,6 @@ export function TradeReviewView({
                     </section>
                 )}
 
-                {snapshot && hasSnapshotActivity(snapshot) && !hasWindowActivity && !loadingSummary && !summaryError && (
-                    <div className={dialogStyles.emptyState}>
-                        {`${snapshot.date} ${windowText} 沒有任何委託或成交；請調整時段。`}
-                    </div>
-                )}
-
                 {snapshot && !hasSnapshotActivity(snapshot) && !loadingSummary && !summaryError && (
                     <div className={dialogStyles.emptyState}>
                         {sectionUnavailable('fills') || sectionUnavailable('orders') || sectionUnavailable('positions')
@@ -1432,7 +1331,6 @@ export function TradeReviewView({
                                 <span>{review.provider_label}</span>
                                 {review.model && <span>模型 {review.model}</span>}
                                 <span>{review.date}</span>
-                                {tradeReviewWindowLabel(review) && <span>{tradeReviewWindowLabel(review)}</span>}
                                 <span>{review.source === 'broker' ? '富邦真實交易' : 'Paper 模擬'}</span>
                                 <span>{review.duration_seconds}s</span>
                             </div>
@@ -1596,7 +1494,6 @@ export function TradeReviewView({
                                             onClick={() => selectReview(item)}
                                         >
                                             <span>{item.date}</span>
-                                            {tradeReviewWindowLabel(item) && <span>{tradeReviewWindowLabel(item)}</span>}
                                             <span>{item.review?.grade ? `[${item.review.grade}]` : ''}</span>
                                             <span className={styles.historyVerdict}>
                                                 {privMoney ? '檢討報告' : sanitizeText(item.review?.verdict || item.analysis.slice(0, 60) || '檢討報告')}
@@ -1658,7 +1555,6 @@ export function TradeReviewDialog({
                     <ClipboardList size={16} className={dialogStyles.titleIcon} aria-hidden />
                     <span className={dialogStyles.titleText}>
                         AI 當日交易檢討 · {controller.date}
-                        {controller.timeWindow ? ` ${tradeReviewWindowLabel(controller.timeWindow)}` : ''}
                     </span>
                     <span className={dialogStyles.contextBadge}>
                         {controller.source === 'broker' ? '富邦真實交易（唯讀）' : 'Paper 模擬'}

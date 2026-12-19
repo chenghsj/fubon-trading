@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TradeReviewWorkspace } from './trade-review-workspace';
@@ -422,42 +422,6 @@ describe('TradeReviewWorkspace', () => {
         expect(screen.queryByTestId('trade-review-kpis')).toBeNull();
         expect(screen.queryByTestId('trade-review-verdict')).toBeNull();
         expect(JSON.parse(localStorage.getItem('fubon.chartAi.prefs.v1')!).provider).toBe(cliId);
-    });
-
-    it('limits the snapshot and the AI review to the chosen session or a custom time range', async () => {
-        const user = userEvent.setup();
-        mocks.fetchDailySummary.mockImplementation(async (payload: { time_from?: string; time_to?: string }) => ({
-            ...snapshotFixture,
-            time_from: payload.time_from ?? null,
-            time_to: payload.time_to ?? null,
-        }));
-        render(<TradeReviewWorkspace active />);
-        await screen.findByTestId('trade-review-kpis');
-        expect(mocks.fetchDailySummary.mock.calls.at(-1)![0]).not.toHaveProperty('time_from');
-
-        await user.click(screen.getByRole('combobox', { name: '檢討時段' }));
-        await user.click(await screen.findByRole('option', { name: /夜盤/ }));
-        await waitFor(() => expect(mocks.fetchDailySummary.mock.calls.at(-1)![0]).toMatchObject({
-            time_from: '15:00',
-            time_to: '05:00',
-        }));
-        expect(await screen.findByText(/15:00–05:00 · /)).toBeDefined();
-
-        await user.click(screen.getByRole('combobox', { name: '檢討時段' }));
-        await user.click(await screen.findByRole('option', { name: '自訂時間' }));
-        fireEvent.change(screen.getByLabelText('時段開始時間'), { target: { value: '09:30' } });
-        fireEvent.change(screen.getByLabelText('時段結束時間'), { target: { value: '11:00' } });
-        await waitFor(() => expect(mocks.fetchDailySummary.mock.calls.at(-1)![0]).toMatchObject({
-            time_from: '09:30',
-            time_to: '11:00',
-        }));
-
-        await screen.findByTestId('trade-review-kpis');
-        await user.click(screen.getByRole('button', { name: '開始 AI 檢討' }));
-        await waitFor(() => expect(mocks.requestReview.mock.calls.at(-1)![0]).toMatchObject({
-            time_from: '09:30',
-            time_to: '11:00',
-        }));
     });
 
     it('writes an engine change back to the agent settings shared with chart analysis', async () => {

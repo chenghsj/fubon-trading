@@ -29,16 +29,6 @@ export const safetyBanner = styleVariants({
     },
 });
 
-export const timeInput = style({
-    height: '1.75rem',
-    padding: '0 6px',
-    fontSize: '0.72rem',
-    fontFamily: vars.font.mono,
-    background: vars.color.inset,
-    width: 'auto',
-    minWidth: '5.5rem',
-});
-
 export const dateInput = style({
     height: '1.75rem',
     padding: '0 6px',

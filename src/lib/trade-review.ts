@@ -12,54 +12,6 @@ export type TradeReviewFocus = 'comprehensive' | 'discipline' | 'entry_exit' | '
 export type TradeReviewGrade = 'A' | 'B' | 'C' | 'D';
 export type TradeReviewNoteTag = 'good' | 'warn' | 'mistake';
 
-// 檢討時段：台北時間 HH:MM，含頭尾；from 晚於 to 表示跨午夜
-export interface TradeReviewTimeWindow {
-    from: string;
-    to: string;
-}
-
-export type TradeReviewSessionPreset = 'all' | 'day' | 'night' | 'custom';
-
-export const TRADE_REVIEW_SESSION_OPTIONS: { id: TradeReviewSessionPreset; label: string }[] = [
-    { id: 'all', label: '全部時段' },
-    { id: 'day', label: '日盤 08:45–13:45' },
-    { id: 'night', label: '夜盤 15:00–05:00' },
-    { id: 'custom', label: '自訂時間' },
-];
-
-const SESSION_WINDOWS: Record<'day' | 'night', TradeReviewTimeWindow> = {
-    day: { from: '08:45', to: '13:45' },
-    night: { from: '15:00', to: '05:00' },
-};
-
-const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
-
-// 起訖要都是有效時間且不相同；自訂時間不合格時回傳 null（等同全部時段）
-export function resolveTradeReviewWindow(
-    preset: TradeReviewSessionPreset,
-    custom: TradeReviewTimeWindow,
-): TradeReviewTimeWindow | null {
-    if (preset === 'all') return null;
-    if (preset !== 'custom') return SESSION_WINDOWS[preset];
-    return HHMM.test(custom.from) && HHMM.test(custom.to) && custom.from !== custom.to ? custom : null;
-}
-
-export function tradeReviewWindowLabel(
-    value: { time_from?: string | null; time_to?: string | null } | TradeReviewTimeWindow | null | undefined,
-): string {
-    if (!value) return '';
-    const from = 'from' in value ? value.from : value.time_from;
-    const to = 'to' in value ? value.to : value.time_to;
-    return from && to ? `${from}–${to}` : '';
-}
-
-export function sameTradeReviewWindow(
-    value: { time_from?: string | null; time_to?: string | null },
-    window: TradeReviewTimeWindow | null,
-): boolean {
-    return (value.time_from ?? null) === (window?.from ?? null) && (value.time_to ?? null) === (window?.to ?? null);
-}
-
 export interface NativeAccountSelector {
     account_type: 'S' | 'F';
     broker_id: string;
@@ -269,9 +221,6 @@ export interface DailyMarketContext {
 
 export interface DailyTradeSnapshot {
     date: string;
-    // 只列入這段時間的委託與成交；沒選時段時為 null（舊版後端沒有這兩欄）
-    time_from?: string | null;
-    time_to?: string | null;
     is_today: boolean;
     source: TradeSource;
     mode: string;
@@ -317,8 +266,6 @@ export interface TradeReviewStructured {
 export interface TradeReviewResponse {
     id: string;
     date: string;
-    time_from?: string | null;
-    time_to?: string | null;
     source: TradeSource;
     mode: string;
     read_only?: boolean;
@@ -371,8 +318,6 @@ export interface DailyTradeSummaryRequestPayload {
     fee_stock_per_lot?: number;
     fee_index_per_lot?: Partial<Record<'TXF' | 'MXF' | 'TMF', number>>;
     tax_rate_pct?: number;
-    time_from?: string;
-    time_to?: string;
 }
 
 export interface TradeReviewRequestPayload {
@@ -391,8 +336,6 @@ export interface TradeReviewRequestPayload {
     fee_stock_per_lot?: number;
     fee_index_per_lot?: Partial<Record<'TXF' | 'MXF' | 'TMF', number>>;
     tax_rate_pct?: number;
-    time_from?: string;
-    time_to?: string;
 }
 
 export const TRADE_REVIEW_FOCUS_OPTIONS: { id: TradeReviewFocus; label: string }[] = [
@@ -483,8 +426,7 @@ export async function deleteTradeReview(
 export function formatTradeReviewForCopy(result: TradeReviewResponse): string {
     const lines: string[] = [];
     const sourceText = result.source === 'broker' ? '富邦真實交易（唯讀）' : 'Paper 模擬帳簿';
-    const windowText = tradeReviewWindowLabel(result);
-    lines.push(`# ${result.date}${windowText ? ` ${windowText}` : ''} 交易檢討（${sourceText} · ${result.account_scope}）`);
+    lines.push(`# ${result.date} 交易檢討（${sourceText} · ${result.account_scope}）`);
     const r = result.review;
     if (r) {
         if (r.grade) lines.push(`- 評等：${r.grade}`);
