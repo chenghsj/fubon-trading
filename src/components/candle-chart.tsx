@@ -31,7 +31,6 @@ import {
     HistogramSeries,
     LineSeries,
     LineStyle,
-    LineType,
     TickMarkType,
     type IChartApi,
     type IPriceLine,
@@ -144,6 +143,7 @@ import {
     PriceBandPrimitive,
     type PriceBandPoint,
 } from '../lib/price-band';
+import { addIndicatorLineSeries } from '../lib/gapped-line';
 import { notify, placeQuickOrder } from '../lib/trade';
 import { captureServerMode, knownServerInfo } from '../lib/server-info-store';
 import { orderOptions } from '../lib/order-rules';
@@ -1890,34 +1890,19 @@ export function CandleChart({
                     );
                     s.setData(toLineData(pts));
                 } else {
-                    s = chart.addSeries(
-                        LineSeries,
+                    s = addIndicatorLineSeries(
+                        chart,
+                        pane,
+                        pts,
+                        toLineData(pts),
                         {
                             color,
-                            lineWidth: st.width,
-                            lineStyle:
-                                o.kind === 'dashed'
-                                    ? LineStyle.Dashed
-                                    : LineStyle.Solid,
-                            lineType:
-                                st.plot === 'step'
-                                    ? LineType.WithSteps
-                                    : LineType.Simple,
-                            crosshairMarkerVisible: false,
-                            ...(st.plot === 'circles'
-                                ? {
-                                      lineVisible: false,
-                                      pointMarkersVisible: true,
-                                      pointMarkersRadius: 1.5,
-                                  }
-                                : {}),
-                            ...labelOpts,
-                            ...priceFormatOpt,
-                            ...scaleOpts,
+                            width: st.width,
+                            dashed: o.kind === 'dashed',
+                            plot: st.plot,
+                            extraOptions: { ...labelOpts, ...priceFormatOpt, ...scaleOpts },
                         },
-                        pane,
                     );
-                    s.setData(toLineData(pts));
                 }
                 indSeriesRef.current.push(
                     s as ISeriesApi<'Line' | 'Histogram'>,
