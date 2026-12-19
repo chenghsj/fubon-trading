@@ -446,6 +446,25 @@ describe('CandleChart K 棒讀值（#240）', () => {
         expect(hl(popout).props['aria-pressed']).toBe(false);
     });
 
+    it('K 棒價格標籤依跳動點顯示：期貨照 1 點、股票照價位級距；換商品跟著換', async () => {
+        setNow('2026-10-08T09:16:00');
+        fetchMock.mockResolvedValue(DATA);
+        const r = mount({ contract: fut });
+        await flush();
+        const candles = () => created.filter((s) => s.kind === 'Candlestick').at(-1)!;
+        const futFmt = candles().options.priceFormat;
+        expect(futFmt).toMatchObject({ type: 'custom', minMove: 1 });
+        expect(futFmt.formatter(20015.4)).toBe('20015');
+        fetchMock.mockResolvedValue(kbars([['2026-10-08T09:00:00', '2026-10-08T09:15:00', () => 1000]]));
+        act(() => r.update(createElement(CandleChart, { contract: stk } as any)));
+        await flush();
+        const stkFmt = candles().options.priceFormat;
+        expect(stkFmt).toMatchObject({ type: 'custom', minMove: 5 });
+        expect(stkFmt.formatter(1002.6)).toBe('1005');
+        // 刻度不吸附，免得放大時印出一排重複的價位
+        expect(stkFmt.tickmarksFormatter([1001, 1002])).toEqual(['1001', '1002']);
+    });
+
     it('分價量疊圖：預設隱藏，開關跟面板設定，右鍵切換列數疏密', async () => {
         setNow('2026-10-08T09:16:00');
         fetchMock.mockResolvedValue(DATA);
