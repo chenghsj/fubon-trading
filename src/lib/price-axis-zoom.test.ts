@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-    dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, PanAutoScaleTracker, wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomPriceRange,
+    dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, PanAutoScaleTracker, setLogPriceRange,
+    wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomLogPriceRange, zoomPriceRange,
 } from './price-axis-zoom';
 
 describe('wheelDeltaPx', () => {
@@ -161,5 +162,59 @@ describe('isMainPlotPoint', () => {
         expect(isMainPlotPoint({ clientX: 100, clientY: 100 }, pane, 60)).toBe(true);
         expect(isMainPlotPoint({ clientX: 460, clientY: 100 }, pane, 60)).toBe(false);
         expect(isMainPlotPoint({ clientX: 100, clientY: 320 }, pane, 60)).toBe(false);
+    });
+});
+
+describe('zoomLogPriceRange', () => {
+    it('在對數空間以游標價位為中心伸縮：上下比例一致、游標價位不動', () => {
+        const next = zoomLogPriceRange({ from: 100, to: 400 }, 200, 0.5)!;
+        expect(next.from).toBeCloseTo(141.42, 2);
+        expect(next.to).toBeCloseTo(282.84, 2);
+        // 200 仍在區間的幾何中點
+        expect(Math.sqrt(next.from * next.to)).toBeCloseTo(200, 6);
+    });
+
+    it('拉遠後再拉近同倍率回到原區間', () => {
+        const out = zoomLogPriceRange({ from: 20000, to: 20300 }, 20100, 2)!;
+        const back = zoomLogPriceRange(out, 20100, 0.5)!;
+        expect(back.from).toBeCloseTo(20000, 6);
+        expect(back.to).toBeCloseTo(20300, 6);
+    });
+
+    it('非正價格、或拉近後比最小寬度還窄：不動', () => {
+        expect(zoomLogPriceRange({ from: 0, to: 10 }, 5, 0.5)).toBeNull();
+        expect(zoomLogPriceRange({ from: -5, to: 10 }, 5, 0.5)).toBeNull();
+        expect(zoomLogPriceRange({ from: 100, to: 101 }, 100.5, 0.5, 4)).toBeNull();
+        expect(zoomLogPriceRange({ from: 100, to: 101 }, 100.5, 2, 4)).not.toBeNull();
+    });
+});
+
+describe('setLogPriceRange', () => {
+    /** 模擬 lightweight-charts 對數模式：set 收內部對數座標，get 回價格（四捨五入到 minMove）。 */
+    const fakeScale = (offset: number, minMove = 0.01) => {
+        const coord = Math.pow(10, -offset);
+        let logical: { from: number; to: number } | null = null;
+        const price = (l: number) => Math.round((Math.pow(10, l - offset) - coord) / minMove) * minMove;
+        return {
+            setVisibleRange: (r: { from: number; to: number }) => { logical = r; },
+            getVisibleRange: () => logical && { from: price(logical.from), to: price(logical.to) },
+        };
+    };
+
+    it.each([4, 7, 12])('內部位移 %i：設進去的價格區間讀回來一致', (offset) => {
+        const scale = fakeScale(offset);
+        expect(setLogPriceRange(scale, { from: 20500, to: 20700 })).toBe(true);
+        expect(scale.getVisibleRange()).toEqual({ from: 20500, to: 20700 });
+        expect(setLogPriceRange(scale, { from: 10.2, to: 10.4 })).toBe(true);
+        const r = scale.getVisibleRange()!;
+        expect(r.from).toBeCloseTo(10.2, 6);
+        expect(r.to).toBeCloseTo(10.4, 6);
+    });
+
+    it('非正價格不設；讀不回探測值回 false', () => {
+        const scale = fakeScale(4);
+        expect(setLogPriceRange(scale, { from: 0, to: 10 })).toBe(false);
+        expect(scale.getVisibleRange()).toBeNull();
+        expect(setLogPriceRange({ setVisibleRange: () => {}, getVisibleRange: () => null }, { from: 1, to: 2 })).toBe(false);
     });
 });

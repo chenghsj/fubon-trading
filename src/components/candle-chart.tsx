@@ -204,7 +204,7 @@ import { createPriceFormatSync } from '../lib/chart-price-format';
 import { useTickBandsVersion } from '../lib/tick-bands';
 import { setChartCrosshairFree, useChartCrosshairFree } from '../lib/chart-price-prefs';
 import {
-    attachPanAutoScale, dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomPriceRange,
+    attachPanAutoScale, dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, setLogPriceRange, wheelZoomFactor, zoomLogPriceRange, zoomPriceRange,
 } from '../lib/price-axis-zoom';
 import { createOhlcStore } from '../lib/ohlc-legend';
 import { HighLowLayer, type HighLowStyle } from '../lib/chart-highlow';
@@ -1049,9 +1049,6 @@ export function CandleChart({
             if (!pane) return;
             const rect = pane.getBoundingClientRect();
             if (!isPriceZoomWheel(e, rect, chart.priceScale('right').width())) return;
-            // 對數座標下不攔：lightweight-charts 5.2 的 setVisibleRange 在對數模式把數值直接當成
-            // 內部對數座標（getVisibleRange 卻回價格），照價格設定會把畫面縮壞。改拖曳價格軸縮放
-            if (priceScaleLogRef.current) return;
             const scale = candles.priceScale();
             const range = scale.getVisibleRange();
             if (!range) return;
@@ -1059,12 +1056,16 @@ export function CandleChart({
             e.preventDefault();
             e.stopPropagation();
             const raw = candles.coordinateToPrice(e.clientY - rect.top);
+            const anchor = raw === null ? null : Number(raw);
             const minSpan = tickSizeFor(contractRef.current, (range.from + range.to) / 2) * 4;
-            const next = zoomPriceRange(range, raw === null ? null : Number(raw),
-                wheelZoomFactor(wheelDeltaPx(e.deltaY, e.deltaMode)), minSpan);
+            const factor = wheelZoomFactor(wheelDeltaPx(e.deltaY, e.deltaMode));
+            // 對數座標：在對數空間伸縮，且 setVisibleRange 吃的是內部對數座標（見 setLogPriceRange）
+            const log = priceScaleLogRef.current;
+            const next = log ? zoomLogPriceRange(range, anchor, factor, minSpan) : zoomPriceRange(range, anchor, factor, minSpan);
             if (!next) return;
             scale.setAutoScale(false);
-            scale.setVisibleRange(next);
+            if (!log) scale.setVisibleRange(next);
+            else if (!setLogPriceRange(scale, next)) scale.setAutoScale(true);
             syncAuto();
         };
         // 拖曳價格軸／雙擊價格軸復原由圖表本身處理，事後讀回狀態。
