@@ -169,12 +169,14 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
             const multi = selected.size > 1;
             const fmt = layer.formatPrice;
             const labelRows: number[] = [];
+            // 斐波那契價位依價格換算 y（對數座標，#415）
+            const yOfPrice = (price: number) => projector.yOfPrice(price);
 
             for (const { drawing: d, part } of drawingPassPlan(state.drawings, this._pass)) {
                 const pts = projectAnchors(projector, d.anchors);
                 if (!pts) continue;
                 const isSel = selected.has(d.id);
-                this._paint(ctx, hr, vr, size, d, pts, isSel, d.locked, fmt, state.editingId === d.id, part);
+                this._paint(ctx, hr, vr, size, { ...d, yOfPrice }, pts, isSel, d.locked, fmt, state.editingId === d.id, part);
                 if (!front) continue;
                 if (d.aiLevel && d.name && pts[0] && d.anchors[0]) {
                     const zone = d.tool === 'box' && pts[1] && d.anchors[1];
@@ -207,7 +209,7 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
                         hr,
                         vr,
                         size,
-                        { ...draft, fib: draft.fib, text: draft.text },
+                        { ...draft, fib: draft.fib, text: draft.text, yOfPrice },
                         pts,
                         false,
                         false,
@@ -235,7 +237,7 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
         hr: number,
         vr: number,
         size: PaneSize,
-        d: Pick<Drawing, 'tool' | 'anchors' | 'style' | 'text' | 'fib'>,
+        d: Pick<Drawing, 'tool' | 'anchors' | 'style' | 'text' | 'fib'> & { yOfPrice?: (price: number) => number | null },
         pts: Point[],
         selected: boolean,
         locked: boolean,
