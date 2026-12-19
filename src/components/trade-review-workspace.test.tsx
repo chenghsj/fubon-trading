@@ -316,6 +316,29 @@ describe('TradeReviewWorkspace', () => {
         await waitFor(() => expect(mocks.deleteReview).toHaveBeenCalledWith(reviewFixture.id));
     });
 
+    it('opens the review report in its own dialog with the full supplement and closes it again', async () => {
+        const user = userEvent.setup();
+        render(<TradeReviewWorkspace active />);
+        await screen.findByTestId('trade-review-kpis');
+        await user.click(screen.getByRole('button', { name: '開始 AI 檢討' }));
+        await screen.findByTestId('trade-review-verdict');
+        expect(screen.queryByText('補充檢討細節。')).toBeNull();
+
+        await user.click(screen.getByRole('button', { name: /視窗檢視/ }));
+        const dialog = await screen.findByRole('dialog', { name: '交易檢討報告' });
+        expect(within(dialog).getByTestId('trade-review-modal-verdict')).toBeDefined();
+        expect(within(dialog).getByLabelText('交易評等 A')).toBeDefined();
+        expect(within(dialog).getByText('維持固定風險上限與停損紀律')).toBeDefined();
+        // 視窗裡詳細補充直接展開，追問區也在視窗裡
+        expect(within(dialog).getByText('補充檢討細節。')).toBeDefined();
+        expect(within(dialog).getByRole('region', { name: '追問 AI' })).toBeDefined();
+        expect(screen.getAllByRole('region', { name: '追問 AI' })).toHaveLength(1);
+
+        await user.click(within(dialog).getByRole('button', { name: '關閉交易檢討報告' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '交易檢討報告' })).toBeNull());
+        expect(screen.getByTestId('trade-review-verdict')).toBeDefined();
+    });
+
     it('asks follow-up questions about a saved review and keeps the thread', async () => {
         const user = userEvent.setup();
         const answered: TradeReviewResponse = {
