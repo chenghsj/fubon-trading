@@ -10,7 +10,9 @@ import { isCancelUnconfirmed } from '../lib/cancel-verification';
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
 // 分帳戶區段、批次刪單（arm-lock 防誤觸）；inline 改價/減量沿用
 
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download } from 'lucide-react';
+import { buildDealsCsv, contractsMissingName, dealsFileName, lookupContractNames, saveDealsCsv, sortDeals, twDealRows, twDealsIncomplete } from '../lib/deals-export';
+import { ensureContract } from '../lib/contracts-cache';
 import { useEffect, useMemo, useState } from 'react';
 import {
     cancelOrder,
@@ -292,6 +294,37 @@ export function OrdersPane({
             return true;
         });
     }, [trades, market, scopeKey, fallback]);
+
+    // 匯出成交明細：目前帳戶範圍與市場內所有委託的成交，一筆成交一列；
+    // 不受狀態篩選影響（部分成交後取消的單也有成交）。按下才展開，平常不重算
+    const [exporting, setExporting] = useState(false);
+    const exportDeals = async () => {
+        if (exporting) return;
+        // 成交量和明細對不上（明細還沒讀齊）就不匯出，免得檔案少了成交
+        const incomplete = scoped.filter(twDealsIncomplete).length;
+        if (initialStatus !== 'ready' || incomplete > 0) {
+            notify({ kind: 'info', title: '成交明細尚未齊全，未匯出',
+                body: initialStatus !== 'ready' ? '委託還沒查詢完成，請更新委託後再匯出' : `${fmtInt(incomplete)} 筆委託的成交量和成交明細對不上，請更新委託後再匯出` });
+            return;
+        }
+        setExporting(true);
+        try {
+            const exportTrades = scoped.map(t => ({ t, market: tradeMarket(t), account: tradeAccountRef(t, fallback) }));
+            // 期貨委託常沒帶合約名稱：用合約快取補，快取沒有的代碼查一次，查不到留空
+            const names = await lookupContractNames(contractsMissingName(exportTrades), (code, type) => ensureContract(code, type ?? undefined));
+            const dealRows = sortDeals(twDealRows(exportTrades, names));
+            if (dealRows.length === 0) {
+                notify({ kind: 'info', title: '沒有成交可匯出', body: '目前帳戶範圍與市場沒有成交' });
+                return;
+            }
+            const saved = await saveDealsCsv(buildDealsCsv(dealRows), dealsFileName(new Date()));
+            if (saved) notify({ kind: 'ok', title: `已匯出成交明細 ${fmtInt(dealRows.length)} 筆`, body: saved });
+        } catch (reason) {
+            notify({ kind: 'err', title: '成交明細匯出失敗', body: reason instanceof Error ? reason.message : String(reason) });
+        } finally {
+            setExporting(false);
+        }
+    };
 
     const bucketCounts = useMemo(() => {
         const counts = { active: 0, filled: 0, dead: 0 };
@@ -645,6 +678,15 @@ export function OrdersPane({
                         {c.label} {c.n ?? 0}
                     </Button>
                 ))}
+                <span className={styles.batchSpacer} />
+                <Button size="compact" variant="ghost"
+                    title='匯出目前帳戶範圍與市場的成交明細（CSV）'
+                    disabled={exporting}
+                    aria-busy={exporting}
+                    onClick={() => void exportDeals()}
+                >
+                    <Download size={12} aria-hidden /> 匯出成交
+                </Button>
             </div>
             <div className={styles.paneScroll}>
                 {rows.length === 0 ? (
