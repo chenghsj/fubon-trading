@@ -22,6 +22,17 @@ describe('chart price format', () => {
         expect(chartTickPriceFormat(null, 100)).toBeNull();
     });
 
+    it('價差為負（組合商品）仍依跳動點顯示，穿越 0 不重設格式', () => {
+        const apply = vi.fn();
+        const sync = createPriceFormatSync(apply);
+        sync.sync(txf, -3);
+        sync.sync(txf, 2);
+        expect(apply).toHaveBeenCalledTimes(1);
+        expect(apply.mock.calls[0]![0]).toMatchObject({ type: 'custom', minMove: 1 });
+        expect(apply.mock.calls[0]![0].formatter(-3.4)).toBe('-3');
+        expect(chartTickPriceFormat(txf, 0)).toBeNull();
+    });
+
     it('只在格式改變時套用，reset 後一定再套用一次', () => {
         const apply = vi.fn();
         const sync = createPriceFormatSync(apply);

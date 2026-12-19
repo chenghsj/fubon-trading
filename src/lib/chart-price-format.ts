@@ -36,8 +36,10 @@ export function chartTickPriceFormat(
     contractOf: () => FormatContract | null | undefined = () => contract,
 ): { key: string; format: ChartPriceFormat } | null {
     if (!contract || !contract.code || !contract.security_type || contract.security_type === 'IND') return null;
-    if (price === null || price === undefined || !Number.isFinite(price) || price <= 0) return null;
-    const tick = tickSizeFor(contract as unknown as ContractBase, price);
+    // 組合商品的價差可以是負的：級距照絕對值取（同 formatToTick），只擋 0 與非有限值，
+    // 免得價差每次穿越 0 就在跳動點與 2 位小數之間來回切換
+    if (price === null || price === undefined || !Number.isFinite(price) || price === 0) return null;
+    const tick = tickSizeFor(contract as unknown as ContractBase, Math.abs(price));
     if (!Number.isFinite(tick) || tick <= 0) return null;
     const latest = () => (contractOf() ?? contract) as unknown as ContractBase;
     return {
