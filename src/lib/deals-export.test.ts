@@ -133,6 +133,8 @@ describe('buildDealsCsv', () => {
         expect(csvIdCell('2330')).toBe('2330');
         expect(csvIdCell('0')).toBe('0');
         expect(csvIdCell('X0001')).toBe('X0001');
+        // 像科學記號的書號，Excel 會顯示成 1.2E+46
+        expect(csvIdCell('12E45')).toBe('="12E45"');
     });
 
     it('formats time in Taipei regardless of the machine time zone', () => {

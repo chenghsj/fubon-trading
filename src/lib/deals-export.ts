@@ -162,9 +162,10 @@ export function csvCell(v: string): string {
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-/** 識別碼欄（代碼、書號、序號）：開頭 0 或超過 15 位的純數字寫成 ="…"，Excel 才保留原字串 */
+/** 識別碼欄（代碼、書號、序號）：開頭 0 或超過 15 位的純數字、或長得像科學記號的（12E45）寫成 ="…"，Excel 才保留原字串 */
 export function csvIdCell(v: string): string {
     if (/^\d+$/.test(v) && (v.length > 15 || (v.length > 1 && v.startsWith('0')))) return `="${v}"`;
+    if (/^\d+[eE]\d+$/.test(v)) return `="${v}"`;
     return csvCell(v);
 }
 
