@@ -4,6 +4,9 @@ import {
     fillPositionTitle,
     deleteTradeReview,
     formatTradeReviewForCopy,
+    resolveTradeReviewWindow,
+    sameTradeReviewWindow,
+    tradeReviewWindowLabel,
     type TradeReviewResponse,
 } from './trade-review';
 
@@ -13,6 +16,21 @@ afterEach(() => {
 });
 
 describe('trade-review client helpers', () => {
+    it('resolves session presets and rejects an unusable custom range', () => {
+        const custom = { from: '09:30', to: '11:00' };
+        expect(resolveTradeReviewWindow('all', custom)).toBeNull();
+        expect(resolveTradeReviewWindow('day', custom)).toEqual({ from: '08:45', to: '13:45' });
+        expect(resolveTradeReviewWindow('night', custom)).toEqual({ from: '15:00', to: '05:00' });
+        expect(resolveTradeReviewWindow('custom', custom)).toEqual(custom);
+        expect(resolveTradeReviewWindow('custom', { from: '09:30', to: '09:30' })).toBeNull();
+        expect(resolveTradeReviewWindow('custom', { from: '', to: '11:00' })).toBeNull();
+        expect(tradeReviewWindowLabel({ time_from: '15:00', time_to: '05:00' })).toBe('15:00–05:00');
+        expect(tradeReviewWindowLabel({})).toBe('');
+        expect(sameTradeReviewWindow({}, null)).toBe(true);
+        expect(sameTradeReviewWindow({ time_from: '09:30', time_to: '11:00' }, custom)).toBe(true);
+        expect(sameTradeReviewWindow({ time_from: null, time_to: null }, custom)).toBe(false);
+    });
+
     it('sends Content-Type: application/json on deleteTradeReview', async () => {
         const fetchMock = vi.fn().mockResolvedValue(
             new Response(JSON.stringify({ deleted: true, id: 'rev_123456' }), {

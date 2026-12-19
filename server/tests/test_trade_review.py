@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
 import httpx
+from pydantic import ValidationError
 import pytest
 
 from fubon_bridge.app import create_app
@@ -32,6 +33,7 @@ from fubon_bridge.trade_review import (
     _compute_round_trips,
     _convert_futopt_symbol,
     _format_fill_at,
+    _in_time_window,
     _futopt_symbol_terms,
     _infer_multiplier,
     _intraday_position_at_fill,
@@ -577,6 +579,41 @@ def test_paper_source_reads_local_paper_book_and_fifo_metrics(tmp_path):
     assert m["total_fee"] == 80.0
     assert m["total_tax"] == 20.0
     assert m["authoritative_realized_pnl"] == 100.0  # 200 gross - 80 fee - 20 tax
+
+    # 只看 09:00–09:20：留下第一段來回，整日的權威損益與費稅不顯示
+    windowed = service.daily_summary(
+        DailyTradeSummaryRequest(source="paper", include_market_context=False, time_from="09:00", time_to="09:20")
+    )
+    wm = windowed["metrics"]
+    assert (windowed["time_from"], windowed["time_to"]) == ("09:00", "09:20")
+    assert [f["time"][:5] for f in windowed["fills"]] == ["09:05", "09:15"]
+    assert len(windowed["orders"]) == 2
+    assert wm["fill_count"] == 2 and wm["round_trip_count"] == 1 and wm["win_count"] == 1
+    assert wm["authoritative_realized_pnl"] is None and wm["total_fee"] is None
+    assert any("09:00–09:20" in w for w in windowed["warnings"])
+    assert "檢討時段：09:00–09:20" in build_trade_review_prompt(windowed)[1]
+    assert "檢討時段" not in build_trade_review_prompt(snap)[1]
+
+    # 起晚於迄＝跨午夜：22:00–09:10 只含 09:05 那筆
+    overnight = service.daily_summary(
+        DailyTradeSummaryRequest(source="paper", include_market_context=False, time_from="22:00", time_to="09:10")
+    )
+    assert [f["time"][:5] for f in overnight["fills"]] == ["09:05"]
+    assert overnight["metrics"]["round_trip_count"] == 0
+
+
+def test_time_window_matching_and_validation():
+    assert _in_time_window({"time": "13:45:00"}, ("08:45", "13:45"))
+    assert not _in_time_window({"time": "13:46:00"}, ("08:45", "13:45"))
+    assert _in_time_window({"time": "23:10:00"}, ("15:00", "05:00"))
+    assert _in_time_window({"time": "04:59:59"}, ("15:00", "05:00"))
+    assert not _in_time_window({"time": "09:00:00"}, ("15:00", "05:00"))
+    assert not _in_time_window({"time": ""}, ("08:45", "13:45"))
+    for bad in ({"time_from": "09:00"}, {"time_from": "09:00", "time_to": "09:00"}, {"time_from": "24:00", "time_to": "09:00"}):
+        with pytest.raises(ValidationError):
+            DailyTradeSummaryRequest(**bad)
+        with pytest.raises(ValidationError):
+            TradeReviewRequest(**bad)
 
 
 def test_ai_review_execution_persistence_empty_guard_and_http_security(monkeypatch, tmp_path):

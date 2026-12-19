@@ -13,7 +13,7 @@ import time
 from typing import Annotated, Any, Callable, Literal, NamedTuple
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .account_rate import ACCOUNT_READS, ACCOUNT_WINDOW_SECONDS
 from .history_cache import cached_read
@@ -96,6 +96,34 @@ class TradeReviewError(Exception):
         self.detail = detail
 
 
+TimeOfDay = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
+
+
+def _check_time_window(req: Any) -> Any:
+    if (req.time_from is None) != (req.time_to is None):
+        raise ValueError("時段的起訖時間須同時指定")
+    if req.time_from is not None and req.time_from == req.time_to:
+        raise ValueError("時段的起訖時間不可相同")
+    return req
+
+
+def _time_window(req: Any) -> tuple[str, str] | None:
+    return (req.time_from, req.time_to) if req.time_from and req.time_to else None
+
+
+def _in_time_window(row: dict[str, Any], window: tuple[str, str]) -> bool:
+    """Whether a fill/order's wall-clock time falls in the window; rows without a time are left out."""
+    hhmm = str(row.get("time") or "")[:5]
+    if not re.fullmatch(r"\d{2}:\d{2}", hhmm):
+        return False
+    start, end = window
+    return start <= hhmm <= end if start <= end else (hhmm >= start or hhmm <= end)
+
+
+def _time_window_label(window: tuple[str, str]) -> str:
+    return f"{window[0]}–{window[1]}" + ("（跨午夜）" if window[0] > window[1] else "")
+
+
 class DailyTradeSummaryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -112,6 +140,13 @@ class DailyTradeSummaryRequest(BaseModel):
     # 臺指、小台可各自指定（鍵為 TXF／MXF／TMF），優先於上面三類
     fee_index_per_lot: dict[Literal["TXF", "MXF", "TMF"], Annotated[float, Field(ge=0, le=100_000)]] | None = None
     tax_rate_pct: float | None = Field(default=None, ge=0, le=1)
+    # 只檢討這段時間內的委託與成交（台北時間 HH:MM，含頭尾）；起晚於迄表示跨午夜（如夜盤 15:00–05:00）
+    time_from: TimeOfDay | None = None
+    time_to: TimeOfDay | None = None
+
+    @model_validator(mode="after")
+    def _validate_time_window(self):
+        return _check_time_window(self)
 
 
 class TradeReviewRequest(BaseModel):
@@ -135,6 +170,13 @@ class TradeReviewRequest(BaseModel):
     # 臺指、小台可各自指定（鍵為 TXF／MXF／TMF），優先於上面三類
     fee_index_per_lot: dict[Literal["TXF", "MXF", "TMF"], Annotated[float, Field(ge=0, le=100_000)]] | None = None
     tax_rate_pct: float | None = Field(default=None, ge=0, le=1)
+    # 只檢討這段時間內的委託與成交（台北時間 HH:MM，含頭尾）；起晚於迄表示跨午夜（如夜盤 15:00–05:00）
+    time_from: TimeOfDay | None = None
+    time_to: TimeOfDay | None = None
+
+    @model_validator(mode="after")
+    def _validate_time_window(self):
+        return _check_time_window(self)
 
     @field_validator("model")
     @classmethod
@@ -1206,6 +1248,13 @@ def build_trade_review_prompt(
     sections.append(
         "【檢討範圍與基本摘要】\n"
         f"- 交易日期：{snapshot.get('date')}\n"
+        + (
+            f"- 檢討時段：{_time_window_label((snapshot['time_from'], snapshot['time_to']))}"
+            "（只含這段時間的委託與成交，請勿評論時段外的交易）\n"
+            if snapshot.get("time_from") and snapshot.get("time_to")
+            else ""
+        )
+        +
         f"- 資料來源：{source_label}\n"
         f"- 檢討視角：{focus_title}\n"
         + ("- 涵蓋帳戶（已去識別化）：\n  " + "\n  ".join(acct_lines) if acct_lines else "- 涵蓋帳戶：未指定")
@@ -1602,6 +1651,8 @@ class TradeReviewService:
         self.dto_loader = dto_loader
         self._cache_lock = threading.Lock()
         self._cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+        # 券商／帳簿原始資料：換時段只重新篩選，不重打券商 API
+        self._raw_cache: dict[tuple[Any, ...], tuple[float, Any]] = {}
         self._symbol_cache: dict[tuple[Any, ...], tuple[str, str]] = {}
         # 追問完成後重讀紀錄再寫回，同一筆同時追問兩題時不會互相蓋掉
         self._follow_up_lock = threading.Lock()
@@ -2583,6 +2634,7 @@ class TradeReviewService:
             acct_key_filter,
             req.include_market_context,
             _futopt_cost(req),
+            _time_window(req),
         )
         if not req.refresh:
             with self._cache_lock:
@@ -2591,17 +2643,38 @@ class TradeReviewService:
                     return deepcopy(cached[1])
 
         resolved_accounts, account_scope = self._resolve_accounts(req.source, req.account)
-        raw_data = (
-            self._fetch_broker_data(resolved_accounts, target_date, today)
-            if req.source == "broker"
-            else self._fetch_paper_data(resolved_accounts, target_date, today)
-        )
+        raw_key = cache_key[:4]
+        raw_data = None
+        if not req.refresh:
+            with self._cache_lock:
+                hit = self._raw_cache.get(raw_key)
+                if hit and time.monotonic() - hit[0] < _SNAPSHOT_CACHE_TTL:
+                    raw_data = deepcopy(hit[1])
+        if raw_data is None:
+            raw_data = (
+                self._fetch_broker_data(resolved_accounts, target_date, today)
+                if req.source == "broker"
+                else self._fetch_paper_data(resolved_accounts, target_date, today)
+            )
+            with self._cache_lock:
+                if len(self._raw_cache) >= 12:
+                    self._raw_cache.pop(next(iter(self._raw_cache)))
+                self._raw_cache[raw_key] = (time.monotonic(), deepcopy(raw_data))
 
         with self.broker.lock:
             catalog_snapshot = deepcopy(self.broker.catalog)
 
         fills = sorted(raw_data["fills"], key=_multi_day_sort_key)
         orders = raw_data["orders"]
+        warnings = list(raw_data["warnings"])
+        window = _time_window(req)
+        if window is not None:
+            fills = [f for f in fills if _in_time_window(f, window)]
+            orders = [o for o in orders if _in_time_window(o, window)]
+            warnings.append(
+                f"只列入 {_time_window_label(window)} 的委託與成交；時段外建立的部位在時段內平倉會列為未配對。"
+                "券商的已實現損益與費稅是整日數字，選了時段就不顯示。"
+            )
         future_products = _load_future_products(self.broker) if any(f.get("security_type") == "FUT" for f in fills) else {}
         pnl_basis: Literal["paper_exact", "intraday_fifo_estimate"] = (
             "paper_exact" if req.source == "paper" else "intraday_fifo_estimate"
@@ -2621,15 +2694,15 @@ class TradeReviewService:
             fills=fills,
             round_trips=round_trips,
             unmatched_fills_count=unmatched_count,
-            close_records=raw_data["close_records"],
-            realized_rows=raw_data["realized_rows"],
+            # 券商的平倉紀錄、已實現損益與權益是整日數字，選了時段就不拿來算損益與費稅
+            close_records=[] if window else raw_data["close_records"],
+            realized_rows=[] if window else raw_data["realized_rows"],
             positions=raw_data["positions"],
-            equities=raw_data["equities"],
-            paper_overviews=raw_data.get("paper_overviews", []),
+            equities=[] if window else raw_data["equities"],
+            paper_overviews=[] if window else raw_data.get("paper_overviews", []),
             cost=_futopt_cost(req) if req.source == "broker" else None,
         )
 
-        warnings = list(raw_data["warnings"])
         market_context: list[dict[str, Any]] = []
         if req.include_market_context and fills:
             market_context = self._enrich_market_context(
@@ -2653,6 +2726,8 @@ class TradeReviewService:
 
         snapshot = {
             "date": target_date.isoformat(),
+            "time_from": req.time_from,
+            "time_to": req.time_to,
             "is_today": target_date == today,
             "source": req.source,
             "mode": self.broker.config.mode,
@@ -2691,6 +2766,8 @@ class TradeReviewService:
             fee_stock_per_lot=req.fee_stock_per_lot,
             fee_index_per_lot=req.fee_index_per_lot,
             tax_rate_pct=req.tax_rate_pct,
+            time_from=req.time_from,
+            time_to=req.time_to,
         )
         snapshot = await asyncio.to_thread(self.daily_summary, summary_req)
 
@@ -2698,6 +2775,12 @@ class TradeReviewService:
             snapshot[k]
             for k in ("orders", "fills", "close_records", "realized_rows", "positions")
         )
+        window = _time_window(req)
+        if window is not None and not (snapshot["orders"] or snapshot["fills"]):
+            raise TradeReviewError(
+                400,
+                f"{snapshot['date']} {_time_window_label(window)} 沒有任何委託或成交，請調整時段後再試",
+            )
         if not has_activity:
             raise TradeReviewError(
                 400,
@@ -2728,6 +2811,8 @@ class TradeReviewService:
         record = {
             "id": uuid.uuid4().hex,
             "date": snapshot["date"],
+            "time_from": snapshot["time_from"],
+            "time_to": snapshot["time_to"],
             "source": snapshot["source"],
             "mode": snapshot["mode"],
             "read_only": snapshot["read_only"],
