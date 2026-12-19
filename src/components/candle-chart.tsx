@@ -28,6 +28,7 @@ import {
     CandlestickSeries,
     ColorType,
     createChart,
+    CrosshairMode,
     HistogramSeries,
     LineSeries,
     LineStyle,
@@ -198,6 +199,9 @@ import {
     wallClockToUtc
 } from '../lib/utils/kbars';
 import { roundToTick, tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
+import { createPriceFormatSync } from '../lib/chart-price-format';
+import { useTickBandsVersion } from '../lib/tick-bands';
+import { useChartCrosshairFree } from '../lib/chart-price-prefs';
 import {
     attachPanAutoScale, dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomPriceRange,
 } from '../lib/price-axis-zoom';
@@ -745,6 +749,15 @@ export function CandleChart({
     const contractRef = useRef(contract);
     contractRef.current = contract;
     const lastPriceRef = useRef<number | null>(null);
+    // K 棒序列的價格格式：有跳動點的商品依跳動點顯示（十字線、現價、委託線的價格軸標籤都是可下單的價位）
+    const priceFmtRef = useRef(createPriceFormatSync((priceFormat) => candleSeriesRef.current?.applyOptions({ priceFormat })));
+    // 級距表（tick_rule）晚到：重新決定 minMove（formatter 本身每次都查最新級距）
+    const tickBandsVersion = useTickBandsVersion();
+    useEffect(() => {
+        if (tickBandsVersion === 0) return;
+        priceFmtRef.current.reset();
+        priceFmtRef.current.sync(contractRef.current, barsRef.current.at(-1)?.close ?? null);
+    }, [tickBandsVersion]);
     // lastPriceRef 來自哪一檔：換商品後、第一筆成交前不能拿前一檔的價格建券商條件單
     const lastPriceCodeRef = useRef<string | null>(null);
     // 零股停損停利：觸價引擎看零股成交價，建立時判斷在現價上方／下方也必須
@@ -842,6 +855,7 @@ export function CandleChart({
         });
         chartRef.current = chart;
         candleSeriesRef.current = candles;
+        priceFmtRef.current.reset(); // 新 series：下一次 sync 一定套用
         // 可見範圍最高／最低標記（#240）：樣式與顯示由下方 effect 套用
         const highLow = new HighLowLayer({ ...highLowColors(c), visible: false, format: (p) => String(p) });
         candles.attachPrimitive(highLow);
@@ -1333,6 +1347,7 @@ export function CandleChart({
             loadedKeyRef.current = loadKey; // live bars may build from here
         };
         const applyBars = (bars: Candle[]) => {
+            priceFmtRef.current.sync(contract, bars.at(-1)?.close ?? null);
             candleSeriesRef.current?.setData(
                 bars.map((b) => ({
                     time: b.time as UTCTimestamp,
@@ -1560,6 +1575,8 @@ export function CandleChart({
         }
         const bar = touched.at(-1);
         if (!bar) return;
+        // 價格格式跟著實際入圖的收盤價（股票跨價位級距時跳動點會變）
+        priceFmtRef.current.sync(contract, bar.close);
         if (bar !== last) setDataVersion((v) => v + 1);
         else {
         if (liveIndicatorRef.current.length) {
@@ -2290,6 +2307,7 @@ export function CandleChart({
     useEffect(() => {
         barTimesRef.current = barsRef.current.map((b) => b.time);
     }, [dataVersion]);
+    const crosshairFree = useChartCrosshairFree();
     const drawings = useChartDrawings({
         contract,
         contextKey: `${tf.minutes}:${dayOnly}:${historySeq}:${marketSession}`,
@@ -2318,6 +2336,8 @@ export function CandleChart({
         // （零股＝股數）。不知道乘數時不顯示損益
         pnlPerPoint: drawingPnlPerPoint(contract, orderMarket, orderSettings),
         chartBackground: colors.labelBg,
+        // 設定「十字線自由移動」：開＝游標在哪就在哪（Normal）；預設 Magnet 吸到收盤價
+        crosshairMode: crosshairFree ? CrosshairMode.Normal : CrosshairMode.Magnet,
     });
     drawingsRef.current = drawings;
     // K 線圖滑鼠的唯一入口：依指標擁有者分派給委託線、畫圖、點價下單或圖表
@@ -2364,10 +2384,13 @@ export function CandleChart({
                 lineWidth: 1,
                 lineStyle: 2, // dashed
                 axisLabelVisible: true,
+                // 價格軸標籤依跳動點顯示；觸發價不在跳動點上（警示可以設任意價）時
+                // 標題補上實際觸發價，不讓吸附後的標籤被當成觸發價
                 title:
-                    t.kind === 'alert'
+                    (t.kind === 'alert'
                         ? '警示'
-                        : `${t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}`,
+                        : `${t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}`) +
+                    (contract.security_type === 'IND' || roundToTick(contract, t.price) === t.price ? '' : ` ${t.price}`),
             }),
         );
         return () => {
