@@ -44,21 +44,30 @@ export const zeroLine = style({
 export const curveUp = style({ stroke: vars.color.up });
 export const curveDown = style({ stroke: vars.color.down });
 
-export const rangeField = style({
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: vars.space.xs,
-    fontSize: '0.72rem',
-    color: vars.color.mutedForeground,
-    whiteSpace: 'nowrap',
+// 查詢列：間距與字級比照富邦查詢面板（fubon-api-panel 的 root），兩邊的日期欄位看起來一致
+export const rangeBar = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 12,
+    padding: 12,
+    flexShrink: 0,
+    minWidth: 0,
+    fontFamily: vars.font.body,
+    fontSize: '0.78rem',
 });
 
-export const rangeInput = style({
-    height: 24,
-    padding: `0 ${vars.space.xs}`,
-    fontSize: '0.72rem',
-    color: vars.color.foreground,
-    background: 'transparent',
-    border: `1px solid ${vars.color.border}`,
-    borderRadius: vars.radius.sm,
+export const rangeMeta = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: vars.space.sm,
+    minWidth: 0,
+});
+
+export const rangeNotes = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: vars.space.sm,
+    minWidth: 0,
 });
