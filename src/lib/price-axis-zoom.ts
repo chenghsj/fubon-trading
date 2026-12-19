@@ -41,6 +41,72 @@ export function zoomPriceRange(range: PriceRange, anchor: number | null, factor:
     return { from: center - (center - lo) * f, to: center + (hi - center) * f };
 }
 
+/**
+ * 對數座標版的 zoomPriceRange：在 ln(價格) 上以 anchor 為中心伸縮，游標下的價位
+ * 不動、上下依漲跌幅比例伸縮。價格必須為正；minSpan 仍以價格寬度計。
+ */
+export function zoomLogPriceRange(range: PriceRange, anchor: number | null, factor: number, minSpan = 0): PriceRange | null {
+    const lo = Math.min(range.from, range.to);
+    const hi = Math.max(range.from, range.to);
+    if (!(lo > 0) || !Number.isFinite(hi)) return null;
+    const next = zoomPriceRange({ from: Math.log(lo), to: Math.log(hi) },
+        anchor !== null && anchor > 0 ? Math.log(anchor) : null, factor);
+    if (!next) return null;
+    const out = { from: Math.exp(next.from), to: Math.exp(next.to) };
+    if (!Number.isFinite(out.from) || !Number.isFinite(out.to)) return null;
+    // 拉近不得縮到比最小寬度還窄
+    if (factor < 1 && minSpan > 0 && out.to - out.from < minSpan) return null;
+    return out;
+}
+
+/** setLogPriceRange 需要的價格軸操作（lightweight-charts 的 IPriceScaleApi 子集）。 */
+export interface LogPriceScale {
+    getVisibleRange(): PriceRange | null;
+    setVisibleRange(range: PriceRange): void;
+}
+
+/** 探測用的內部對數座標：夠大，讀回的價格不受最小跳動四捨五入影響。 */
+const LOG_PROBE = 20;
+
+/**
+ * 對數座標下把價格軸設成指定的「價格」區間。
+ *
+ * lightweight-charts 5.2 的 setVisibleRange 在對數模式把數值直接當成內部對數座標
+ * （logical = log10(價格 + c) + o，c = 10^-o），getVisibleRange 卻回價格。o 預設 4，
+ * 自動縮放到的價格區間寬度 < 1 時會加大，而且沒有公開 API 可讀 — 所以先設一個已知的
+ * 內部座標、讀回價格反推 o，再用它把要的價格換成內部座標設回去。兩步同步完成、
+ * 中間不會重繪。反推失敗回 false（此時區間已被探測值蓋掉，呼叫端要自行還原）。
+ */
+export function setLogPriceRange(scale: LogPriceScale, range: PriceRange): boolean {
+    if (!(range.from > 0) || !(range.to > 0)) return false;
+    scale.setVisibleRange({ from: LOG_PROBE - 1, to: LOG_PROBE });
+    const probed = scale.getVisibleRange()?.to;
+    if (probed === undefined || !Number.isFinite(probed) || probed <= 0) return false;
+    const offset = Math.round(LOG_PROBE - Math.log10(probed));
+    const coord = Math.pow(10, -offset);
+    const toLogical = (price: number) => Math.log10(price + coord) + offset;
+    scale.setVisibleRange({ from: toLogical(range.from), to: toLogical(range.to) });
+    return true;
+}
+
+/** 上一次在對數座標下設進去的精確區間，與當時讀回（已四捨五入）的區間。 */
+export interface LogRangeMemo { exact: PriceRange; read: PriceRange }
+
+/**
+ * 對數座標下這一下滾輪要拿來伸縮的基準區間。
+ *
+ * 對數模式的 getVisibleRange 會把價格四捨五入到最小跳動：直接拿它當基準，小幅滾動
+ * （觸控板）每次都被捨掉而累積不起來，下緣也可能被捨成 0 而無法取對數。所以讀回值
+ * 與上次設完時讀到的一樣（沒有別的東西動過價格軸）就沿用上次的精確區間；否則用
+ * 讀回值，並把非正的下緣墊到 floor（半個跳動）。
+ */
+export function logZoomBase(read: PriceRange, memo: LogRangeMemo | null, floor: number): PriceRange {
+    if (memo && memo.read.from === read.from && memo.read.to === read.to) return memo.exact;
+    const lo = Math.min(read.from, read.to);
+    const hi = Math.max(read.from, read.to);
+    return { from: lo > 0 ? lo : Math.min(floor, hi / 2), to: hi };
+}
+
 export interface WheelLike {
     clientX: number; clientY: number; deltaY: number;
     altKey: boolean; ctrlKey: boolean; metaKey: boolean;
