@@ -1518,6 +1518,7 @@ export function TradeReviewView({
                         key={review.id}
                         review={review}
                         asking={asking}
+                        engineLabel={activeEngineLabel}
                         error={askError}
                         onAsk={askQuestion}
                         sanitizeText={sanitizeText}

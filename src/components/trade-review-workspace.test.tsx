@@ -328,7 +328,8 @@ describe('TradeReviewWorkspace', () => {
             }],
         };
         mocks.requestReview.mockResolvedValue({ ...reviewFixture, can_follow_up: true, followups: [] });
-        mocks.askReview.mockResolvedValue(answered);
+        let finishAnswer: (value: TradeReviewResponse) => void = () => {};
+        mocks.askReview.mockReturnValue(new Promise<TradeReviewResponse>((resolve) => { finishAnswer = resolve; }));
         render(<TradeReviewWorkspace active={true} />);
         await screen.findByTestId('trade-review-kpis');
         await user.click(screen.getByRole('button', { name: '開始 AI 檢討' }));
@@ -340,6 +341,13 @@ describe('TradeReviewWorkspace', () => {
         const [id, payload] = mocks.askReview.mock.calls[0] as [string, unknown];
         expect(id).toBe(reviewFixture.id);
         expect(payload).toMatchObject({ question: '09:00 那筆算追高嗎？', provider: expect.any(String) });
+
+        // 回答回來前：問題先出現在問答串，並顯示正在回答與經過秒數
+        const pending = await screen.findByTestId('trade-review-followup-pending');
+        expect(within(pending).getByText('問：09:00 那筆算追高嗎？')).toBeDefined();
+        expect(within(pending).getByText(/正在以 .+ 回答（\d+s）…/)).toBeDefined();
+        await act(async () => { finishAnswer(answered); });
+        await waitFor(() => expect(screen.queryByTestId('trade-review-followup-pending')).toBeNull());
         expect(await screen.findByText('問：09:00 那筆算追高嗎？')).toBeDefined();
         expect(screen.getByText('40%')).toBeDefined();
         expect((screen.getByRole('textbox', { name: '追問問題' }) as HTMLInputElement).value).toBe('');
