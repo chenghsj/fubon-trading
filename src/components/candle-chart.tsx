@@ -59,6 +59,7 @@ import {
     LockOpen,
     Maximize2,
     MoreHorizontal,
+    Move,
     OctagonX,
     Rows3,
     Settings2,
@@ -201,7 +202,7 @@ import {
 import { roundToTick, tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
 import { createPriceFormatSync } from '../lib/chart-price-format';
 import { useTickBandsVersion } from '../lib/tick-bands';
-import { useChartCrosshairFree } from '../lib/chart-price-prefs';
+import { setChartCrosshairFree, useChartCrosshairFree } from '../lib/chart-price-prefs';
 import {
     attachPanAutoScale, dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, wheelZoomFactor, zoomPriceRange,
 } from '../lib/price-axis-zoom';
@@ -2336,7 +2337,7 @@ export function CandleChart({
         // （零股＝股數）。不知道乘數時不顯示損益
         pnlPerPoint: drawingPnlPerPoint(contract, orderMarket, orderSettings),
         chartBackground: colors.labelBg,
-        // 設定「十字線自由移動」：開＝游標在哪就在哪（Normal）；預設 Magnet 吸到收盤價
+        // 工具列「十字線自由移動」：開＝游標在哪就在哪（Normal）；預設 Magnet 吸到收盤價
         crosshairMode: crosshairFree ? CrosshairMode.Normal : CrosshairMode.Magnet,
     });
     drawingsRef.current = drawings;
@@ -2672,6 +2673,17 @@ export function CandleChart({
                         對數
                     </Button>
                 )}
+                <Button size="compact" variant="ghost"
+                    className={styles.iconBtnToggle[crosshairFree ? 'on' : 'off']}
+                    onClick={() => setChartCrosshairFree(!crosshairFree)}
+                    title={crosshairFree
+                        ? '十字線：自由移動（橫線停在游標所在價位）— 點擊改回吸附收盤價；所有 K 線圖共用'
+                        : '十字線：吸附 K 棒收盤價 — 點擊改為自由移動（橫線停在游標所在價位）；所有 K 線圖共用'}
+                    aria-label='十字線自由移動'
+                    aria-pressed={crosshairFree}
+                >
+                    <Move size={12} />
+                </Button>
                 <Button size="compact" variant="ghost"
                     className={styles.iconBtnToggle[gridStyle === 'none' ? 'off' : 'on']}
                     onClick={() => setChartGridStyle(nextChartGridStyle(gridStyle))}
