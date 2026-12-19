@@ -14,6 +14,7 @@ import { dateStrOffset } from '../lib/utils/kbars';
 import * as dock from './bottom-dock.css';
 import * as panel from './panel.css';
 import * as styles from './pnl-panel.css';
+import * as api from './fubon-api-panel.css';
 import { AsyncStatus } from './async-status';
 import { useServerInfo } from '../lib/server-info-store';
 import { brokerCapabilities } from '../lib/broker-capabilities';
@@ -119,15 +120,22 @@ export function PnlPanel({ range: rangeProp, onRange, market = 'all' }: {
         useCallback(() => fetchPnl(tradable, range), [key, range.start, range.end]),
         `pnl:${range.start}:${range.end}:${key}`, tradable.length > 0 && rangeValid, tradable,
     );
-    const controls = <div className={panel.refreshToolbar}>
-        <label className={styles.rangeField}>開始日期<input type='date' className={styles.rangeInput} value={range.start} max={range.end || undefined} onChange={e => setRange({ start: e.target.value })} /></label>
-        <label className={styles.rangeField}>結束日期<input type='date' className={styles.rangeInput} value={range.end} min={range.start || undefined} onChange={e => setRange({ end: e.target.value })} /></label>
-        {!rangeValid && <span role='status'>開始日期不能晚於結束日期</span>}
-        {ledger !== 'broker-api' && <span>{ledger === 'local-sim'
-            ? '本機平均成本平倉損益；未設定費稅的商品不含完整費稅'
-            : '僅涵蓋券商目前回傳的紀錄，未保證完整歷史區間'}</span>}
-        {error && <span role="status">查詢失敗，保留上次資料：{error}</span>}
-        <RefreshButton label="更新已實現損益" loading={loading} disabled={tradable.length === 0 || !rangeValid} onClick={() => void refresh()} />
+    // 查詢列和同一個分頁群組裡的富邦查詢面板（期權配對損益、平倉紀錄）用同一套欄位樣式
+    const controls = <div className={styles.rangeBar}>
+        <div className={api.fields}>
+            <label className={api.label}>開始日期<input type='date' className={api.input} value={range.start} max={range.end || undefined} onChange={e => setRange({ start: e.target.value })} /></label>
+            <label className={api.label}>結束日期<input type='date' className={api.input} value={range.end} min={range.start || undefined} onChange={e => setRange({ end: e.target.value })} /></label>
+        </div>
+        <div className={styles.rangeMeta}>
+            <div className={styles.rangeNotes}>
+                {!rangeValid && <span role='status'>開始日期不能晚於結束日期</span>}
+                {ledger !== 'broker-api' && <span className={api.muted}>{ledger === 'local-sim'
+                    ? '本機平均成本平倉損益；未設定費稅的商品不含完整費稅'
+                    : '僅涵蓋券商目前回傳的紀錄，未保證完整歷史區間'}</span>}
+                {error && <span role="status">查詢失敗，保留上次資料：{error}</span>}
+            </div>
+            <RefreshButton label="更新已實現損益" loading={loading} disabled={tradable.length === 0 || !rangeValid} onClick={() => void refresh()} />
+        </div>
     </div>;
     const rows = data ?? [];
     const total = rows.reduce((s, r) => s + r.pnl, 0);

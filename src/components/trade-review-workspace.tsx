@@ -10,6 +10,7 @@ import {
     Copy,
     History,
     Loader2,
+    Maximize2,
     RefreshCw,
     ShieldAlert,
     Sparkles,
@@ -21,7 +22,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
 import { AiProviderOptions } from './ai-provider-options';
-import { FuturesCostFields } from './futures-cost-fields';
+import { CollapsibleFuturesCostFields } from './futures-cost-fields';
 import { useTradeReviewCost } from '../lib/costs';
 import { TerminalDialog } from './terminal-dialog';
 import { TradeReviewFollowUps } from './trade-review-followups';
@@ -52,6 +53,8 @@ import {
     requestTradeReview,
     TRADE_REVIEW_FOCUS_OPTIONS,
     type DailyTradeSnapshot,
+    TRADE_REVIEW_MAX_RANGE_DAYS,
+    tradeReviewPeriodLabel,
     type NativeAccountSelector,
     type TradeReviewAccount,
     type TradeReviewAccountsResponse,
@@ -140,8 +143,11 @@ export interface TradeReviewController {
     accountsError: string | null;
     source: TradeSource;
     setSource: (source: TradeSource) => void;
+    // 檢討期間的迄日；單日檢討時起訖相同
     date: string;
     setDate: (date: string) => void;
+    startDate: string;
+    setStartDate: (date: string) => void;
     accountKey: string;
     setAccountKey: (key: string) => void;
     availableAccounts: TradeReviewAccount[];
@@ -183,6 +189,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
     const [source, setSourceState] = useState<TradeSource>('broker');
     const [sourceInitialized, setSourceInitialized] = useState(false);
     const [date, setDateState] = useState<string>(() => todayStr());
+    const [startDate, setStartDateState] = useState<string>(() => todayStr());
     const [accountKey, setAccountKeyState] = useState<string>(ALL_ACCOUNTS_VALUE);
     const [includeMarketContext, setIncludeMarketContext] = useState(true);
     const [focus, setFocus] = useState<TradeReviewFocus>('comprehensive');
@@ -243,11 +250,22 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         setAccountKeyState(ALL_ACCOUNTS_VALUE);
     }, [resetReviewScope, source, sourceInitialized]);
 
+    // 起訖互相夾住：迄日早於起日時把起日拉到同一天，期間超過上限時把另一端拉近
     const setDate = useCallback((next: string) => {
         if (next === date) return;
         resetReviewScope();
         setDateState(next);
+        setStartDateState((prev) => clampRangeStart(prev, next));
     }, [date, resetReviewScope]);
+
+    const setStartDate = useCallback((next: string) => {
+        if (next === startDate) return;
+        resetReviewScope();
+        setStartDateState(next);
+        setDateState((prev) => clampRangeEnd(next, prev));
+    }, [resetReviewScope, startDate]);
+
+    const rangeParams = useMemo(() => (startDate < date ? { start_date: startDate } : {}), [date, startDate]);
 
     const setAccountKey = useCallback((next: string) => {
         if (next === accountKey) return;
@@ -350,6 +368,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         void fetchDailyTradeSummary(
             {
                 date,
+                ...rangeParams,
                 source,
                 account: selectedAccount,
                 include_market_context: includeMarketContext,
@@ -370,7 +389,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 setSnapshot(null);
                 setLoadingSummary(false);
             });
-    }, [active, cost, date, includeMarketContext, selectedAccount, source]);
+    }, [active, cost, date, includeMarketContext, rangeParams, selectedAccount, source]);
 
     useEffect(() => {
         if (!active || !sourceInitialized) return;
@@ -432,6 +451,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         void requestTradeReview(
             {
                 date,
+                ...rangeParams,
                 source,
                 account: selectedAccount,
                 include_market_context: includeMarketContext,
@@ -463,7 +483,7 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
                 setFailedProvider(concreteProviderId);
                 setAnalyzing(false);
             });
-    }, [cost, date, focus, includeMarketContext, resolveAiRequest, selectedAccount, source, userNotes]);
+    }, [cost, date, focus, includeMarketContext, rangeParams, resolveAiRequest, selectedAccount, source, userNotes]);
 
     const selectReview = useCallback((item: TradeReviewResponse) => {
         askAbortRef.current?.abort();
@@ -520,6 +540,8 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         setSource,
         date,
         setDate,
+        startDate,
+        setStartDate,
         accountKey,
         setAccountKey,
         availableAccounts,
@@ -534,7 +556,9 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         providersResp,
         providersError,
         loadingProviders,
-        snapshot: snapshot?.source === source && snapshot.date === date ? snapshot : null,
+        snapshot: snapshot?.source === source && snapshot.date === date && (snapshot.start_date ?? snapshot.date) === startDate
+            ? snapshot
+            : null,
         loadingSummary,
         summaryError,
         refreshSummary: loadSummary,
@@ -553,6 +577,24 @@ export function useTradeReviewController({ active }: { active: boolean }): Trade
         askError,
         askQuestion,
     };
+}
+
+function shiftDate(day: string, days: number): string {
+    const d = new Date(`${day}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+}
+
+function clampRangeStart(start: string, end: string): string {
+    if (start > end) return end;
+    const earliest = shiftDate(end, -(TRADE_REVIEW_MAX_RANGE_DAYS - 1));
+    return start < earliest ? earliest : start;
+}
+
+function clampRangeEnd(start: string, end: string): string {
+    if (end < start) return start;
+    const latest = shiftDate(start, TRADE_REVIEW_MAX_RANGE_DAYS - 1);
+    return end > latest ? latest : end;
 }
 
 function hasSnapshotActivity(snapshot: DailyTradeSnapshot | null): boolean {
@@ -588,6 +630,7 @@ export function TradeReviewView({
     const [showDetails, setShowDetails] = useState(false);
     const [showHistory, setShowHistory] = useState(false);
     const [copied, setCopied] = useState(false);
+    const [showReportModal, setShowReportModal] = useState(false);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => () => {
@@ -601,6 +644,8 @@ export function TradeReviewView({
         setSource,
         date,
         setDate,
+        startDate,
+        setStartDate,
         accountKey,
         setAccountKey,
         availableAccounts,
@@ -718,7 +763,10 @@ export function TradeReviewView({
 
     const selectCls = compact ? dialogStyles.panelSelectTrigger : dialogStyles.selectTrigger;
     const canAnalyze = hasSnapshotActivity(snapshot) && !loadingSummary && !analyzing;
-    const m = snapshot?.metrics ?? (review?.source === source && review.date === date ? review.metrics : null);
+    const m = snapshot?.metrics ?? (review?.source === source && review.date === date && (review.start_date ?? review.date) === startDate
+        ? review.metrics
+        : null);
+    const periodText = startDate < date ? `${startDate} ~ ${date}` : date;
     const sectionStatus = Object.entries(snapshot?.section_status ?? {});
     const sectionUnavailable = (section: string) => sectionStatus.some(
         ([key, status]) => key.endsWith(`:${section}`) && ['error', 'partial', 'unavailable'].includes(status),
@@ -752,13 +800,144 @@ export function TradeReviewView({
             ? { label: '盤中配對毛利估', value: m.estimated_intraday_gross_pnl, sub: '未扣費稅／不含隔夜' }
             : { label: '已實現損益', value: null, sub: '無已實現紀錄' };
 
+    // 檢討報告本體：面板內與報告視窗共用。視窗裡詳細補充直接展開
+    const renderReport = (inModal: boolean) => {
+        if (!review) return null;
+        return (
+privMoney ? (
+                            <div className={dialogStyles.emptyState}>金額遮罩已開啟，AI 檢討內容已隱藏。</div>
+                        ) : review.review ? (
+                            <>
+                                <div className={styles.verdictCard} data-testid={inModal ? 'trade-review-modal-verdict' : 'trade-review-verdict'}>
+                                    <span
+                                        className={styles.gradeBadge[review.review.grade ?? 'none']}
+                                        aria-label={`交易評等 ${review.review.grade ?? '未評等'}`}
+                                    >
+                                        {review.review.grade ?? '—'}
+                                    </span>
+                                    <div className={styles.verdictBody}>
+                                        <Markdown remarkPlugins={[remarkGfm]}>
+                                            {sanitizeText(review.review.verdict)}
+                                        </Markdown>
+                                    </div>
+                                </div>
+
+                                {review.review.strengths.length > 0 && (
+                                    <div className={styles.listBlock}>
+                                        <div className={styles.listTitle}>做得好的地方</div>
+                                        <ul className={styles.listUl}>
+                                            {review.review.strengths.map((item, i) => (
+                                                <li key={i}>
+                                                    <Markdown remarkPlugins={[remarkGfm]}>{sanitizeText(item)}</Markdown>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
+
+                                {review.review.issues.length > 0 && (
+                                    <div className={styles.listBlock}>
+                                        <div className={styles.listTitle}>需要改進的問題</div>
+                                        <ul className={styles.listUl}>
+                                            {review.review.issues.map((item, i) => (
+                                                <li key={i}>
+                                                    <Markdown remarkPlugins={[remarkGfm]}>{sanitizeText(item)}</Markdown>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
+
+                                {review.review.trade_notes.length > 0 && (
+                                    <div className={styles.listBlock}>
+                                        <div className={styles.listTitle}>關鍵交易點評</div>
+                                        {review.review.trade_notes.map((note, i) => (
+                                            <div key={i} className={styles.noteItem}>
+                                                <span className={styles.noteTag[note.tag]}>
+                                                    {note.tag === 'good' ? '佳' : note.tag === 'mistake' ? '失誤' : '注意'}
+                                                </span>
+                                                {(note.symbol || note.time_range) && (
+                                                    <span className={styles.noteScope}>
+                                                        {[note.symbol, note.time_range].filter(Boolean).join(' · ')}
+                                                    </span>
+                                                )}
+                                                <div className={dialogStyles.briefContent}>
+                                                    <Markdown remarkPlugins={[remarkGfm]}>
+                                                        {sanitizeText(note.comment)}
+                                                    </Markdown>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+
+                                {review.review.action_items.length > 0 && (
+                                    <div className={styles.listBlock}>
+                                        <div className={styles.listTitle}>下個交易日行動清單</div>
+                                        <ul className={styles.listUl}>
+                                            {review.review.action_items.map((item, i) => (
+                                                <li key={i}>
+                                                    <Markdown remarkPlugins={[remarkGfm]}>{sanitizeText(item)}</Markdown>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
+
+                                {review.analysis.trim() && (
+                                    <>
+                                        {!inModal && (
+                                            <div className={dialogStyles.detailsToggle}>
+                                                <Button
+                                                    size="compact"
+                                                    variant="ghost"
+                                                    onClick={() => setShowDetails((prev) => !prev)}
+                                                >
+                                                    {showDetails ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                                                    {showDetails ? '收合詳細補充' : '展開詳細補充'}
+                                                </Button>
+                                            </div>
+                                        )}
+                                        {(inModal || showDetails) && (
+                                            <div className={dialogStyles.markdownBody}>
+                                                <Markdown remarkPlugins={[remarkGfm]}>
+                                                    {sanitizeText(review.analysis)}
+                                                </Markdown>
+                                            </div>
+                                        )}
+                                    </>
+                                )}
+                            </>
+                        ) : (
+                            <div className={dialogStyles.markdownBody}>
+                                <Markdown remarkPlugins={[remarkGfm]}>
+                                    {sanitizeText(review.analysis)}
+                                </Markdown>
+                            </div>
+                        )
+        );
+    };
+
+    const followUps = review && !analyzing ? (
+        <TradeReviewFollowUps
+            key={review.id}
+            review={review}
+            asking={asking}
+            engineLabel={activeEngineLabel}
+            error={askError}
+            onAsk={askQuestion}
+            sanitizeText={sanitizeText}
+        />
+    ) : null;
+    const reportModalOpen = showReportModal && !!review;
+
     const feeTaxTotal = m && m.total_fee !== null && m.total_tax !== null
         ? m.total_fee + m.total_tax
         : null;
 
     return (
         <>
-            <div className={dialogStyles.controls}>
+            <div className={cn(dialogStyles.controls, styles.reviewControls)}>
                 <div
                     className={styles.safetyBanner[source === 'broker' ? 'readonly' : 'paper']}
                     data-testid="trade-review-safety-banner"
@@ -766,7 +945,7 @@ export function TradeReviewView({
                     <span>{bannerText}</span>
                     {snapshot && (
                         <span className={styles.kpiSub}>
-                            {snapshot.date} · {snapshot.accounts.length} 帳戶
+                            {tradeReviewPeriodLabel(snapshot)} · {snapshot.accounts.length} 帳戶
                         </span>
                     )}
                 </div>
@@ -785,10 +964,23 @@ export function TradeReviewView({
                         </SelectControl>
                     </label>
 
-                    <label className={dialogStyles.controlField}>
+                    <div className={dialogStyles.controlField}>
                         <span>日期</span>
                         <Input
-                            aria-label="交易日期"
+                            aria-label="起始日期"
+                            title={`起始日期（一次最多 ${TRADE_REVIEW_MAX_RANGE_DAYS} 天）`}
+                            type="date"
+                            max={todayStr()}
+                            className={styles.dateInput}
+                            value={startDate}
+                            onChange={(e) => {
+                                if (e.target.value) setStartDate(e.target.value);
+                            }}
+                        />
+                        <span>至</span>
+                        <Input
+                            aria-label="結束日期"
+                            title={`結束日期（一次最多 ${TRADE_REVIEW_MAX_RANGE_DAYS} 天）`}
                             type="date"
                             max={todayStr()}
                             className={styles.dateInput}
@@ -797,7 +989,7 @@ export function TradeReviewView({
                                 if (e.target.value) setDate(e.target.value);
                             }}
                         />
-                    </label>
+                    </div>
 
                     <label className={dialogStyles.controlField}>
                         <span>帳戶</span>
@@ -928,7 +1120,7 @@ export function TradeReviewView({
                     </div>
                 </div>
 
-                {source === 'broker' && <FuturesCostFields className={styles.costFields} />}
+                {source === 'broker' && <CollapsibleFuturesCostFields className={styles.costFields} />}
 
                 <div className={dialogStyles.promptRow}>
                     <Input
@@ -979,9 +1171,9 @@ export function TradeReviewView({
                         <span className={dialogStyles.statusLeft}>
                             <Loader2 size={14} className={`${dialogStyles.spinner} animate-spin`} aria-hidden />
                             {analyzing
-                                ? `正在以 ${activeEngineLabel} 分析 ${date} 交易紀錄（${elapsedSec}s）…`
+                                ? `正在以 ${activeEngineLabel} 分析 ${periodText} 交易紀錄（${elapsedSec}s）…`
                                 : loadingSummary
-                                    ? `正在讀取 ${date} 交易資料…`
+                                    ? `正在讀取 ${periodText} 交易資料…`
                                     : '正在檢查本機 AI 引擎…'}
                         </span>
                         {analyzing && (
@@ -1319,8 +1511,8 @@ export function TradeReviewView({
                 {snapshot && !hasSnapshotActivity(snapshot) && !loadingSummary && !summaryError && (
                     <div className={dialogStyles.emptyState}>
                         {sectionUnavailable('fills') || sectionUnavailable('orders') || sectionUnavailable('positions')
-                            ? `${snapshot.date} 交易資料取得不完整，請參考查詢提示。`
-                            : `${snapshot.date} 查無任何委託、成交或持倉資料；可切換日期或資料來源後重新讀取。`}
+                            ? `${tradeReviewPeriodLabel(snapshot)} 交易資料取得不完整，請參考查詢提示。`
+                            : `${tradeReviewPeriodLabel(snapshot)} 查無任何委託、成交或持倉資料；可切換日期或資料來源後重新讀取。`}
                     </div>
                 )}
 
@@ -1330,11 +1522,20 @@ export function TradeReviewView({
                             <div className={dialogStyles.metaItems}>
                                 <span>{review.provider_label}</span>
                                 {review.model && <span>模型 {review.model}</span>}
-                                <span>{review.date}</span>
+                                <span>{tradeReviewPeriodLabel(review)}</span>
                                 <span>{review.source === 'broker' ? '富邦真實交易' : 'Paper 模擬'}</span>
                                 <span>{review.duration_seconds}s</span>
                             </div>
                             <div className={dialogStyles.metaActions}>
+                                <Button
+                                    size="compact"
+                                    variant="outline"
+                                    title="在視窗中檢視這份檢討報告"
+                                    onClick={() => setShowReportModal(true)}
+                                >
+                                    <Maximize2 size={12} />
+                                    視窗檢視
+                                </Button>
                                 <Button size="compact" variant="outline" disabled={privMoney} onClick={() => void handleCopy()}>
                                     {copied ? <Check size={12} /> : <Copy size={12} />}
                                     {copied ? '已複製' : '複製檢討報告'}
@@ -1342,132 +1543,68 @@ export function TradeReviewView({
                             </div>
                         </div>
 
-                        {privMoney ? (
-                            <div className={dialogStyles.emptyState}>金額遮罩已開啟，AI 檢討內容已隱藏。</div>
-                        ) : review.review ? (
-                            <>
-                                <div className={styles.verdictCard} data-testid="trade-review-verdict">
-                                    <span
-                                        className={styles.gradeBadge[review.review.grade ?? 'none']}
-                                        aria-label={`交易評等 ${review.review.grade ?? '未評等'}`}
-                                    >
-                                        {review.review.grade ?? '—'}
-                                    </span>
-                                    <div className={styles.verdictBody}>
-                                        <Markdown remarkPlugins={[remarkGfm]}>
-                                            {sanitizeText(review.review.verdict)}
-                                        </Markdown>
-                                    </div>
-                                </div>
-
-                                {review.review.strengths.length > 0 && (
-                                    <div className={styles.listBlock}>
-                                        <div className={styles.listTitle}>做得好的地方</div>
-                                        <ul className={styles.listUl}>
-                                            {review.review.strengths.map((item, i) => (
-                                                <li key={i}>
-                                                    <Markdown remarkPlugins={[remarkGfm]}>{sanitizeText(item)}</Markdown>
-                                                </li>
-                                            ))}
-                                        </ul>
-                                    </div>
-                                )}
-
-                                {review.review.issues.length > 0 && (
-                                    <div className={styles.listBlock}>
-                                        <div className={styles.listTitle}>需要改進的問題</div>
-                                        <ul className={styles.listUl}>
-                                            {review.review.issues.map((item, i) => (
-                                                <li key={i}>
-                                                    <Markdown remarkPlugins={[remarkGfm]}>{sanitizeText(item)}</Markdown>
-                                                </li>
-                                            ))}
-                                        </ul>
-                                    </div>
-                                )}
-
-                                {review.review.trade_notes.length > 0 && (
-                                    <div className={styles.listBlock}>
-                                        <div className={styles.listTitle}>關鍵交易點評</div>
-                                        {review.review.trade_notes.map((note, i) => (
-                                            <div key={i} className={styles.noteItem}>
-                                                <span className={styles.noteTag[note.tag]}>
-                                                    {note.tag === 'good' ? '佳' : note.tag === 'mistake' ? '失誤' : '注意'}
-                                                </span>
-                                                {(note.symbol || note.time_range) && (
-                                                    <span className={styles.noteScope}>
-                                                        {[note.symbol, note.time_range].filter(Boolean).join(' · ')}
-                                                    </span>
-                                                )}
-                                                <div className={dialogStyles.briefContent}>
-                                                    <Markdown remarkPlugins={[remarkGfm]}>
-                                                        {sanitizeText(note.comment)}
-                                                    </Markdown>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                )}
-
-                                {review.review.action_items.length > 0 && (
-                                    <div className={styles.listBlock}>
-                                        <div className={styles.listTitle}>下個交易日行動清單</div>
-                                        <ul className={styles.listUl}>
-                                            {review.review.action_items.map((item, i) => (
-                                                <li key={i}>
-                                                    <Markdown remarkPlugins={[remarkGfm]}>{sanitizeText(item)}</Markdown>
-                                                </li>
-                                            ))}
-                                        </ul>
-                                    </div>
-                                )}
-
-                                {review.analysis.trim() && (
-                                    <>
-                                        <div className={dialogStyles.detailsToggle}>
-                                            <Button
-                                                size="compact"
-                                                variant="ghost"
-                                                onClick={() => setShowDetails((prev) => !prev)}
-                                            >
-                                                {showDetails ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                                                {showDetails ? '收合詳細補充' : '展開詳細補充'}
-                                            </Button>
-                                        </div>
-                                        {showDetails && (
-                                            <div className={dialogStyles.markdownBody}>
-                                                <Markdown remarkPlugins={[remarkGfm]}>
-                                                    {sanitizeText(review.analysis)}
-                                                </Markdown>
-                                            </div>
-                                        )}
-                                    </>
-                                )}
-                            </>
-                        ) : (
-                            <div className={dialogStyles.markdownBody}>
-                                <Markdown remarkPlugins={[remarkGfm]}>
-                                    {sanitizeText(review.analysis)}
-                                </Markdown>
-                            </div>
-                        )}
+                        {renderReport(false)}
                     </>
                 )}
 
-                {review && !analyzing && (
-                    <TradeReviewFollowUps
-                        key={review.id}
-                        review={review}
-                        asking={asking}
-                        error={askError}
-                        onAsk={askQuestion}
-                        sanitizeText={sanitizeText}
-                    />
+                {/* 報告視窗開著時追問區移到視窗裡，避免同一份問答出現兩次 */}
+                {!reportModalOpen && followUps}
+
+                {review && (
+                    <TerminalDialog
+                        open={reportModalOpen}
+                        onClose={() => setShowReportModal(false)}
+                        title="交易檢討報告"
+                        className={dialogStyles.dialog}
+                    >
+                        <div className={dialogStyles.header}>
+                            <div className={dialogStyles.titleGroup}>
+                                <ClipboardList size={16} className={dialogStyles.titleIcon} aria-hidden />
+                                <span className={dialogStyles.titleText}>
+                                    交易檢討報告 · {tradeReviewPeriodLabel(review)}
+                                </span>
+                                <span className={dialogStyles.contextBadge}>
+                                    {review.source === 'broker' ? '富邦真實交易（唯讀）' : 'Paper 模擬'}
+                                </span>
+                            </div>
+                            <div className={dialogStyles.headerActions}>
+                                <Button size="compact" variant="outline" disabled={privMoney} onClick={() => void handleCopy()}>
+                                    {copied ? <Check size={12} /> : <Copy size={12} />}
+                                    {copied ? '已複製' : '複製'}
+                                </Button>
+                                <Button
+                                    size="compact-icon"
+                                    variant="ghost"
+                                    className={dialogStyles.closeBtn}
+                                    onClick={() => setShowReportModal(false)}
+                                    aria-label="關閉交易檢討報告"
+                                >
+                                    <X size={15} />
+                                </Button>
+                            </div>
+                        </div>
+                        <div className={dialogStyles.body}>
+                            <div className={dialogStyles.metaRow}>
+                                <div className={dialogStyles.metaItems}>
+                                    <span>{review.provider_label}</span>
+                                    {review.model && <span>模型 {review.model}</span>}
+                                    <span>{review.account_scope}</span>
+                                    <span>{review.duration_seconds}s</span>
+                                </div>
+                            </div>
+                            {reportModalOpen && renderReport(true)}
+                            {reportModalOpen && followUps}
+                        </div>
+                        <div className={dialogStyles.footer}>
+                            <span>僅供本機交易檢討參考，不構成投資建議。</span>
+                            <span>按 Esc 關閉</span>
+                        </div>
+                    </TerminalDialog>
                 )}
 
                 {!analyzing && !review && !reviewError && hasSnapshotActivity(snapshot) && (
                     <div className={dialogStyles.emptyState}>
-                        已載入 {snapshot?.date} 交易資料，可輸入今日筆記並按「開始 AI 檢討」產出檢討報告。
+                        已載入 {snapshot ? tradeReviewPeriodLabel(snapshot) : ''} 交易資料，可輸入今日筆記並按「開始 AI 檢討」產出檢討報告。
                     </div>
                 )}
 
@@ -1493,7 +1630,7 @@ export function TradeReviewView({
                                             className={styles.historyLoadBtn}
                                             onClick={() => selectReview(item)}
                                         >
-                                            <span>{item.date}</span>
+                                            <span>{tradeReviewPeriodLabel(item)}</span>
                                             <span>{item.review?.grade ? `[${item.review.grade}]` : ''}</span>
                                             <span className={styles.historyVerdict}>
                                                 {privMoney ? '檢討報告' : sanitizeText(item.review?.verdict || item.analysis.slice(0, 60) || '檢討報告')}
@@ -1554,7 +1691,7 @@ export function TradeReviewDialog({
                 <div className={dialogStyles.titleGroup}>
                     <ClipboardList size={16} className={dialogStyles.titleIcon} aria-hidden />
                     <span className={dialogStyles.titleText}>
-                        AI 當日交易檢討 · {controller.date}
+                        AI 交易檢討 · {controller.startDate < controller.date ? `${controller.startDate} ~ ` : ''}{controller.date}
                     </span>
                     <span className={dialogStyles.contextBadge}>
                         {controller.source === 'broker' ? '富邦真實交易（唯讀）' : 'Paper 模擬'}

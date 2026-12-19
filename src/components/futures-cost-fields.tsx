@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import {
     resetManualFee, reviewFee, reviewTaxRate, setManualFee, setReviewTaxRate, useCostSettings, type FeeKey,
 } from '../lib/costs';
@@ -44,6 +45,48 @@ function CostInput({ label, value, onCommit }: { label: string; value: number; o
             />
             {error && <span role="alert">{error}</span>}
         </label>
+    );
+}
+
+const COST_OPEN_KEY = 'fubon.futuresCost.open.v1';
+
+function readCostOpen(): boolean {
+    try { return localStorage.getItem(COST_OPEN_KEY) === '1'; } catch { return false; }
+}
+
+// 費率摘要：去掉浮點雜訊，不補多餘的 0
+function fmtCost(value: number): string {
+    return String(Number(value.toFixed(4)));
+}
+
+// 費稅設定很少改又佔版面：收成一列，顯示目前費率摘要，點一下才展開欄位。
+// 展開狀態記在本機，交易檢討與帳務面板共用同一個偏好
+export function CollapsibleFuturesCostFields({ className }: { className?: string }) {
+    const settings = useCostSettings();
+    const [open, setOpen] = useState(readCostOpen);
+    const summary = [
+        ...feeFields.map(({ key, label }) => `${label.slice(0, 2)} ${fmtCost(reviewFee(key, settings).perSide * 2)}`),
+        `稅 ${fmtCost(reviewTaxRate(settings) * 100)}%`,
+    ].join(' · ');
+    return (
+        <div className={s.costBox}>
+            <button
+                type="button"
+                className={s.costToggle}
+                aria-expanded={open}
+                title="手續費（元／口，來回）與期交稅率，用於估算配對損益"
+                onClick={() => {
+                    const next = !open;
+                    setOpen(next);
+                    try { localStorage.setItem(COST_OPEN_KEY, next ? '1' : '0'); } catch { /* 無法保存時只影響下次開啟的預設 */ }
+                }}
+            >
+                {open ? <ChevronUp size={13} aria-hidden /> : <ChevronDown size={13} aria-hidden />}
+                <span>手續費／期交稅</span>
+                {!open && <span className={s.costSummary}>{summary}</span>}
+            </button>
+            {open && <FuturesCostFields className={className} />}
+        </div>
     );
 }
 

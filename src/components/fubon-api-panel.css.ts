@@ -13,6 +13,36 @@ export const warning = style({ display: 'flex', alignItems: 'flex-start', gap: 8
 export const fields = style({ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 145px), 1fr))', gap: 10, alignItems: 'end' });
 export const label = style({ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 });
 export const input = style({ width: '100%', minWidth: 0, minHeight: 32, padding: '5px 8px', border: `1px solid ${vars.color.border}`, borderRadius: 4, background: vars.color.panel, color: vars.color.foreground, font: 'inherit', ':focus-visible': { outline: `2px solid ${vars.color.accent}`, outlineOffset: 1 } });
+// 收合列與展開後的欄位之間留一點距離
+export const costBox = style({ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 });
+export const costToggle = style({
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    width: '100%',
+    minWidth: 0,
+    minHeight: 28,
+    padding: '2px 6px',
+    fontSize: '0.72rem',
+    border: 0,
+    borderRadius: 4,
+    background: 'transparent',
+    color: vars.color.foreground,
+    font: 'inherit',
+    textAlign: 'left',
+    cursor: 'pointer',
+    ':hover': { background: vars.color.inset },
+    ':focus-visible': { outline: `2px solid ${vars.color.accent}`, outlineOffset: 1 },
+});
+export const costSummary = style({
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    fontFamily: vars.font.mono,
+    fontSize: '0.68rem',
+    color: vars.color.mutedForeground,
+});
 export const metrics = style({ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 });
 export const metric = style({ borderBottom: `1px solid ${vars.color.border}`, padding: '8px 0', display: 'flex', flexDirection: 'column', gap: 6 });
 export const value = style({ fontFamily: vars.font.mono, fontSize: '1.3rem', fontVariantNumeric: 'tabular-nums' });

@@ -2,7 +2,7 @@
 // 每題都由後端帶著檢討當時存下的交易資料、先前的檢討與最近幾輪問答重新問一次 AI，
 // 所以引擎可以隨時換；問答存在該筆檢討紀錄裡，從歷史紀錄載入時一起回來。
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { AlertTriangle, Loader2, Send } from 'lucide-react';
@@ -22,13 +22,29 @@ export const FOLLOW_UP_SUGGESTIONS = [
 interface Props {
     review: TradeReviewResponse;
     asking: boolean;
+    // 回答這題的引擎名稱，顯示在「回答中」那一列
+    engineLabel?: string;
     error: string | null;
     onAsk: (question: string) => Promise<boolean>;
     sanitizeText: (text: string) => string;
 }
 
-export function TradeReviewFollowUps({ review, asking, error, onAsk, sanitizeText }: Props) {
+export function TradeReviewFollowUps({ review, asking, engineLabel, error, onAsk, sanitizeText }: Props) {
     const [draft, setDraft] = useState('');
+    // 送出後還沒回來的那一題：先顯示在問答串最後，讓人看得到正在回答
+    const [pending, setPending] = useState<string | null>(null);
+    const [elapsedSec, setElapsedSec] = useState(0);
+
+    useEffect(() => {
+        if (!asking) {
+            setElapsedSec(0);
+            setPending(null);
+            return;
+        }
+        const started = Date.now();
+        const timer = window.setInterval(() => setElapsedSec(Math.floor((Date.now() - started) / 1000)), 500);
+        return () => window.clearInterval(timer);
+    }, [asking]);
     const followups = review.followups ?? [];
     const canFollowUp = review.can_follow_up === true;
     const full = followups.length >= TRADE_REVIEW_MAX_FOLLOW_UPS;
@@ -36,6 +52,7 @@ export function TradeReviewFollowUps({ review, asking, error, onAsk, sanitizeTex
 
     const send = async (question: string) => {
         if (disabled || !question.trim()) return;
+        setPending(question.trim());
         if (await onAsk(question)) setDraft('');
     };
 
@@ -56,6 +73,16 @@ export function TradeReviewFollowUps({ review, asking, error, onAsk, sanitizeTex
                     </div>
                 </div>
             ))}
+
+            {asking && (
+                <div className={styles.followUpItem} role="status" data-testid="trade-review-followup-pending">
+                    {pending && <div className={styles.followUpQuestion}>問：{sanitizeText(pending)}</div>}
+                    <div className={dialogStyles.statusLeft}>
+                        <Loader2 size={14} className={`${dialogStyles.spinner} animate-spin`} aria-hidden />
+                        <span>{`正在以 ${engineLabel || 'AI'} 回答（${elapsedSec}s）…`}</span>
+                    </div>
+                </div>
+            )}
 
             {!canFollowUp ? (
                 <div className={dialogStyles.providerHint}>
@@ -94,7 +121,7 @@ export function TradeReviewFollowUps({ review, asking, error, onAsk, sanitizeTex
                         />
                         <Button size="sm" disabled={disabled || !draft.trim()} onClick={() => void send(draft)}>
                             {asking ? (
-                                <Loader2 size={14} className={`${dialogStyles.spinner} animate-spin`} aria-hidden />
+                                <Loader2 size={14} className="animate-spin" aria-hidden />
                             ) : (
                                 <Send size={14} aria-hidden />
                             )}

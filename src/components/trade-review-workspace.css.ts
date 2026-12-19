@@ -29,6 +29,13 @@ export const safetyBanner = styleVariants({
     },
 });
 
+// 交易檢討的控制區列數多：各列之間用同一個間距，換行的列也一樣，不會有的擠有的鬆
+export const reviewControls = style({
+    selectors: {
+        '&&': { gap: vars.space.sm },
+    },
+});
+
 export const dateInput = style({
     height: '1.75rem',
     padding: '0 6px',

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TradeReviewWorkspace } from './trade-review-workspace';
@@ -316,6 +316,53 @@ describe('TradeReviewWorkspace', () => {
         await waitFor(() => expect(mocks.deleteReview).toHaveBeenCalledWith(reviewFixture.id));
     });
 
+    it('opens the review report in its own dialog with the full supplement and closes it again', async () => {
+        const user = userEvent.setup();
+        render(<TradeReviewWorkspace active />);
+        await screen.findByTestId('trade-review-kpis');
+        await user.click(screen.getByRole('button', { name: '開始 AI 檢討' }));
+        await screen.findByTestId('trade-review-verdict');
+        expect(screen.queryByText('補充檢討細節。')).toBeNull();
+
+        await user.click(screen.getByRole('button', { name: /視窗檢視/ }));
+        const dialog = await screen.findByRole('dialog', { name: '交易檢討報告' });
+        expect(within(dialog).getByTestId('trade-review-modal-verdict')).toBeDefined();
+        expect(within(dialog).getByLabelText('交易評等 A')).toBeDefined();
+        expect(within(dialog).getByText('維持固定風險上限與停損紀律')).toBeDefined();
+        // 視窗裡詳細補充直接展開，追問區也在視窗裡
+        expect(within(dialog).getByText('補充檢討細節。')).toBeDefined();
+        expect(within(dialog).getByRole('region', { name: '追問 AI' })).toBeDefined();
+        expect(screen.getAllByRole('region', { name: '追問 AI' })).toHaveLength(1);
+
+        await user.click(within(dialog).getByRole('button', { name: '關閉交易檢討報告' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '交易檢討報告' })).toBeNull());
+        expect(screen.getByTestId('trade-review-verdict')).toBeDefined();
+    });
+
+    it('keeps the fee and tax settings collapsed behind a summary until expanded, and remembers the choice', async () => {
+        const user = userEvent.setup();
+        const view = render(<TradeReviewWorkspace active />);
+        await screen.findByTestId('trade-review-kpis');
+
+        const toggle = screen.getByRole('button', { name: /手續費／期交稅/ });
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        expect(toggle.textContent).toMatch(/臺指 \d+.* · 稅 [\d.]+%/);
+        expect(screen.queryByLabelText(/臺指手續費/)).toBeNull();
+
+        await user.click(toggle);
+        expect(toggle.getAttribute('aria-expanded')).toBe('true');
+        expect(screen.getByLabelText(/臺指手續費/)).toBeDefined();
+        expect(screen.getByLabelText(/期交稅率/)).toBeDefined();
+
+        // 重新開啟面板時沿用上次的展開狀態
+        view.unmount();
+        render(<TradeReviewWorkspace active />);
+        await screen.findByTestId('trade-review-kpis');
+        expect(screen.getByLabelText(/臺指手續費/)).toBeDefined();
+        await user.click(screen.getByRole('button', { name: /手續費／期交稅/ }));
+        expect(screen.queryByLabelText(/臺指手續費/)).toBeNull();
+    });
+
     it('asks follow-up questions about a saved review and keeps the thread', async () => {
         const user = userEvent.setup();
         const answered: TradeReviewResponse = {
@@ -328,7 +375,8 @@ describe('TradeReviewWorkspace', () => {
             }],
         };
         mocks.requestReview.mockResolvedValue({ ...reviewFixture, can_follow_up: true, followups: [] });
-        mocks.askReview.mockResolvedValue(answered);
+        let finishAnswer: (value: TradeReviewResponse) => void = () => {};
+        mocks.askReview.mockReturnValue(new Promise<TradeReviewResponse>((resolve) => { finishAnswer = resolve; }));
         render(<TradeReviewWorkspace active={true} />);
         await screen.findByTestId('trade-review-kpis');
         await user.click(screen.getByRole('button', { name: '開始 AI 檢討' }));
@@ -340,6 +388,13 @@ describe('TradeReviewWorkspace', () => {
         const [id, payload] = mocks.askReview.mock.calls[0] as [string, unknown];
         expect(id).toBe(reviewFixture.id);
         expect(payload).toMatchObject({ question: '09:00 那筆算追高嗎？', provider: expect.any(String) });
+
+        // 回答回來前：問題先出現在問答串，並顯示正在回答與經過秒數
+        const pending = await screen.findByTestId('trade-review-followup-pending');
+        expect(within(pending).getByText('問：09:00 那筆算追高嗎？')).toBeDefined();
+        expect(within(pending).getByText(/正在以 .+ 回答（\d+s）…/)).toBeDefined();
+        await act(async () => { finishAnswer(answered); });
+        await waitFor(() => expect(screen.queryByTestId('trade-review-followup-pending')).toBeNull());
         expect(await screen.findByText('問：09:00 那筆算追高嗎？')).toBeDefined();
         expect(screen.getByText('40%')).toBeDefined();
         expect((screen.getByRole('textbox', { name: '追問問題' }) as HTMLInputElement).value).toBe('');
@@ -422,6 +477,55 @@ describe('TradeReviewWorkspace', () => {
         expect(screen.queryByTestId('trade-review-kpis')).toBeNull();
         expect(screen.queryByTestId('trade-review-verdict')).toBeNull();
         expect(JSON.parse(localStorage.getItem('fubon.chartAi.prefs.v1')!).provider).toBe(cliId);
+    });
+
+    it('defaults to today and reviews a date range once the start date is moved back', async () => {
+        const user = userEvent.setup();
+        mocks.fetchDailySummary.mockImplementation(async (payload: { date: string; start_date?: string }) => ({
+            ...snapshotFixture,
+            date: payload.date,
+            start_date: payload.start_date ?? payload.date,
+        }));
+        render(<TradeReviewWorkspace active />);
+        await screen.findByTestId('trade-review-kpis');
+
+        const start = screen.getByLabelText('起始日期') as HTMLInputElement;
+        const end = screen.getByLabelText('結束日期') as HTMLInputElement;
+        const today = end.value;
+        expect(start.value).toBe(today);
+        expect(mocks.fetchDailySummary.mock.calls.at(-1)![0]).not.toHaveProperty('start_date');
+
+        const shift = (day: string, days: number) => {
+            const d = new Date(`${day}T00:00:00Z`);
+            d.setUTCDate(d.getUTCDate() + days);
+            return d.toISOString().slice(0, 10);
+        };
+        const weekAgo = shift(today, -6);
+        fireEvent.change(start, { target: { value: weekAgo } });
+        await waitFor(() => expect(mocks.fetchDailySummary.mock.calls.at(-1)![0]).toMatchObject({
+            date: today,
+            start_date: weekAgo,
+        }));
+        expect(await screen.findByText(new RegExp(`${weekAgo} ~ ${today} · `))).toBeDefined();
+
+        await screen.findByTestId('trade-review-kpis');
+        await user.click(screen.getByRole('button', { name: '開始 AI 檢討' }));
+        await waitFor(() => expect(mocks.requestReview.mock.calls.at(-1)![0]).toMatchObject({
+            date: today,
+            start_date: weekAgo,
+        }));
+
+        // 迄日早於起日：起日跟著拉到同一天，回到單日
+        const earlier = shift(weekAgo, -3);
+        fireEvent.change(end, { target: { value: earlier } });
+        await waitFor(() => expect(start.value).toBe(earlier));
+        await waitFor(() => expect(mocks.fetchDailySummary.mock.calls.at(-1)![0].date).toBe(earlier));
+        expect(mocks.fetchDailySummary.mock.calls.at(-1)![0]).not.toHaveProperty('start_date');
+
+        // 期間超過 31 天：迄日拉近到上限
+        fireEvent.change(end, { target: { value: today } });
+        fireEvent.change(start, { target: { value: shift(today, -60) } });
+        await waitFor(() => expect(end.value).toBe(shift(today, -30)));
     });
 
     it('writes an engine change back to the agent settings shared with chart analysis', async () => {
