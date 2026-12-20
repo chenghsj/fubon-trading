@@ -100,7 +100,8 @@ describe('點價買賣免確認', () => {
             .filter(file => /\.tsx?$/.test(file) && !file.includes('.test.'))
             .map(file => [file.split('/').pop(), readFileSync(`src/${file}`, 'utf8').match(/source: 'point'/g)?.length ?? 0] as const)
             .filter(([, n]) => n > 0).sort();
-        expect(uses).toEqual([['candle-chart.tsx', 1], ['flash-order.tsx', 1]]);
+        // 圖表點價的送單在 use-chart-order-settings（由 candle-chart 的點擊處理呼叫）
+        expect(uses).toEqual([['flash-order.tsx', 1], ['use-chart-order-settings.ts', 1]]);
     });
     it('送出前開關被關掉或環境改變就不送', async () => {
         pref.setClickNoConfirm(true);
