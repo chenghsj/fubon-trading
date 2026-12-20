@@ -1,15 +1,10 @@
 import { getTradingState, subscribeTradingState } from '../lib/trading-state';
-import { aiTfTag, type SetChartLevels } from '../lib/chart-ai-levels';
 import { ZoneLayer, type ZoneLayerItem } from '../lib/chart-zone-layer';
 import { headerInsetPx, withHeaderInset, type AutoscaleProvider } from '../lib/pane-header-inset';
 import { msUntilClosed } from '../lib/chart-structures';
 import { Button } from '@/components/ui/button';
-import { brokerExitBlock, planBrokerExit } from '../lib/broker-exit';
 import { BrokerExitDialog, type BrokerExitDraft } from './broker-exit-dialog';
-import { trySendBrokerExit } from '../lib/broker-exit-direct';
-import { getExitNoConfirm, useExitNoConfirm } from '../lib/broker-exit-prefs';
-import { canTrade } from '../lib/account-tradable';
-import { reportOrderError } from '../lib/order-outcome';
+import { useExitNoConfirm } from '../lib/broker-exit-prefs';
 import { RefreshButton } from './refresh-button';
 import {
     appendTrade, availableDays, barsForWindow, compatibleHistory,
@@ -42,33 +37,8 @@ import {
     type Time,
     type UTCTimestamp,
 } from 'lightweight-charts';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-    ArrowDown,
-    ArrowUp,
-    Bell,
-    ArrowUpDown,
-    ChartBarBig,
-    ChartCandlestick,
-    Copy,
-    Crosshair,
-    Eye,
-    EyeOff,
-    Grid2x2,
-    Grid2x2X,
-    Lock,
-    LockOpen,
-    Maximize2,
-    MoreHorizontal,
-    Move,
-    OctagonX,
-    Rows3,
-    Settings2,
-    Star,
-    X,
-} from 'lucide-react';
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import {
-    CHART_INTERVALS,
     DEFAULT_CHART_INTERVAL,
     isChartInterval,
     type ChartInterval,
@@ -90,22 +60,12 @@ import { useQuote } from '../hooks/use-stream';
 import { useStreamReconnect } from '../hooks/use-stream-reconnect';
 import { useChartPointer, type ChartPointer } from '../hooks/use-chart-pointer';
 import { useOrderLineDrag } from '../hooks/use-order-line-drag';
-import { pointerOwnerMayClickChart } from '../lib/chart-pointer-owner';
 import {
     colorWithOpacity,
     DEF_BY_TYPE,
-    duplicateInstance,
-    instanceLabel,
-    loadFavorites,
-    loadInstances,
-    newInstance,
     outputStyle,
-    saveFavorites,
     saveInstances,
-    type IndicatorInstance,
 } from '../lib/indicator-defs';
-import { IndicatorInstanceContext } from '../lib/indicator-instance-context';
-import { addMALines, type MALinePreset } from '../lib/ma-presets';
 import { requiredMABars, type HistoryPaging } from '../lib/ma-history';
 import { useMAHistoryBackfill } from '../hooks/use-ma-history-backfill';
 import { MAHistoryNotice } from './ma-history-notice';
@@ -122,24 +82,10 @@ import {
     IndicatorDialog,
     IndicatorSettingsModal,
 } from './indicator-dialog';
-// side-effect import順序：custom-indicators 在 module 載入時就把已存的
-// 自訂指標註冊進 DEF_BY_TYPE，loadInstances() 的型別過濾才不會把它們丟掉
-import { subscribeCustoms } from '../lib/custom-indicators';
 import type { IndicatorPoint } from '../lib/indicators';
-import { setHoverPickedPrice, setPickedPrice } from '../lib/price-sync';
-import { cancelOrder } from '../lib/shioaji';
-import { canUpdateOrderPrice } from '../lib/odd-lot';
-import { activeCustom, baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
-import { chartGridOptions, nextChartGridStyle, setChartGridStyle, useChartGridStyle } from '../lib/chart-grid-prefs';
-import { THEME_PALETTES } from '../lib/theme-palette';
-import { buildChartAnalysisPayload, captureChartScreenshot } from '../lib/chart-ai-snapshot';
-import type { ChartAiFibProposal } from '../lib/chart-ai';
-import { AI_FIB_NAME_PREFIX } from '../lib/chart-drawing-fib';
-import {
-    registerChartAiSource,
-    type ChartAiCaptureResult,
-} from '../lib/chart-ai-registry';
-import type { ChartAiCaptureOptions } from './chart-ai-dialog';
+import { setHoverPickedPrice } from '../lib/price-sync';
+import { baseMode, getChartColors, useThemeSettings, themeKey as themeKeyOf } from '../lib/theme-store';
+import { chartGridOptions, useChartGridStyle } from '../lib/chart-grid-prefs';
 import {
     bandColors,
     bandRangeIn,
@@ -147,51 +93,19 @@ import {
     type PriceBandPoint,
 } from '../lib/price-band';
 import { addIndicatorLineSeries } from '../lib/gapped-line';
-import { notify, placeQuickOrder } from '../lib/trade';
-import { captureServerMode, knownServerInfo } from '../lib/server-info-store';
-import { orderOptions } from '../lib/order-rules';
+import { notify } from '../lib/trade';
+import { knownServerInfo } from '../lib/server-info-store';
 import { brokerCapabilities } from '../lib/broker-capabilities';
-import { creditEnquireCond, creditSideBlocks, creditStatus, useCreditEnquire, type CreditCheck } from '../lib/credit-eligibility';
-import { creditLabel } from '../lib/odd-lot';
-import { octypeLabel, quickOrderNote } from '../lib/order-conditions';
-import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
 import {
     chartModeHint,
-    chartActionCredit,
-    chartCreditTag,
-    chartEffective,
-    chartExitBlocked,
-    chartPlaceOptions,
-    chartTriggerFields,
-    loadChartOrderDefault,
-    normalizeChartOrder,
-    saveChartOrderDefault,
-    warrantChartOrder,
-    type ChartOrderMarket,
     type ChartOrderPanelState,
-    type ChartOrderSettings,
 } from '../lib/chart-order-settings';
-import { ensureAccounts, useAccounts } from '../lib/account-store';
-import { loadOrderLotPreference, saveOrderLotPreference, QUICK_ORDER_LOTS } from '../lib/order-lot-preference';
-import { accountMatches, resolveFlashAccount } from '../lib/flash-account';
-import { flashAccountLabels } from '../lib/flash-display';
-import { usePrivacyMode } from '../lib/privacy';
 import { getRiskSettings, setRiskSettings, subscribeRiskSettings } from '../lib/risk';
-import type { Account } from '../lib/types/portfolio';
-import { ChartOrderButton, type ChartOrderAccountView } from './chart-order-popover';
-import { isCancelUnconfirmed } from '../lib/cancel-verification';
-import { cancellationSummary } from '../lib/trade-mutations';
-import {
-    addTrigger,
-    removeTrigger,
-    useTriggers,
-} from '../lib/trigger-engine';
-import { currentProtectionEnv } from '../lib/protection-env';
+import { useTriggers } from '../lib/trigger-engine';
 import type { ContractBase } from '../lib/types/contract';
 import type { Candle } from '../lib/types/market';
 import type { Trade } from '../lib/types/order';
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
-import { fmtPrice } from '../lib/utils/format';
 import {
     aggregate,
     calendarHistoryDays,
@@ -202,28 +116,23 @@ import {
 import { roundToTick, tickDecimals, tickSizeFor } from '../lib/utils/ticksize';
 import { createPriceFormatSync } from '../lib/chart-price-format';
 import { useTickBandsVersion } from '../lib/tick-bands';
-import { setChartCrosshairFree, useChartCrosshairFree } from '../lib/chart-price-prefs';
+import { useChartCrosshairFree } from '../lib/chart-price-prefs';
 import {
     attachPanAutoScale, dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, logZoomBase, setLogPriceRange, wheelZoomFactor, zoomLogPriceRange, zoomPriceRange,
     type LogRangeMemo,
 } from '../lib/price-axis-zoom';
 import { createOhlcStore } from '../lib/ohlc-legend';
-import { HighLowLayer, type HighLowStyle } from '../lib/chart-highlow';
+import { HighLowLayer } from '../lib/chart-highlow';
 import {
-    nextVolProfileDensity,
     volumeAtTime,
-    VOL_PROFILE_DENSITY_LABEL,
     VOL_PROFILE_ROWS,
     VolProfileLayer,
-    type VolProfileStyle,
 } from '../lib/chart-vol-profile';
-import { setVolProfileDensity, useVolProfileDensity } from '../lib/chart-vol-profile-prefs';
+import { useVolProfileDensity } from '../lib/chart-vol-profile-prefs';
 import { PivotLayer, type PivotSessionOptions } from '../lib/chart-pivot-levels';
-import type { ChartColors } from '../lib/theme-store';
 import { OhlcLegend } from './ohlc-legend';
 import { MaLegend } from './ma-legend';
-import { indicatorPeers, moveIndicatorInCategory, reorderIndicatorCategory } from '../lib/indicator-order';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './ui/dropdown-menu';
+import { indicatorPeers } from '../lib/indicator-order';
 import { ChartIntervalToolbar } from './chart-interval-toolbar';
 import { maReadout, type MaDirection } from '../lib/ma-readout';
 import * as styles from './candle-chart.css';
@@ -231,45 +140,20 @@ import { ChartDrawingOverlays, ChartDrawingTools, ChartObjectList } from './char
 import { toolDef } from '../lib/chart-drawings';
 import { AsyncStatus } from './async-status';
 import * as panel from './panel.css';
-import { contractMarket, isWarrantContract } from '../lib/contract-market';
-import { WARRANT_FLASH_TEXT, warrantMarketOrderBlock } from '../lib/warrant-rules';
-import { orderStatusWithNumber } from '../lib/order-status-label';
+import {
+    DRAW_HINT, drawingPnlPerPoint, highLowColors, INDICATOR_TIMEFRAMES, MAX_HISTORY_DAYS, PIVOT_COLOR, TIMEFRAMES,
+    volProfileColors, type TradeMode,
+} from '../lib/candle-chart-shared';
+import { createChartClickHandler } from '../lib/chart-click-order';
+import { useChartAiSource } from '../hooks/use-chart-ai-source';
+import { useChartOrderSettings } from '../hooks/use-chart-order-settings';
+import { useTriggerLines, useWorkingOrderLines } from '../hooks/use-chart-price-lines';
+import { useControlledToggle } from '../hooks/use-controlled-toggle';
+import { useIndicatorInstances } from '../hooks/use-indicator-instances';
+import { ChartOrderList } from './candle-chart-order-list';
+import { ChartTradeControls, ChartViewToggles } from './candle-chart-toolbar';
+import { IndicatorLegendRow } from './indicator-legend-row';
 
-const TIMEFRAMES: Record<ChartInterval, { minutes: number; days: number }> = {
-    '1m': { minutes: 1, days: 3 },
-    '2m': { minutes: 2, days: 5 },
-    '3m': { minutes: 3, days: 7 },
-    '5m': { minutes: 5, days: 10 },
-    '10m': { minutes: 10, days: 15 },
-    '15m': { minutes: 15, days: 20 },
-    '20m': { minutes: 20, days: 25 },
-    '30m': { minutes: 30, days: 30 },
-    '45m': { minutes: 45, days: 45 },
-    '60m': { minutes: 60, days: 60 },
-    '90m': { minutes: 90, days: 90 },
-    '120m': { minutes: 120, days: 120 },
-    '4h': { minutes: 240, days: 180 },
-    '1D': { minutes: 1440, days: 240 },
-    '1W': { minutes: 10080, days: 240 },
-    '1M': { minutes: 43200, days: 240 },
-};
-const INDICATOR_TIMEFRAMES = CHART_INTERVALS.map(label => ({ label, minutes: TIMEFRAMES[label].minutes }));
-
-// 圖表一次只在一種模式：交易模式（頂端工具列武裝）或畫圖／瀏覽模式
-// （左側工具列）。'observe' 不是頂端的按鈕，而是「沒有武裝交易工具」的
-// 中性狀態 — 中性時圖表就歸左側工具列管。
-type TradeMode = 'observe' | 'buy' | 'sell' | 'stop' | 'take' | 'alert';
-
-const TRADE_MODES: { key: TradeMode; label: string }[] = [
-    { key: 'buy', label: '點價買' },
-    { key: 'sell', label: '點價賣' },
-    { key: 'stop', label: '停損' },
-    { key: 'take', label: '停利' },
-    { key: 'alert', label: '警示' },
-];
-
-// keep paging until this floor — one page per fetch, spans widen with tf
-const MAX_HISTORY_DAYS = 1095; // ~3 years
 
 export type { ChartSessionMode };
 
@@ -360,37 +244,12 @@ export function CandleChart({
         setLocalSessionMode(m);
         onSessionModeChange?.(m);
     };
-    const [localShowOhlc, setLocalShowOhlc] = useState(showOhlcProp ?? true);
-    const showOhlc = onShowOhlcChange ? showOhlcProp !== false : localShowOhlc;
-    const toggleOhlc = () => {
-        setLocalShowOhlc(!showOhlc);
-        onShowOhlcChange?.(!showOhlc);
-    };
-    const [localShowHighLow, setLocalShowHighLow] = useState(showHighLowProp ?? true);
-    const showHighLow = onShowHighLowChange ? showHighLowProp !== false : localShowHighLow;
-    const toggleHighLow = () => {
-        setLocalShowHighLow(!showHighLow);
-        onShowHighLowChange?.(!showHighLow);
-    };
-    const [localShowVolProfile, setLocalShowVolProfile] = useState(showVolProfileProp ?? false);
-    const showVolProfile = onShowVolProfileChange ? showVolProfileProp === true : localShowVolProfile;
-    const toggleVolProfile = () => {
-        setLocalShowVolProfile(!showVolProfile);
-        onShowVolProfileChange?.(!showVolProfile);
-    };
+    const [showOhlc, toggleOhlc] = useControlledToggle(showOhlcProp, onShowOhlcChange, true);
+    const [showHighLow, toggleHighLow] = useControlledToggle(showHighLowProp, onShowHighLowChange, true);
+    const [showVolProfile, toggleVolProfile] = useControlledToggle(showVolProfileProp, onShowVolProfileChange, false);
     const volProfileDensity = useVolProfileDensity();
-    const [localShowPivot, setLocalShowPivot] = useState(showPivotProp ?? false);
-    const showPivot = onShowPivotChange ? showPivotProp === true : localShowPivot;
-    const togglePivot = () => {
-        setLocalShowPivot(!showPivot);
-        onShowPivotChange?.(!showPivot);
-    };
-    const [localLogScale, setLocalLogScale] = useState(logScaleProp ?? false);
-    const logScale = onLogScaleChange ? logScaleProp === true : localLogScale;
-    const toggleLogScale = () => {
-        setLocalLogScale(!logScale);
-        onLogScaleChange?.(!logScale);
-    };
+    const [showPivot, togglePivot] = useControlledToggle(showPivotProp, onShowPivotChange, false);
+    const [logScale, toggleLogScale] = useControlledToggle(logScaleProp, onLogScaleChange, false);
     // 主圖價格軸目前是否為對數（組合商品一律線性）；給事件處理與視窗還原讀
     const priceScaleLogRef = useRef(false);
     // A view choice, like a manual price-axis zoom: keep it local to this chart.
@@ -482,147 +341,9 @@ export function CandleChart({
     const [exitDraft, setExitDraft] = useState<BrokerExitDraft | null>(null);
     useEffect(() => { setExitDraft(null); }, [contract.code]);
     const exitNoConfirm = useExitNoConfirm();
-    // 圖表下單設定（#204）：每張圖自己一組（每市場一份），缺省取「設為預設」
-    const orderMarket: ChartOrderMarket | null = contractMarket(contract.security_type);
-    const warrant = isWarrantContract(contract);
-    // 外國標的權證：K 線圖停損／停利觸發後是市價，交易所不收 → 按鈕停用並寫原因
-    const warrantExitBlock = warrantMarketOrderBlock(contract) ? WARRANT_FLASH_TEXT.chartForeign : null;
-    const [localOrder, setLocalOrder] = useState<ChartOrderPanelState>(() => orderSettingsProp ?? {});
-    const panelOrder = onOrderSettingsChange ? (orderSettingsProp ?? {}) : localOrder;
-    // 沒有自訂過的市場用「設為預設」的值 — 圖表建立時就對股票與期貨兩種
-    // 市場各取一份快照，之後別的圖按「設為預設」不會改到這張圖（包括它之後
-    // 才切到的市場）；這張圖自己的「設為預設」才更新快照（#204）
-    const defaultSnapshot = useRef<Record<ChartOrderMarket, ChartOrderSettings> | null>(null);
-    defaultSnapshot.current ??= { S: loadChartOrderDefault('S'), F: loadChartOrderDefault('F') };
-    const defaultFor = (m: ChartOrderMarket) => defaultSnapshot.current![m];
-    const savedOrder = panelOrder[orderMarket ?? 'S'];
-    const marketSettings: ChartOrderSettings = useMemo(() => {
-        const m = orderMarket ?? 'S';
-        return savedOrder ? normalizeChartOrder(savedOrder, m) : defaultFor(m);
-        // defaultFor reads a per-chart snapshot, stable for the chart's lifetime
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [savedOrder, orderMarket]);
-    const lotPreferences = useRef(new Map<string, ChartOrderSettings['lot']>());
-    const stockSettingsFor = (initial: boolean, previous?: ChartOrderSettings) => {
-        const lot = lotPreferences.current.get(contract.code) ?? loadOrderLotPreference(
-            'chart', contract, QUICK_ORDER_LOTS, initial ? marketSettings.lot : defaultFor('S').lot,
-        );
-        // 換商品不沿用上一檔的單位；股數不能成為張數，零股換檔也歸 1。
-        const reset = lot !== marketSettings.lot || (previous && (previous.lot !== lot || previous.lot === 'IntradayOdd'));
-        return normalizeChartOrder({ ...marketSettings, lot, ...(reset ? { qty: 1 } : {}) }, 'S');
-    };
-    const [stockOrder, setStockOrder] = useState(() => ({
-        code: contract.code, source: savedOrder,
-        settings: orderMarket === 'S' ? stockSettingsFor(true) : marketSettings,
-    }));
-    // 在 render 中先套用新商品，確保行情訂閱與送單 ref 不會短暫使用舊單位。
-    if (orderMarket === 'S' && stockOrder.code !== contract.code) {
-        setStockOrder({ code: contract.code, source: savedOrder, settings: stockSettingsFor(false, stockOrder.settings) });
-    } else if (orderMarket === 'S' && stockOrder.source !== savedOrder) {
-        // 父元件更新帳戶／委託或重建設定物件時，仍以本商品單位解讀數量。
-        const previousSource = normalizeChartOrder(stockOrder.source ?? defaultFor('S'), 'S');
-        const lot = stockOrder.settings.lot;
-        const qty = marketSettings.lot !== lot ? 1
-            : marketSettings.qty === previousSource.qty ? stockOrder.settings.qty : marketSettings.qty;
-        setStockOrder({ ...stockOrder, source: savedOrder, settings: normalizeChartOrder({ ...marketSettings, lot, qty }, 'S') });
-    }
-    const orderSettings = orderMarket === 'S'
-        ? (warrant ? warrantChartOrder(stockOrder.settings) : stockOrder.settings)
-        : marketSettings;
-    const setOrderSettings = (next: ChartOrderSettings) => {
-        if (!orderMarket) return;
-        const settings = normalizeChartOrder({ ...next, ...(next.lot !== orderSettings.lot ? { qty: 1 } : {}) }, orderMarket);
-        if (orderMarket === 'S') {
-            lotPreferences.current.set(contract.code, settings.lot);
-            saveOrderLotPreference('chart', contract, settings.lot);
-            setStockOrder({ code: contract.code, source: savedOrder, settings });
-        }
-        const value = { ...panelOrder, [orderMarket]: settings };
-        if (onOrderSettingsChange) onOrderSettingsChange(value);
-        else setLocalOrder(value);
-    };
-    const orderSettingsRef = useRef(orderSettings);
-    orderSettingsRef.current = orderSettings;
-    // 點下去實際套用的條件（零股只用 ROD＋現股；設定保留，切回整股恢復）
-    const orderEff = chartEffective(orderSettings, orderMarket ?? 'S');
-    const creditApplies = orderMarket === 'S' && orderSettings.lot === 'Common';
-    // 可否融資券：與閃電共用（只在融資／融券時查，當日快取；確定是 0 才擋，查詢失敗不擋）
-    const creditCond = creditApplies ? creditEnquireCond(orderEff.credit) : null;
-    const creditEnquiry = useCreditEnquire(contract, creditCond !== null);
-    const creditCheck: CreditCheck = creditCond === null ? 'ok'
-        : creditEnquiry.loading ? 'loading' : creditEnquiry.failed ? 'unknown' : creditStatus(creditEnquiry.row, creditCond);
-    const creditSides = creditSideBlocks(contract as { code: string; day_trade?: string }, orderEff.credit, creditCheck);
-    const exitBlocked = orderMarket ? chartExitBlocked(orderSettings, orderMarket) : null;
-    const creditTagText = chartCreditTag(orderEff.credit);
-    // 設定面板信用列下的一句話（同閃電的提示）
-    const creditStatusNote: { text: string; bad: boolean } | undefined = !creditApplies || !creditTagText ? undefined
-        : creditSides.creditBlocked || creditSides.dayTradeBlocked ? { text: (creditSides.creditBlocked ?? creditSides.dayTradeBlocked)!, bad: true }
-            : creditCheck === 'unknown' ? { text: '無法確認可否融資券（不擋單，由券商端決定）', bad: false }
-                : creditCheck === 'loading' ? { text: '確認可否融資券中…', bad: false }
-                    : creditSides.sellOnly ? { text: `${creditTagText}：只能點價賣（${creditTagText}賣出）；點價買停用`, bad: false }
-                        : undefined;
-    // 送單時的固定規則（融券不能買、不可當沖）；可否融資券在點擊時重新查詢
-    const creditRuleRef = useRef(creditSides.rule);
-    creditRuleRef.current = creditSides.rule;
-    // 委託條件的鍵：換信用、當沖、效期、倉別、單位任何一項都算換條件
-    const conditionKey = `${orderSettings.lot}:${orderEff.credit.cond}:${orderEff.credit.daytradeShort ? 'dt' : ''}:${orderEff.orderType}:${orderEff.octype ?? ''}`;
-    // 確認視窗開著時條件改變（換回來也一樣）：那筆不送（同閃電）
-    const captureContext = useOrderContext(contract, conditionKey);
-    // 帳號：沒固定就跟隨主畫面；固定的帳號不可用時絕不改用別的帳號
-    const accountState = useAccounts();
-    const privacy = usePrivacyMode();
-    useEffect(ensureAccounts, []);
-    const orderAccountView: ChartOrderAccountView = useMemo(() => {
-        const m = orderMarket ?? 'S';
-        const eligible = accountState.accounts.filter(a => canTrade(a) && a.account_type === m);
-        const global = m === 'S' ? accountState.selectedStock : accountState.selectedFutures;
-        const resolved = resolveFlashAccount(accountState.accounts, m, orderSettings.accountKey, global, true);
-        const labels = flashAccountLabels(eligible, privacy);
-        return { eligible, active: resolved.account, following: resolved.following, missing: resolved.missing, ...labels };
-    }, [accountState, orderMarket, orderSettings.accountKey, privacy]);
-    const orderAccountRef = useRef(orderAccountView);
-    orderAccountRef.current = orderAccountView;
-    // 點價買賣（一次性）：條件取點下去當下的設定；信用檢查、確認後重查、送出前
-    // 檢查都沿用閃電的共用函式（credit-eligibility／placeQuickOrder）
-    const sendPointOrder = async (
-        c: ContractBase, action: 'Buy' | 'Sell', price: number, settings: ChartOrderSettings, market: ChartOrderMarket,
-        account: Account, isAccountCurrent: () => boolean,
-    ) => {
-        const isContextCurrent = captureContext();
-        const qty = settings.qty;
-        const odd = market === 'S' && settings.lot === 'IntradayOdd';
-        const eff = chartEffective(settings, market);
-        const creditOn = market === 'S' && !odd;
-        const label = creditOn ? chartActionCredit(eff.credit, action) : '';
-        try {
-            // 不能用的一邊不送（不會改成現股）
-            const ruleBlock = creditOn ? creditRuleRef.current[action] : null;
-            if (ruleBlock) throw new Error(ruleBlock);
-            // 伺服器模式在點下去的當下（任何等待之前）就固定
-            const serverMode = captureServerMode();
-            // 可否融資券由送單流程查（所有入口共用）
-            const trade = await placeQuickOrder(c, action, price, qty, {
-                ...chartPlaceOptions(settings, market, action), source: 'point', account, isAccountCurrent, serverMode,
-                beforeSend: () => {
-                    if (!isContextCurrent()) throw new Error(ORDER_CONTEXT_CHANGED_MESSAGE);
-                    // 確認期間合約更新（例如變成不可當沖）：照目前的規則再看一次
-                    const nowBlocked = creditOn ? creditRuleRef.current[action] : null;
-                    if (nowBlocked) throw new Error(nowBlocked);
-                    if (!isAccountCurrent()) throw new Error('帳戶已變更，已停止後續下單');
-                },
-            });
-            const conditions = quickOrderNote({ market: false, futures: market === 'F', orderType: eff.orderType, octype: eff.octype });
-            notify({
-                kind: 'ok',
-                title: `📈 圖表${label}${action === 'Buy' ? '買進' : '賣出'}已送出`,
-                body: `${c.code} ${qty}${odd ? ' 股（零股）' : ''} @ ${fmtPrice(price)}${conditions ? ` · ${conditions}` : ''}（${orderStatusWithNumber(trade)}）`,
-            });
-        } catch (e) {
-            reportOrderError('圖表下單', e, notify);
-        }
-    };
-    const sendPointOrderRef = useRef(sendPointOrder);
-    sendPointOrderRef.current = sendPointOrder;
+    // 圖表下單設定（#204）、信用檢查、下單帳號與點價送單
+    const order = useChartOrderSettings({ contract, orderSettings: orderSettingsProp, onOrderSettingsChange });
+    const { orderMarket, orderSettings, conditionKey, orderSettingsRef, orderAccountRef, sendPointOrderRef } = order;
     // 組合商品（合成合約）只能用組合單下單 — 圖上禁用交易模式
     const isCombo = Boolean((contract as { combo?: unknown }).combo);
     // 在點價/停損/停利模式中切到組合商品 → 強制回觀察，殘留的交易
@@ -632,29 +353,16 @@ export function CandleChart({
             setMode('observe');
         }
     }, [isCombo, mode]);
-    const [legacyInstances, setInstances] =
-        useState<IndicatorInstance[]>(loadInstances);
-    const service = useContext(IndicatorInstanceContext);
-    const panelService = panelId ? service : null;
-    const panelState = useSyncExternalStore(
-        panelService?.subscribe ?? (() => () => {}),
-        () => panelService && panelId ? panelService.snapshot(panelId) : null,
-    );
-    useEffect(() => panelService && panelId ? panelService.registerPanel(panelId) : undefined, [panelService, panelId]);
-    const savedInstances = panelState?.instances ?? legacyInstances;
+    // 指標實例與其操作（新增／設定草稿／排序…）；畫成序列在下方的 effect
+    const indicators = useIndicatorInstances(panelId);
+    const {
+        panelService, savedInstances, instances, customVer, pickerOpen, setPickerOpen, settingsInst,
+        addIndicator, addMAGroup, removeIndicator, patchInstance, openSettings,
+        duplicateIndicator, moveIndicator, reorderIndicators, toggleFavorite, cancelSettings, commitSettings,
+    } = indicators;
     const maRequired = requiredMABars(savedInstances, tf.minutes);
     const maRequiredRef = useRef(maRequired);
     maRequiredRef.current = maRequired;
-    const [settingsDraft, setSettingsDraft] = useState<IndicatorInstance | null>(null);
-    const settingsRevisionRef = useRef('');
-    const settingsNewRef = useRef(false);
-    const instances = settingsDraft
-        ? savedInstances.some(i => i.id === settingsDraft.id)
-            ? savedInstances.map(i => i.id === settingsDraft.id ? settingsDraft : i)
-            : [...savedInstances, settingsDraft]
-        : savedInstances;
-    const [pickerOpen, setPickerOpen] = useState(false);
-    const [settingsFor, setSettingsFor] = useState<string | null>(null);
     // legend live values: instId -> per-output {label,text,color}
     const [legendValues, setLegendValues] = useState<
         Record<string, { label: string; text: string; color: string; direction?: MaDirection }[]>
@@ -877,132 +585,11 @@ export function CandleChart({
         candles.attachPrimitive(pivot);
         pivotRef.current = pivot;
 
-        chart.subscribeClick((param) => {
-            // 這一下按下時的指標擁有者不是點價下單／圖表（畫圖、委託線、武裝中
-            // 按在委託線上）：不下單也不帶入價格
-            const owner = chartPointerRef.current?.takePressOwner() ?? null;
-            if (owner !== null && !pointerOwnerMayClickChart(owner)) return;
-            // 第二道防線：畫圖選取／草稿／拖曳／文字／量測均不能進入下單路徑。
-            if (drawingsRef.current?.drawingBusy()) return;
-            const m = modeRef.current;
-            // 武裝以後只要發生畫圖互動，這次授權就失效；即使 mode 的更新
-            // 尚未 render 或某入口未清模式，也不得進入 placeQuickOrder。
-            if (m !== 'observe' && (armedDrawingSequenceRef.current === null ||
-                armedDrawingSequenceRef.current !== drawingsRef.current?.interactionSequence())) return;
-            if (!param.point || (param.paneIndex !== undefined && param.paneIndex !== 0)) return;
-            const raw = candles.coordinateToPrice(param.point.y);
-            if (raw === null) return;
-            const c = contractRef.current;
-            const price = roundToTick(c, Number(raw));
-            if (m === 'observe') {
-                setPickedPrice(c.code, price); // sync to order tickets
-                return;
-            }
-            const market: ChartOrderMarket = contractMarket(c.security_type) ?? 'F';
-            const settings = orderSettingsRef.current;
-            const qty = settings.qty;
-            const last = lastPriceRef.current;
-            const oddLast = oddLastRef.current;
-            const odd = market === 'S' && settings.lot === 'IntradayOdd';
-            const view = orderAccountRef.current;
-            const account: Account | undefined = view.active;
-            modeRef.current = 'observe';
-            armedDrawingSequenceRef.current = null;
-            setMode('observe'); // one-shot
-            if (m !== 'alert' && (view.missing || !account)) {
-                notify({ kind: 'err', title: '圖表下單未送出', body: view.missing ? '圖表設定的固定帳號已不可用，請在下單設定重新選擇' : '沒有可用的下單帳號' });
-                return;
-            }
-            // a pinned account must still be this chart's account when the
-            // (optional) confirmation returns
-            const isAccountCurrent = () => accountMatches(orderAccountRef.current.active, account);
-            if (m === 'buy' || m === 'sell') {
-                void sendPointOrderRef.current(c, m === 'buy' ? 'Buy' : 'Sell', price, settings, market, account as Account, isAccountCurrent);
-                return;
-            }
-            // stop / take triggers — direction inferred from click vs last
-            // alerts stay on the round-lot price; odd-lot stops/takes decide
-            // their side from the odd-lot trade price they will fire on
-            const ref = m !== 'alert' && odd ? oddLast
-                : brokerCapabilities(knownServerInfo()).brokerExits && lastPriceCodeRef.current !== c.code ? null : last;
-            if (ref === null) {
-                notify({
-                    kind: 'err',
-                    title: '無法掛觸價單',
-                    body: m !== 'alert' && odd ? '等待零股行情：尚未收到盤中零股成交價' : '尚未收到即時成交價',
-                });
-                return;
-            }
-            const below = price <= ref;
-            if (m === 'alert') {
-                addTrigger({
-                    code: c.code,
-                    condition: below ? 'below' : 'above',
-                    price,
-                    action: 'Sell', // unused for alerts
-                    quantity: 0,
-                    kind: 'alert',
-                });
-                return;
-            }
-            // 停損停利只送現股：信用條件生效時不建立（按鈕已停用，這裡再擋一次）；
-            // 外國標的權證觸發後的市價不會被接受，同樣不建立
-            const exitBlock = (warrantMarketOrderBlock(c) ? WARRANT_FLASH_TEXT.chartForeign : null) ?? chartExitBlocked(settings, market);
-            if (exitBlock) {
-                notify({ kind: 'err', title: '無法掛觸價單', body: exitBlock });
-                return;
-            }
-            if (brokerCapabilities(knownServerInfo()).brokerExits) {
-                // 本機觸價引擎在富邦停用：改建立券商端條件單，不落到 addTrigger
-                const block = brokerExitBlock(c, market, settings.lot, knownServerInfo());
-                const plan = block ? { error: block } : planBrokerExit(m as 'stop' | 'take', market, price, ref);
-                if ('error' in plan) {
-                    notify({ kind: 'err', title: '無法建立條件單', body: plan.error });
-                    return;
-                }
-                const info = knownServerInfo();
-                // 盤別無法確定就留空讓使用者選，不默默當成日盤
-                const known = [info?.session, (c as { market_session?: string }).market_session]
-                    .find((v): v is 'regular' | 'afterhours' => v === 'regular' || v === 'afterhours');
-                const session = market === 'S' ? 'regular' : known ?? '';
-                const draft: BrokerExitDraft = {
-                    kind: m as 'stop' | 'take', market, plan, price, quantity: qty,
-                    symbol: c.target_code || c.code, name: (c as { name?: string }).name,
-                    ...(account ? { account: { broker_id: account.broker_id, account_id: account.account_id } } : {}),
-                    session,
-                };
-                if (!getExitNoConfirm()) { setExitDraft(draft); return; }
-                const isCurrent = () => contractRef.current.code === c.code && isAccountCurrent() && getExitNoConfirm();
-                void trySendBrokerExit(draft, {
-                    getLast: () => lastPriceCodeRef.current === c.code ? lastPriceRef.current : null,
-                    isCurrent,
-                }).then(handled => { if (!handled && contractRef.current.code === c.code) setExitDraft(draft); });
-                return;
-            }
-            const fields = chartTriggerFields(settings, market);
-            const fixed = view.following ? undefined : { account };
-            if (m === 'stop') {
-                addTrigger({
-                    code: c.code,
-                    condition: below ? 'below' : 'above',
-                    price,
-                    action: below ? 'Sell' : 'Buy',
-                    quantity: qty,
-                    kind: 'stop',
-                    ...fields,
-                }, c, fixed);
-            } else {
-                addTrigger({
-                    code: c.code,
-                    condition: below ? 'below' : 'above',
-                    price,
-                    action: below ? 'Buy' : 'Sell',
-                    quantity: qty,
-                    kind: 'take',
-                    ...fields,
-                }, c, fixed);
-            }
-        });
+        chart.subscribeClick(createChartClickHandler({
+            series: candles, chartPointerRef, drawingsRef, modeRef, armedDrawingSequenceRef, contractRef,
+            orderSettingsRef, orderAccountRef, sendPointOrderRef, lastPriceRef, lastPriceCodeRef, oddLastRef,
+            setMode, setExitDraft,
+        }));
 
         chart.subscribeCrosshairMove((param) => {
             // legend value readout follows the crosshair（rAF-throttled）
@@ -1633,22 +1220,6 @@ export function CandleChart({
         // state until history succeeds, including for MA warmup.
     }, [liveQuote, quote?.tick?.volume, contract.code, tf.minutes, dayOnly, marketSession, sessionType, alignedType, contract.security_type]);
 
-    // 自訂指標增刪改 → 重算指標 effect；被刪掉的型別把殘留實例一併清掉
-    const [customVer, setCustomVer] = useState(0);
-    useEffect(
-        () =>
-            subscribeCustoms(() => {
-                setCustomVer((v) => v + 1);
-                if (!panelService) setInstances((cur) => {
-                    const kept = cur.filter((i) => DEF_BY_TYPE.has(i.type));
-                    if (kept.length === cur.length) return cur;
-                    saveInstances(kept);
-                    return kept;
-                });
-            }),
-        [panelService],
-    );
-
     // indicator instances → chart series: overlays on the main pane,
     // every oscillator instance in its own sub-pane (lightweight-charts v5)
     const instancesKey = JSON.stringify(instances);
@@ -2171,87 +1742,6 @@ export function CandleChart({
         };
     }, [dataVersion, zoneTick, instancesKey, themeKey, tf.minutes, customVer, paneInfoHeight, includeIndicatorsInScale]);
 
-    const commitInstances = (list: IndicatorInstance[]) => {
-        if (panelService && panelId && panelState) {
-            try { panelService.replace(panelId, list, panelState.revision); }
-            catch (e) { notify({ kind: 'err', title: '指標設定未儲存', body: e instanceof Error ? e.message : String(e) }); }
-            return;
-        }
-        setInstances(list);
-        saveInstances(list);
-    };
-    // 點選指標 → 先開設定（圖上即時預覽），確定才算加入、取消整個撤掉
-    const addIndicator = (type: string) => {
-        const inst = newInstance(type);
-        settingsRevisionRef.current = panelState?.revision ?? '';
-        settingsNewRef.current = true;
-        setSettingsDraft(inst);
-        setPickerOpen(false);
-        setSettingsFor(inst.id);
-    };
-    const addMAGroup = (lines: readonly MALinePreset[]) => {
-        const next = addMALines(savedInstances, lines);
-        if (next !== savedInstances) commitInstances(next);
-    };
-    const removeIndicator = (id: string) => {
-        if (settingsFor === id) { setSettingsFor(null); setSettingsDraft(null); }
-        commitInstances(savedInstances.filter((i) => i.id !== id));
-    };
-    const patchInstance = (id: string, patch: Partial<IndicatorInstance>) => {
-        if (settingsDraft?.id === id) { setSettingsDraft({ ...settingsDraft, ...patch }); return; }
-        commitInstances(
-            instances.map((i) => (i.id === id ? { ...i, ...patch } : i)),
-        );
-    };
-    const openSettings = (id: string) => {
-        settingsRevisionRef.current = panelState?.revision ?? '';
-        settingsNewRef.current = false;
-        setSettingsDraft(structuredClone(savedInstances.find(i => i.id === id)!));
-        setPickerOpen(false);
-        setSettingsFor(id);
-    };
-    const duplicateIndicator = (id: string) => {
-        const idx = instances.findIndex((i) => i.id === id);
-        if (idx < 0) return;
-        const dup = duplicateInstance(instances[idx]!);
-        const next = [...instances];
-        next.splice(idx + 1, 0, dup);
-        commitInstances(next);
-    };
-    // 視覺順序：陣列順序 = 疊圖 z-order 與副圖 pane 排序
-    const moveIndicator = (id: string, dir: -1 | 1) => {
-        const next = moveIndicatorInCategory(instances, id, dir);
-        if (next !== instances) commitInstances(next);
-    };
-    const reorderIndicators = (id: string, order: readonly string[]) => {
-        const next = reorderIndicatorCategory(instances, id, order);
-        if (next !== instances) commitInstances(next);
-    };
-    const toggleFavorite = (type: string) => {
-        const favs = loadFavorites();
-        if (favs.has(type)) favs.delete(type);
-        else favs.add(type);
-        saveFavorites(favs);
-    };
-    const cancelSettings = () => {
-        setSettingsDraft(null);
-        setSettingsFor(null);
-    };
-    const commitSettings = () => {
-        if (!settingsDraft) return;
-        const list = settingsNewRef.current ? [...savedInstances, settingsDraft]
-            : savedInstances.map(i => i.id === settingsDraft.id ? settingsDraft : i);
-        try {
-            if (panelService && panelId) panelService.replace(panelId, list, settingsRevisionRef.current);
-            else commitInstances(list);
-            cancelSettings();
-        } catch (e) {
-            notify({ kind: 'err', title: '指標設定已變更，請重新開啟設定', body: e instanceof Error ? e.message : String(e) });
-            cancelSettings();
-        }
-    };
-    const settingsInst = instances.find((i) => i.id === settingsFor) ?? null;
-
     // recalibrate the view — re-fit both axes after the user has panned or
     // dragged the price scale into a corner (issue #6: no reset control)
     const resetView = () => {
@@ -2269,32 +1759,10 @@ export function CandleChart({
             remainingWorkingOrderQuantity(t),
         ]),
     );
-    useEffect(() => {
-        const series = candleSeriesRef.current;
-        if (!series) return;
-        const lines = new Map<string, IPriceLine>();
-        for (const t of workingOrdersRef.current) {
-            const price = t.status.modified_price || t.order.price;
-            const remaining = remainingWorkingOrderQuantity(t);
-            lines.set(
-                t.order.id,
-                series.createPriceLine({
-                    price,
-                    color: t.order.action === 'Buy' ? colors.up : colors.down,
-                    lineWidth: 2,
-                    lineStyle: 0, // solid
-                    axisLabelVisible: true,
-                    // 非現股的委託標出信用條件（融資買2、現沖賣1）
-                    title: `${creditLabel(t.order.action, t.order.order_cond, t.order.daytrade_short) ?? ''}${t.order.action === 'Buy' ? '買' : '賣'}${remaining}${ordersUnverified ? ' 未確認' : ''}${orderLineLock || !canUpdateOrderPrice(t.order) ? '' : ' ⠿'}`,
-                }),
-            );
-        }
-        orderLinesRef.current = lines;
-        return () => {
-            for (const line of lines.values()) series.removePriceLine(line);
-            orderLinesRef.current = new Map();
-        };
-    }, [orderKey, themeKey, contract.code, orderLineLock, ordersUnverified]);
+    useWorkingOrderLines({
+        seriesRef: candleSeriesRef, workingOrdersRef, orderLinesRef,
+        orderKey, themeKey, code: contract.code, orderLineLock, ordersUnverified, colors,
+    });
 
     const drawingsRef = useRef<ChartDrawingsApi | null>(null);
     const orderDragContext = `${contract.security_type}:${contract.code}:${tf.minutes}:${dayOnly}:${historySeq}:${marketSession}`;
@@ -2382,81 +1850,8 @@ export function CandleChart({
         for (const body of takeDrawingNotices()) notify({ kind: 'err', title: '畫圖工具', body });
     }, [drawingNotices]);
 
-    // draw trigger price lines on the candle series
-    useEffect(() => {
-        const series = candleSeriesRef.current;
-        if (!series) return;
-        const lines = triggers.map((t) =>
-            series.createPriceLine({
-                price: t.price,
-                color:
-                    t.kind === 'stop'
-                        ? '#e0a43c'
-                        : t.kind === 'alert'
-                          ? '#8b94a7'
-                          : colors.crosshair,
-                lineWidth: 1,
-                lineStyle: 2, // dashed
-                axisLabelVisible: true,
-                // 價格軸標籤依跳動點顯示；觸發價不在跳動點上（警示可以設任意價）時
-                // 標題補上實際觸發價，不讓吸附後的標籤被當成觸發價
-                title:
-                    (t.kind === 'alert'
-                        ? '警示'
-                        : `${t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}`) +
-                    (contract.security_type === 'IND' || roundToTick(contract, t.price) === t.price ? '' : ` ${t.price}`),
-            }),
-        );
-        return () => {
-            for (const line of lines) series.removePriceLine(line);
-        };
-    }, [JSON.stringify(triggers), themeKey, contract.code]);
+    useTriggerLines({ seriesRef: candleSeriesRef, triggers, themeKey, contract, colors });
 
-    // 單列 legend（主圖堆疊與各副圖 pane 共用同一套列與控制）
-    const renderLegendRow = (inst: IndicatorInstance) => {
-        const def = DEF_BY_TYPE.get(inst.type);
-        if (!def) return null;
-        const peers = indicatorPeers(instances, inst.id);
-        const vals = legendValues[inst.id] ?? [];
-        const offTf = !!inst.visibleTf && !inst.visibleTf.includes(tf.minutes);
-        const dimmed = inst.hidden || offTf;
-        const label = instanceLabel(inst);
-        const nameColor = outputStyle(inst, def, def.outputs[0]!.key).color;
-        return <div key={inst.id} data-indicator-readout={inst.type} data-indicator-id={inst.id}
-            className={styles.legendItem[dimmed ? 'hidden' : 'normal']}>
-            <Button size="compact" variant="ghost" className={styles.legendLabel} style={{ color: nameColor }}
-                title={`${label}；開啟指標設定`} onClick={() => openSettings(inst.id)}>{label}</Button>
-            {dimmed && <span className={styles.legendNote}>{inst.hidden ? '已隱藏' : '此時框停用'}</span>}
-            {!dimmed && <span className={styles.legendVals} tabIndex={0} role="group" aria-label={`${label} 數值，可左右捲動`}>
-                {vals.map((value, index) => <span key={index} data-indicator-output={value.label} className={styles.legendVal}
-                    style={{ color: value.color }} title={value.label}>{value.text}</span>)}
-            </span>}
-            <span className={styles.legendCtrls}>
-                <Button size="compact-icon" variant="ghost" className={styles.legendCtrlBtn} title={inst.hidden ? '顯示' : '隱藏'}
-                    aria-label={`${label} ${inst.hidden ? '顯示' : '隱藏'}`} onClick={() => patchInstance(inst.id, { hidden: !inst.hidden })}>
-                    {inst.hidden ? <EyeOff size={13} /> : <Eye size={13} />}
-                </Button>
-                <Button size="compact-icon" variant="ghost" className={styles.legendCtrlBtn} title="設定" aria-label={`${label} 設定`}
-                    onClick={() => openSettings(inst.id)}><Settings2 size={13} /></Button>
-                <DropdownMenu>
-                    <DropdownMenuTrigger asChild><Button size="compact-icon" variant="ghost" className={styles.legendCtrlBtn}
-                        title="更多" aria-label={`${label} 更多操作`}><MoreHorizontal size={13} /></Button></DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                        <DropdownMenuGroup>
-                        <DropdownMenuItem onSelect={() => moveIndicator(inst.id, -1)} disabled={peers[0]?.id === inst.id}><ArrowUp />上移（視覺順序）</DropdownMenuItem>
-                        <DropdownMenuItem onSelect={() => moveIndicator(inst.id, 1)} disabled={peers.at(-1)?.id === inst.id}><ArrowDown />下移（視覺順序）</DropdownMenuItem>
-                        <DropdownMenuItem onSelect={() => duplicateIndicator(inst.id)}><Copy />複製指標</DropdownMenuItem>
-                        <DropdownMenuItem onSelect={() => toggleFavorite(inst.type)}><Star />加入 / 移除我的最愛</DropdownMenuItem>
-                        </DropdownMenuGroup>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuGroup>
-                        <DropdownMenuItem className={styles.legendRemove} onSelect={() => removeIndicator(inst.id)}><X />移除</DropdownMenuItem>
-                        </DropdownMenuGroup>
-                    </DropdownMenuContent>
-                </DropdownMenu>
-            </span>
-        </div>;
-    };
     // 主圖堆疊只放：主圖疊加類、被隱藏/此時框停用、或 pane 尚未量到位置的
     const mainLegendInsts = instances.filter((inst) => {
         const def = DEF_BY_TYPE.get(inst.type);
@@ -2492,113 +1887,10 @@ export function CandleChart({
         </div>
     ) : null;
 
-    const fallbackChartId = useId();
-    const chartSourceId = panelId ?? fallbackChartId;
-    const chartContextKey = `${contract.code}|${interval}|${dayOnly ? 'day' : 'all'}`;
-    const hasChartBars = barsRef.current.length > 0;
-    const captureAiSnapshotRef = useRef<(options: ChartAiCaptureOptions) => ChartAiCaptureResult | null>(() => null);
-    captureAiSnapshotRef.current = (options: ChartAiCaptureOptions) => {
-        const bars = barsRef.current;
-        if (bars.length === 0) return null;
-        const bgColor = activeCustom(themeSettings)?.panel
-            ?? THEME_PALETTES[baseMode(themeSettings)].panel;
-        const screenshotUrl = options.includeScreenshot
-            ? captureChartScreenshot(chartRef.current, bgColor)
-            : null;
-        const payload = buildChartAnalysisPayload({
-            contract: contract as ContractBase & { name?: string },
-            interval,
-            sessionMode: dayOnly ? 'day' : 'all',
-            bars,
-            chart: chartRef.current,
-            instances,
-            tfMinutes: tf.minutes,
-            drawings: drawings.drawings,
-            historyCache: historyRef.current.cache,
-            sessionType,
-            quote,
-            provider: options.provider,
-            model: options.model,
-            effort: options.effort,
-            focus: options.focus,
-            customPrompt: options.customPrompt,
-            screenshotDataUrl: screenshotUrl,
-        });
-        return { payload, screenshotUrl };
-    };
-
-    const applyAiFibRef = useRef<(fib: ChartAiFibProposal) => boolean>(() => false);
-    applyAiFibRef.current = (fib: ChartAiFibProposal) => {
-        const name = `${AI_FIB_NAME_PREFIX}（${interval} ${fib.trend === 'up' ? '上升' : '下跌'}）`;
-        return drawings.applyAiFib(
-            [
-                { time: fib.start.time, price: fib.start.price },
-                { time: fib.end.time, price: fib.end.price },
-            ],
-            { name },
-        ) !== null;
-    };
-    const clearAiFibRef = useRef<() => number>(() => 0);
-    clearAiFibRef.current = () => drawings.clearAiFib();
-    const unregisterChartAiRef = useRef<(() => void) | null>(null);
-    const drawingsSetAiLevels = drawings.setAiLevels;
-    // AI 價位以週期（含盤別）標記：同商品不同週期的價位可疊在一起，重新套用只換掉自己週期的。
-    const aiTf = aiTfTag(interval, dayOnly);
-    const setAiLevelsForInterval = useCallback<SetChartLevels>(
-        (levels) => drawingsSetAiLevels(levels, aiTf),
-        [drawingsSetAiLevels, aiTf],
-    );
-    const setAiLevelsForOtherInterval = useCallback(
-        (levels: Parameters<typeof drawingsSetAiLevels>[0], iv: string, mode: 'all' | 'day') =>
-            drawingsSetAiLevels(levels, aiTfTag(iv, mode === 'day')),
-        [drawingsSetAiLevels],
-    );
-    const clearAllAiLevels = useCallback(() => drawingsSetAiLevels(null), [drawingsSetAiLevels]);
-    const hasAiLevelsForInterval = drawings.drawings.some((d) => d.aiLevel && (!d.aiTf || d.aiTf === aiTf));
-    const contractCode = contract.code;
-    const contractName = (contract as { name?: string }).name;
-
-    useEffect(() => {
-        unregisterChartAiRef.current = registerChartAiSource({
-            id: chartSourceId,
-            contextKey: chartContextKey,
-            symbol: contractCode,
-            name: contractName,
-            interval,
-            sessionMode: dayOnly ? 'day' : 'all',
-            hasBars: hasChartBars,
-            hasAiLevels: hasAiLevelsForInterval,
-            setAiLevels: setAiLevelsForInterval,
-            setAiLevelsForInterval: setAiLevelsForOtherInterval,
-            levelGroup: drawings.symbolKey,
-            hasAnyAiLevels: drawings.hasAiLevels,
-            clearAllAiLevels,
-            hasAiFib: drawings.hasAiFib,
-            captureSnapshot: (options) => captureAiSnapshotRef.current(options),
-            applyFib: (fib) => applyAiFibRef.current(fib),
-            clearAiFib: () => clearAiFibRef.current(),
-        });
-    }, [
-        chartSourceId,
-        chartContextKey,
-        contractCode,
-        contractName,
-        interval,
-        dayOnly,
-        hasChartBars,
-        hasAiLevelsForInterval,
-        setAiLevelsForInterval,
-        setAiLevelsForOtherInterval,
-        drawings.symbolKey,
-        drawings.hasAiLevels,
-        clearAllAiLevels,
-        drawings.hasAiFib,
-    ]);
-
-    useEffect(() => () => {
-        unregisterChartAiRef.current?.();
-        unregisterChartAiRef.current = null;
-    }, [chartSourceId]);
+    useChartAiSource({
+        panelId, contract, interval, tfMinutes: tf.minutes, dayOnly, sessionType, themeSettings,
+        chartRef, barsRef, historyRef, instances, drawings, quote,
+    });
 
     return (
         <div className={styles.wrap}
@@ -2622,167 +1914,17 @@ export function CandleChart({
                         日盤
                     </Button>
                 )}
-                <Button size="compact" variant="ghost"
-                    className={styles.iconBtn}
-                    onClick={resetView}
-                    title='重設視圖（自動縮放）'
-                    aria-label='重設視圖'
-                >
-                    <Maximize2 size={12} />
-                </Button>
-                <Button size="compact" variant="ghost"
-                    className={styles.iconBtnToggle[showOhlc ? 'on' : 'off']}
-                    onClick={toggleOhlc}
-                    title={showOhlc ? 'K 棒讀值（開高低收）：顯示中 — 點擊隱藏' : 'K 棒讀值（開高低收）：已隱藏 — 點擊顯示'}
-                    aria-label='K 棒讀值'
-                    aria-pressed={showOhlc}
-                >
-                    <ChartCandlestick size={12} />
-                </Button>
-                <Button size="compact" variant="ghost"
-                    className={styles.iconBtnToggle[showHighLow ? 'on' : 'off']}
-                    onClick={toggleHighLow}
-                    title={showHighLow ? '最高／最低標記（目前畫面範圍）：顯示中 — 點擊隱藏' : '最高／最低標記（目前畫面範圍）：已隱藏 — 點擊顯示'}
-                    aria-label='最高最低標記'
-                    aria-pressed={showHighLow}
-                >
-                    <ArrowUpDown size={12} />
-                </Button>
-                <Button size="compact" variant="ghost"
-                    className={styles.iconBtnToggle[showVolProfile ? 'on' : 'off']}
-                    onClick={toggleVolProfile}
-                    onContextMenu={(e) => {
-                        e.preventDefault();
-                        setVolProfileDensity(nextVolProfileDensity(volProfileDensity));
-                    }}
-                    title={`分價量（目前畫面範圍，依 K 棒漲跌分色，列數${VOL_PROFILE_DENSITY_LABEL[volProfileDensity]}）：${showVolProfile ? '顯示中 — 點擊隱藏' : '已隱藏 — 點擊顯示'}；右鍵切換列數粗／中／細`}
-                    aria-label='分價量'
-                    aria-pressed={showVolProfile}
-                >
-                    <ChartBarBig size={12} style={{ transform: 'scaleX(-1)' }} />
-                </Button>
-                <Button size="compact" variant="ghost"
-                    className={styles.iconBtnToggle[showPivot && pivotApplies ? 'on' : 'off']}
-                    onClick={togglePivot}
-                    disabled={!pivotApplies}
-                    title={!pivotApplies
-                        ? '三關價：日 K 以上週期不適用，請切到分鐘 K'
-                        : `三關價（前一交易日高低點推算上關／中關／下關）：${showPivot ? '顯示中 — 點擊隱藏' : '已隱藏 — 點擊顯示'}`}
-                    aria-label='三關價'
-                    aria-pressed={showPivot && pivotApplies}
-                >
-                    三關
-                </Button>
-                {!isCombo && (
-                    <Button size="compact" variant="ghost"
-                        className={styles.iconBtnToggle[logScale ? 'on' : 'off']}
-                        onClick={toggleLogScale}
-                        title={logScale
-                            ? '價格座標：對數（同樣的漲跌幅同樣高）— 點擊切回線性'
-                            : '價格座標：線性 — 點擊切換對數（同樣的漲跌幅同樣高，適合看長期走勢）'}
-                        aria-label='對數座標'
-                        aria-pressed={logScale}
-                    >
-                        對數
-                    </Button>
-                )}
-                <Button size="compact" variant="ghost"
-                    className={styles.iconBtnToggle[crosshairFree ? 'on' : 'off']}
-                    onClick={() => setChartCrosshairFree(!crosshairFree)}
-                    title={crosshairFree
-                        ? '十字線：自由移動（橫線停在游標所在價位）— 點擊改回吸附收盤價；所有 K 線圖共用'
-                        : '十字線：吸附 K 棒收盤價 — 點擊改為自由移動（橫線停在游標所在價位）；所有 K 線圖共用'}
-                    aria-label='十字線自由移動'
-                    aria-pressed={crosshairFree}
-                >
-                    <Move size={12} />
-                </Button>
-                <Button size="compact" variant="ghost"
-                    className={styles.iconBtnToggle[gridStyle === 'none' ? 'off' : 'on']}
-                    onClick={() => setChartGridStyle(nextChartGridStyle(gridStyle))}
-                    title={gridStyle === 'horz'
-                        ? '背景格線：僅橫線 — 點擊切換淡方格'
-                        : gridStyle === 'both'
-                            ? '背景格線：淡方格 — 點擊關閉'
-                            : '背景格線：已關閉 — 點擊顯示僅橫線'}
-                    aria-label='背景格線'
-                    aria-pressed={gridStyle !== 'none'}
-                >
-                    {gridStyle === 'both'
-                        ? <Grid2x2 size={12} />
-                        : gridStyle === 'none'
-                            ? <Grid2x2X size={12} />
-                            : <Rows3 size={12} />}
-                </Button>
+                <ChartViewToggles onResetView={resetView}
+                    showOhlc={showOhlc} onToggleOhlc={toggleOhlc}
+                    showHighLow={showHighLow} onToggleHighLow={toggleHighLow}
+                    showVolProfile={showVolProfile} onToggleVolProfile={toggleVolProfile} volProfileDensity={volProfileDensity}
+                    showPivot={showPivot} pivotApplies={pivotApplies} onTogglePivot={togglePivot}
+                    logScale={logScale} onToggleLogScale={isCombo ? null : toggleLogScale}
+                    crosshairFree={crosshairFree} gridStyle={gridStyle} />
                 <span className={styles.toolbarDivider} />
-                <Button size="compact" variant="outline"
-                    type='button'
-                    // 放在下單區塊開頭：委託線是下單互動，與點價買／賣同一組。
-                    // 鎖定＝按下；未鎖定時只有圖上真的有拖得動的委託線才用強調色提醒
-                    className={styles.orderLockBtn[orderLineLock ? 'locked' : workingOrders.some((t) => canUpdateOrderPrice(t.order)) ? 'live' : 'idle']}
-                    onClick={() => setRiskSettings({ orderLineLock: !orderLineLock })}
-                    title={orderLineLock
-                        ? `委託線已鎖定（所有圖表）：按住線只會平移圖表，點價時點在線上不下單 — 點擊或按 ${orderLockShortcut} 解鎖`
-                        : `委託線可拖曳改價 — 點擊或按 ${orderLockShortcut} 鎖定，避免誤拖（所有圖表，重開後保留）`}
-                    aria-label='委託線鎖定'
-                    aria-keyshortcuts='Control+L Meta+L'
-                    aria-pressed={orderLineLock}
-                >
-                    {orderLineLock ? <Lock size={12} /> : <LockOpen size={12} />}
-                </Button>
-                {TRADE_MODES.filter(
-                    // 組合商品只能用組合單下單 — 圖上僅保留警示，
-                    // 點價買賣與觸價停損停利（flat code 會被 server 拒）
-                    // 一律不給
-                    (m) => !isCombo || m.key === 'alert',
-                ).map((m) => {
-                    // 這張圖的條件不能送的一邊停用並說明（不會改成現股送出）
-                    const blocked = m.key === 'buy' ? creditSides.buy
-                        : m.key === 'sell' ? creditSides.sell
-                            : m.key === 'stop' || m.key === 'take' ? exitBlocked : null;
-                    const exitKey = m.key === 'stop' || m.key === 'take';
-                    const caps = brokerCapabilities(knownServerInfo());
-                    const ruleBlocked = m.key === 'alert' ? caps.automationBlock
-                        : !exitKey ? null
-                            : caps.brokerExits ? brokerExitBlock(contract, orderMarket, orderSettings.lot, knownServerInfo())
-                                : warrantExitBlock;
-                    const off = (!!blocked && creditApplies) || !!ruleBlocked;
-                    return (
-                    <Button size="compact" variant="outline"
-                        key={m.key}
-                        className={styles.modeBtn[shownMode === m.key ? 'armed' : 'normal']}
-                        disabled={off || undefined}
-                        data-rule-locked={ruleBlocked ? 'warrant' : undefined}
-                        title={off ? `${m.label}停用：${ruleBlocked ?? blocked}` : `交易模式：${m.label}`}
-                        // 再按一次退出交易模式。頂端不再有「游標」按鈕，
-                        // 這是留在頂端的解除方式（另一個是點左側工具列）
-                        onClick={() => { if (!off) setTradeMode(shownMode === m.key ? 'observe' : m.key); }}
-                    >
-                        {ruleBlocked && <Lock size={10} aria-hidden />}
-                        {m.label}
-                    </Button>
-                    );
-                })}
-                {orderMarket && !isCombo && !warrant && (
-                    <ChartOrderButton
-                        market={orderMarket}
-                        settings={orderSettings}
-                        onChange={setOrderSettings}
-                        onSaveDefault={() => {
-                            saveChartOrderDefault(orderMarket, orderSettings);
-                            defaultSnapshot.current![orderMarket] = orderSettings;
-                            notify({ kind: 'info', title: '已設為圖表下單預設', body: `新開的${orderMarket === 'F' ? '期貨' : '股票'}圖表使用這組設定（不含帳號）；其他現有圖表維持原設定。` });
-                        }}
-                        account={orderAccountView}
-                        disabled={creditApplies && !!(creditSides.creditBlocked || creditSides.dayTradeBlocked)}
-                        credit={orderMarket === 'S' ? {
-                            suspended: creditApplies ? null : '零股只能以現股買賣，不能融資、融券或當沖；切回整股時恢復這張圖的信用設定。',
-                            options: orderOptions(contract, knownServerInfo()),
-                            ...(creditStatusNote ? { status: creditStatusNote } : {}),
-                        } : undefined}
-                        contractLabel={`${contract.code}${(contract as { name?: string }).name ? ` ${(contract as { name?: string }).name}` : ''}`}
-                    />
-                )}
+                <ChartTradeControls contract={contract} order={order} isCombo={isCombo} workingOrders={workingOrders}
+                    orderLineLock={orderLineLock} orderLockShortcut={orderLockShortcut}
+                    shownMode={shownMode} onTradeMode={setTradeMode} />
                 <div className={styles.chartTools} role="group" aria-label="圖表工具">
                     <Button size="compact" variant="outline"
                         className={
@@ -2819,7 +1961,7 @@ export function CandleChart({
                 {settingsInst && (
                     <IndicatorSettingsModal
                         inst={settingsInst}
-                        isNew={settingsNewRef.current}
+                        isNew={indicators.settingsIsNew}
                         currentTimeframe={tf.minutes}
                         timeframes={INDICATOR_TIMEFRAMES}
                         onPatch={(patch) =>
@@ -2858,7 +2000,8 @@ export function CandleChart({
                         onRemove={removeIndicator} onDuplicate={duplicateIndicator} onMove={moveIndicator}
                         onFavorite={() => toggleFavorite('sma')}
                     />
-                    {mainLegendInsts.filter(inst => inst.type !== 'sma').map(renderLegendRow)}
+                    {mainLegendInsts.filter(inst => inst.type !== 'sma').map(inst => <IndicatorLegendRow key={inst.id}
+                        inst={inst} tfMinutes={tf.minutes} values={legendValues[inst.id] ?? []} indicators={indicators} />)}
                 </div>}
             <div ref={hostRef} className={styles.chartHost} data-chart-canvas="true">
                 {/* data-drawing-overlay：host 上的畫圖與委託線 capture handler 都會略過這一下 */}
@@ -2896,108 +2039,8 @@ export function CandleChart({
                             className={panel.mono} />
                     </div>
                 )}
-                {(modeHintEl ||
-                    workingOrders.length > 0 ||
-                    triggers.length > 0) && (
-                    <div className={styles.triggerList}>
-                        {modeHintEl}
-                        {workingOrders.map((t) => {
-                            const price =
-                                t.status.modified_price || t.order.price;
-                            const remaining = remainingWorkingOrderQuantity(t);
-                            return (
-                                <div
-                                    key={t.order.id}
-                                    className={styles.triggerRow}
-                                >
-                                    <span
-                                        className={
-                                            panel.dirText[
-                                                t.order.action === 'Buy'
-                                                    ? 'up'
-                                                    : 'down'
-                                            ]
-                                        }
-                                    >
-                                        委{t.order.action === 'Buy' ? '買' : '賣'}
-                                        {remaining} @{fmtPrice(price)}
-                                    </span>
-                                    <Button size="compact" variant="ghost"
-                                        className={styles.orderCancel}
-                                        title='刪單'
-                                        onClick={() =>
-                                            cancelOrder(t.order.id)
-                                                .then((trade) => {
-                                                    // Cancelled, filled first, or a working-looking
-                                                    // broker status whose cancel covers everything.
-                                                    const summary = cancellationSummary([{ status: 'fulfilled', value: trade }]);
-                                                    notify({
-                                                        kind: summary.kind,
-                                                        title: '刪單結果',
-                                                        body: `${t.contract.code} @${fmtPrice(price)}：${summary.body}`,
-                                                    });
-                                                    onOrdersChangedRef.current?.();
-                                                })
-                                                .catch((e) =>
-                                                    notify({
-                                                        kind: 'err',
-                                                        title: isCancelUnconfirmed(e) ? '刪單未確認' : '刪單失敗',
-                                                        // cancelOrder 失敗後會自動更新委託一次：舊線（已成交／已刪）會消失
-                                                        body: `${t.contract.code} @${fmtPrice(price)}：${e instanceof Error ? e.message : String(e)}。已自動更新委託；委託線消失代表這筆已成交或已刪除`,
-                                                    }),
-                                                )
-                                        }
-                                    >
-                                        CANCEL
-                                    </Button>
-                                </div>
-                            );
-                        })}
-                        {triggers.map((t) => (
-                            <div key={t.id} className={styles.triggerRow}>
-                                <span>
-                                    {t.kind === 'stop' ? (
-                                        <OctagonX size={10} />
-                                    ) : t.kind === 'take' ? (
-                                        <Crosshair size={10} />
-                                    ) : (
-                                        <Bell size={10} />
-                                    )}{' '}
-                                    {t.condition === 'below' ? '≤' : '≥'}
-                                    {fmtPrice(t.price)}
-                                    {t.kind !== 'alert' &&
-                                        ` ${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}`}
-                                    {t.suspended && (
-                                        <span title={t.suspended}> 未啟用</span>
-                                    )}
-                                    {t.pending && (
-                                        <span title='離線期間已穿價，未自動送出；請在待確認視窗選擇送出、保留或取消'>
-                                            {' '}待確認
-                                        </span>
-                                    )}
-                                    {t.awaitingRecross && (
-                                        <span title='價格回到觸價另一側後，再次穿價才會觸發'>
-                                            {' '}待重新穿價
-                                        </span>
-                                    )}
-                                    {!t.suspended &&
-                                        t.kind !== 'alert' &&
-                                        t.env !== currentProtectionEnv() && (
-                                            <span title='建立於其他伺服器或模擬／正式模式，目前不執行'>
-                                                {' '}未在此環境
-                                            </span>
-                                        )}
-                                </span>
-                                <Button size="compact" variant="destructive"
-                                    className={styles.triggerRemove}
-                                    onClick={() => removeTrigger(t.id)}
-                                >
-                                    <X size={10} />
-                                </Button>
-                            </div>
-                        ))}
-                    </div>
-                )}
+                <ChartOrderList hint={modeHintEl} workingOrders={workingOrders} triggers={triggers}
+                    onOrdersChangedRef={onOrdersChangedRef} />
                 {/* Opaque headers reserve their own strip above each pane's data. */}
                 {instances.map((inst) => {
                     const def = DEF_BY_TYPE.get(inst.type);
@@ -3022,7 +2065,7 @@ export function CandleChart({
                             data-collapsed={layout.height < paneInfoHeight}
                             style={{ top: layout.top, height: Math.min(paneInfoHeight, layout.height), right: layout.axisWidth }}
                         >
-                            {renderLegendRow(inst)}
+                            <IndicatorLegendRow inst={inst} tfMinutes={tf.minutes} values={legendValues[inst.id] ?? []} indicators={indicators} />
                         </div>
                     );
                 })}
@@ -3033,44 +2076,4 @@ export function CandleChart({
             </div>
         </div>
     );
-}
-
-const DRAW_HINT: Record<string, string> = {
-    horizontal: '點擊價位放置水平線',
-    vertical: '點擊時間放置垂直線',
-    trend: '點兩下決定起點與終點（按住 Shift 水平）',
-    ray: '點兩下決定起點與方向（按住 Shift 水平）',
-    extended: '點兩下決定斜率（按住 Shift 水平）',
-    channel: '點兩下畫基準線（按住 Shift 水平），第三下決定通道寬度',
-    box: '點兩下決定方框的兩個對角',
-    fib: '點兩下：起點（1）到終點（0）',
-    text: '點一下放置文字，輸入後按 Enter',
-    measure: '點兩下量測價差、K 棒數與時間',
-};
-
-function drawingPnlPerPoint(
-    contract: ContractBase,
-    market: ChartOrderMarket | null | undefined,
-    s: ChartOrderSettings,
-): number | null {
-    if (market === 'F') {
-        const mult = (contract as { multiplier?: number }).multiplier;
-        return mult && mult > 0 ? mult * s.qty : null;
-    }
-    if (market === 'S') return s.qty * (s.lot === 'IntradayOdd' ? 1 : 1000);
-    return null;
-}
-
-// 三關價線：固定琥珀色，避開紅綠漲跌色，深淺主題都看得清楚
-const PIVOT_COLOR = '#f59e0b';
-
-// 分價量：上漲 K 棒量用漲色、下跌用跌色，半透明壓在 K 棒底下；POC 線用文字色
-function volProfileColors(c: ChartColors): Pick<VolProfileStyle, 'upColor' | 'downColor' | 'pocColor' | 'opacity'> {
-    return { upColor: c.up, downColor: c.down, pocColor: c.text, opacity: 0.28 };
-}
-
-// 最高標記用漲色、最低用跌色（跟著紅漲綠跌／綠漲紅跌設定）；字樣與底色
-// 用圖表標籤的配色，壓在 K 棒上也看得清楚
-function highLowColors(c: ChartColors): Pick<HighLowStyle, 'highColor' | 'lowColor' | 'labelBg' | 'border' | 'mutedText'> {
-    return { highColor: c.up, lowColor: c.down, labelBg: c.labelBg, border: c.border, mutedText: c.text };
 }
