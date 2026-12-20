@@ -196,6 +196,22 @@ describe('CandleChart K 棒讀值（#240）', () => {
         expect(created.filter(s => s.kind === 'Line').at(-1)!.update).toHaveBeenLastCalledWith(expect.objectContaining({ time: bars.at(-1).time, value: expected }));
         expect(created).toHaveLength(seriesCount);
     });
+    it('圖例數值的寬度在換商品後依新商品重新量', async () => {
+        setNow('2026-10-08T09:16:00');
+        fetchMock.mockResolvedValue({ ...DATA, Volume: DATA.Volume.map(() => 1_234_567) });
+        saveInstances([newInstance('volume')]);
+        const r = mount({ contract: fut });
+        await flush();
+        const value = () => r.root.findAll(node => node.type === 'span' && node.props['data-indicator-output'] === '成交量')[0]!;
+        expect(text(value())).toHaveLength(9); // 百萬級的量，含千分位
+        expect(value().props.style.minWidth).toBe('9ch');
+        // 換商品當下圖例還是上一檔的數值；新數值到了以後寬度不能還記著上一檔的 9 個字
+        fetchMock.mockResolvedValue({ ...DATA, Volume: DATA.Volume.map(() => 42) });
+        act(() => r.update(createElement(CandleChart, { contract: { ...fut, code: 'MXFR1', target_code: 'MXFJ6' } } as any)));
+        await flush();
+        expect(text(value()).length).toBeLessThan(9);
+        expect(value().props.style.minWidth).toBe(`${text(value()).length}ch`);
+    });
     it('volume still updates live when other indicators are on the chart', async () => {
         setNow('2026-10-08T09:14:00');
         fetchMock.mockResolvedValue(DATA);

@@ -28,6 +28,7 @@ describe('IndicatorLegendRow 數值寬度', () => {
         act(() => r.update(row('999.9')));
         expect(minWidth(r)).toBe('6ch');
     });
+    // scopeKey 與 values 由圖表同一批更新（接線在 candle-chart-ohlc.test 驗）
     it('換商品或週期後重新量，不沿用上一檔的位數', () => {
         let r!: ReactTestRenderer;
         act(() => { r = create(row('39,580.5')); });

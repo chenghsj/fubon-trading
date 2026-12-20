@@ -382,6 +382,10 @@ export function CandleChart({
             }[]
         >(),
     );
+    // 目前的圖例數值是哪一組（商品|週期）的指標算出來的：跟數值同一批更新，
+    // 圖例列才知道數值真的換了一組（換商品當下 legendValues 還是上一檔的）
+    const legendScopeRef = useRef('');
+    const [legendScope, setLegendScope] = useState('');
     const legendRafRef = useRef(false);
     // 同一個 frame 內多次 crosshair 事件只處理最後一次（游標停下時讀值
     // 對準游標最後所在的 K 棒）
@@ -512,6 +516,7 @@ export function CandleChart({
                 };
             });
         });
+        setLegendScope(legendScopeRef.current);
         // 沒有指標時游標移動不必重繪整張圖表元件
         setLegendValues((prev) =>
             legendMetaRef.current.size === 0 && Object.keys(prev).length === 0
@@ -1279,6 +1284,8 @@ export function CandleChart({
             // 讀值也要清 — 序列移除了但 legend 讀 legendMetaRef，不清
             // 會殘留上一檔商品的指標數值（無 K 線資料卻顯示 MA 值）
             legendMetaRef.current = new Map();
+            legendScopeRef.current = `${contract.code}|${tf.minutes}`;
+            setLegendScope(legendScopeRef.current);
             setLegendValues({});
             setPaneLayouts({});
             return;
@@ -1294,6 +1301,7 @@ export function CandleChart({
         let paneIdx = 1;
         const candleByTime = new Map(bars.map(bar => [bar.time, bar]));
         legendMetaRef.current = new Map();
+        legendScopeRef.current = `${contract.code}|${tf.minutes}`;
         for (const inst of instances) {
             const def = DEF_BY_TYPE.get(inst.type);
             if (!def) continue;
@@ -2003,7 +2011,7 @@ export function CandleChart({
                     {mainLegendInsts.some(inst => inst.type !== 'sma') && <div className={styles.legendWrap}>
                         {mainLegendInsts.filter(inst => inst.type !== 'sma').map(inst => <IndicatorLegendRow key={inst.id}
                             inst={inst} tfMinutes={tf.minutes} values={legendValues[inst.id] ?? []} indicators={indicators}
-                            scopeKey={`${contract.code}|${tf.minutes}`} />)}
+                            scopeKey={legendScope} />)}
                     </div>}
                 </div>}
             <div ref={hostRef} className={styles.chartHost} data-chart-canvas="true">
@@ -2069,7 +2077,7 @@ export function CandleChart({
                             style={{ top: layout.top, height: Math.min(paneInfoHeight, layout.height), right: layout.axisWidth }}
                         >
                             <IndicatorLegendRow inst={inst} tfMinutes={tf.minutes} values={legendValues[inst.id] ?? []} indicators={indicators}
-                            scopeKey={`${contract.code}|${tf.minutes}`} />
+                            scopeKey={legendScope} />
                         </div>
                     );
                 })}
