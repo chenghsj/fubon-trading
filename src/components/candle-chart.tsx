@@ -2000,8 +2000,10 @@ export function CandleChart({
                         onRemove={removeIndicator} onDuplicate={duplicateIndicator} onMove={moveIndicator}
                         onFavorite={() => toggleFavorite('sma')}
                     />
-                    {mainLegendInsts.filter(inst => inst.type !== 'sma').map(inst => <IndicatorLegendRow key={inst.id}
-                        inst={inst} tfMinutes={tf.minutes} values={legendValues[inst.id] ?? []} indicators={indicators} />)}
+                    {mainLegendInsts.some(inst => inst.type !== 'sma') && <div className={styles.legendWrap}>
+                        {mainLegendInsts.filter(inst => inst.type !== 'sma').map(inst => <IndicatorLegendRow key={inst.id}
+                            inst={inst} tfMinutes={tf.minutes} values={legendValues[inst.id] ?? []} indicators={indicators} />)}
+                    </div>}
                 </div>}
             <div ref={hostRef} className={styles.chartHost} data-chart-canvas="true">
                 {/* data-drawing-overlay：host 上的畫圖與委託線 capture handler 都會略過這一下 */}
