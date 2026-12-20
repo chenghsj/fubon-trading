@@ -339,6 +339,8 @@ export const legendVals = style({
 
 export const legendVal = style({
     fontWeight: 500,
+    // minWidth（ch）由元件依出現過的最長字數設定
+    display: 'inline-block',
 });
 
 export const legendCtrls = style({

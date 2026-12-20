@@ -2002,7 +2002,8 @@ export function CandleChart({
                     />
                     {mainLegendInsts.some(inst => inst.type !== 'sma') && <div className={styles.legendWrap}>
                         {mainLegendInsts.filter(inst => inst.type !== 'sma').map(inst => <IndicatorLegendRow key={inst.id}
-                            inst={inst} tfMinutes={tf.minutes} values={legendValues[inst.id] ?? []} indicators={indicators} />)}
+                            inst={inst} tfMinutes={tf.minutes} values={legendValues[inst.id] ?? []} indicators={indicators}
+                            scopeKey={`${contract.code}|${tf.minutes}`} />)}
                     </div>}
                 </div>}
             <div ref={hostRef} className={styles.chartHost} data-chart-canvas="true">
@@ -2067,7 +2068,8 @@ export function CandleChart({
                             data-collapsed={layout.height < paneInfoHeight}
                             style={{ top: layout.top, height: Math.min(paneInfoHeight, layout.height), right: layout.axisWidth }}
                         >
-                            <IndicatorLegendRow inst={inst} tfMinutes={tf.minutes} values={legendValues[inst.id] ?? []} indicators={indicators} />
+                            <IndicatorLegendRow inst={inst} tfMinutes={tf.minutes} values={legendValues[inst.id] ?? []} indicators={indicators}
+                            scopeKey={`${contract.code}|${tf.minutes}`} />
                         </div>
                     );
                 })}
