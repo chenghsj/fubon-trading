@@ -322,7 +322,8 @@ export const legendLabel = style({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
     ':hover': { textDecoration: 'underline' },
-    selectors: { [`${legendWrap} &`]: { maxWidth: 'none', flexShrink: 0 } },
+    // 橫排時名稱不受 45% 限制；圖例比面板還寬時仍可縮短成「…」，不會溢出
+    selectors: { [`${legendWrap} &`]: { maxWidth: 'none' } },
 });
 
 export const legendVals = style({
