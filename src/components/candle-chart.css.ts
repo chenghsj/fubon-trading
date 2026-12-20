@@ -275,7 +275,13 @@ export const chartReadouts = style({
     borderBottom: `1px solid ${vars.color.border}`,
 });
 
-// ---- indicator legend（TradingView 式，圖上左上角，一列一個實例）----
+// ---- indicator legend（TradingView 式，圖上左上角）----
+
+// 主圖堆疊的指標圖例：一個接一個橫排，排不下才換行（一列一個會吃掉太多圖高）。
+// 副圖 pane 的圖例各有自己的橫條，仍是一整列。
+export const legendWrap = style({
+    display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, rowGap: 1, minWidth: 0,
+});
 
 const legendItemBase = style({
     position: 'relative', // anchors the ⋯ context menu
@@ -292,6 +298,8 @@ const legendItemBase = style({
     maxWidth: '100%',
     minWidth: 0,
     pointerEvents: 'auto',
+    // 橫排時寬度跟著內容；窄面板放不下整個圖例時，數值區仍可左右捲動
+    selectors: { [`${legendWrap} > &`]: { width: 'auto' } },
 });
 
 export const legendItem = styleVariants({
@@ -314,6 +322,8 @@ export const legendLabel = style({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
     ':hover': { textDecoration: 'underline' },
+    // 橫排時名稱不受 45% 限制；圖例比面板還寬時仍可縮短成「…」，不會溢出
+    selectors: { [`${legendWrap} &`]: { maxWidth: 'none' } },
 });
 
 export const legendVals = style({
@@ -329,6 +339,8 @@ export const legendVals = style({
 
 export const legendVal = style({
     fontWeight: 500,
+    // minWidth（ch）由元件依出現過的最長字數設定
+    display: 'inline-block',
 });
 
 export const legendCtrls = style({
@@ -336,6 +348,7 @@ export const legendCtrls = style({
     gap: '1px',
     flexShrink: 0,
     marginLeft: 'auto',
+    selectors: { [`${legendWrap} &`]: { marginLeft: 0 } },
 });
 
 export const legendCtrlBtn = style({
