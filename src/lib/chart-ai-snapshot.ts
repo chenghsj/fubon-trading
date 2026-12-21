@@ -12,6 +12,7 @@ import {
 import type { QuoteState } from './stream';
 import type { ContractBase, SecurityType } from './types/contract';
 import type { Candle } from './types/market';
+import { sessionWindowFor } from './intraday-session';
 import { aggregate } from './utils/kbars';
 import type {
     ChartAiDrawingSnapshot,
@@ -120,8 +121,8 @@ function buildQuoteSummary(quote?: QuoteState): ChartAiQuoteSummary | undefined 
 function sliceChartCandles(
     bars: readonly Candle[],
     chart: IChartApi | null,
-): { candles: Candle[]; visibleRange?: ChartAiVisibleRange } {
-    if (bars.length === 0) return { candles: [] };
+): { candles: Candle[]; visibleRange?: ChartAiVisibleRange; historical: boolean } {
+    if (bars.length === 0) return { candles: [], historical: false };
     let visStart = Math.max(0, bars.length - FALLBACK_CANDLE_COUNT);
     let visEnd = bars.length - 1;
     let hasLogicalRange = false;
@@ -169,6 +170,8 @@ function sliceChartCandles(
     return {
         candles: bars.slice(boundedStart, visEnd + 1),
         visibleRange,
+        // 圖表捲回過去：畫面最右邊那根不是最新一根
+        historical: visEnd < bars.length - 1,
     };
 }
 
@@ -282,28 +285,38 @@ function higherTimeframeTargets(tfMinutes: number): { minutes: number; label: st
     return [];
 }
 
-/** Aggregate cached or current bars into up to two higher timeframes without network calls. */
+/**
+ * Aggregate cached or current bars into up to two higher timeframes without network calls.
+ * `cutoffTime` drops everything after that bar, so a scrolled-back chart gets the higher
+ * timeframes as they stood then, not as they are now.
+ */
 export function buildHigherTimeframes(
     bars: readonly Candle[],
     tfMinutes: number,
     historyCache?: Map<number, MinuteHistory>,
     sessionType?: SecurityType,
+    cutoffTime?: number,
 ): ChartAiHigherTimeframe[] {
     const targets = higherTimeframeTargets(tfMinutes);
     if (targets.length === 0) return [];
 
     // source：後端整點對齊的原始來源（以第一分鐘判斷時段）；畫面 bars 已依盤別切好，
     // 尾棒可能較短，直接用收盤 label 分桶。
+    const upTo = (raw: readonly Candle[]) => (
+        cutoffTime === undefined ? raw : raw.filter((bar) => bar.time <= cutoffTime)
+    );
     const candidates: { resolution: number; raw: readonly Candle[]; prefer: boolean; source: boolean }[] = [];
     if (historyCache) {
         for (const entry of historyCache.values()) {
-            if (entry.raw.length > 0) {
-                candidates.push({ resolution: entry.resolution, raw: entry.raw, prefer: false, source: true });
+            const raw = upTo(entry.raw);
+            if (raw.length > 0) {
+                candidates.push({ resolution: entry.resolution, raw, prefer: false, source: true });
             }
         }
     }
-    if (bars.length > 0) {
-        candidates.push({ resolution: tfMinutes, raw: bars, prefer: true, source: false });
+    const shown = upTo(bars);
+    if (shown.length > 0) {
+        candidates.push({ resolution: tfMinutes, raw: shown, prefer: true, source: false });
     }
 
     const out: ChartAiHigherTimeframe[] = [];
@@ -361,8 +374,12 @@ export function buildChartAnalysisPayload(args: {
     customPrompt?: string;
     screenshotDataUrl?: string | null;
 }): ChartAnalysisRequest {
-    const { candles, visibleRange } = sliceChartCandles(args.bars, args.chart);
+    const { candles, visibleRange, historical } = sliceChartCandles(args.bars, args.chart);
     const cutoffTime = candles[candles.length - 1]?.time ?? 0;
+    // 日 K 何時不再變動：有盤別的圖依交易日歸屬，日盤收盤就定案；沒有的照日曆日，到午夜才定案
+    const sessionCloseMinute = args.sessionType
+        ? Math.round((sessionWindowFor(args.sessionType, 10 * 3600).end % 86400) / 60)
+        : undefined;
 
     return {
         symbol: args.contract.code,
@@ -376,7 +393,8 @@ export function buildChartAnalysisPayload(args: {
         effort: args.effort ?? 'low',
         focus: args.focus,
         custom_prompt: (args.customPrompt ?? '').trim(),
-        quote: buildQuoteSummary(args.quote),
+        // 捲回過去時即時報價與畫面上的 K 棒對不上，不送
+        quote: historical ? undefined : buildQuoteSummary(args.quote),
         visible_range: visibleRange,
         candles: candles.map((bar) => ({
             time: bar.time,
@@ -388,7 +406,11 @@ export function buildChartAnalysisPayload(args: {
         })),
         indicators: buildIndicatorSnapshots(args.bars, args.instances, args.tfMinutes, cutoffTime),
         drawings: buildDrawingSnapshots(args.drawings),
-        higher_timeframes: buildHigherTimeframes(args.bars, args.tfMinutes, args.historyCache, args.sessionType),
+        higher_timeframes: buildHigherTimeframes(
+            args.bars, args.tfMinutes, args.historyCache, args.sessionType, historical ? cutoffTime : undefined,
+        ),
         screenshot_data_url: args.screenshotDataUrl ?? null,
+        ...(sessionCloseMinute !== undefined ? { session_close_minute: sessionCloseMinute } : {}),
+        ...(historical ? { historical_view: true } : {}),
     };
 }

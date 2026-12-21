@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -8,7 +9,7 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from fubon_bridge.app import create_app
+from fubon_bridge.app import ClientGone, create_app, unless_client_gone
 from fubon_bridge.chart_analysis import (
     CSV_MAX_BARS,
     GEMINI_API_MODELS,
@@ -2047,11 +2048,95 @@ def test_prompt_does_not_report_wick_of_unclosed_higher_timeframe_bar():
     assert "（長上影）" in closed
 
 
-def test_daily_bars_are_not_treated_as_forming():
-    candles = _trend_candles([100.0 + i for i in range(25)])
-    req = ChartAnalysisRequest(symbol="2330", interval="1D", candles=candles)
-    _, prompt = build_chart_prompt(req, now=0)
-    assert "尚未收完，現價為暫時值" not in prompt
+def _wall(year: int, month: int, day: int, hour: int = 0, minute: int = 0) -> int:
+    """Taipei wall-clock time in the chart's encoding (as if it were UTC)."""
+    return int(datetime(year, month, day, hour, minute, tzinfo=timezone.utc).timestamp())
+
+
+def _real(year: int, month: int, day: int, hour: int = 0, minute: int = 0) -> int:
+    """The real epoch second of a Taipei wall-clock moment."""
+    return _wall(year, month, day, hour, minute) - 8 * 3600
+
+
+def _daily_candles(last_day: int, count: int = 25) -> list[ChartCandle]:
+    return [
+        ChartCandle(time=last_day - (count - 1 - i) * 86400, open=100 + i, high=102 + i, low=99 + i, close=101 + i, volume=1000.0)
+        for i in range(count)
+    ]
+
+
+@pytest.mark.parametrize("hour, minute, forming", [(10, 0, True), (13, 44, True), (13, 45, False), (20, 0, False)])
+def test_daily_bar_is_unclosed_until_the_session_close(hour, minute, forming):
+    # 2026-12-21 is a Monday; futures close at 13:45.
+    candles = _daily_candles(_wall(2026, 12, 21))
+    candles[-1].volume = 200.0
+    req = ChartAnalysisRequest(symbol="TXF", interval="1D", candles=candles, session_close_minute=825)
+    _, prompt = build_chart_prompt(req, now=_real(2026, 12, 21, hour, minute))
+    assert ("最新 K 棒（尚未收完" in prompt) is forming
+    assert ("最新 K 棒收盤" in prompt) is not forming
+    assert ("最新量比" in prompt) is not forming
+    assert ("最新一根尚未收完" in prompt) is forming
+
+
+def test_daily_bar_without_a_session_close_follows_the_calendar_day():
+    candles = _daily_candles(_wall(2026, 12, 21))
+    req = ChartAnalysisRequest(symbol="XJF", interval="1D", candles=candles)
+    _, evening = build_chart_prompt(req, now=_real(2026, 12, 21, 20, 0))
+    _, next_day = build_chart_prompt(req, now=_real(2026, 12, 22, 0, 0))
+    assert "最新 K 棒（尚未收完" in evening
+    assert "最新 K 棒收盤" in next_day
+
+
+def test_night_session_bar_labelled_with_the_next_trading_day_is_unclosed():
+    # Monday evening: the night session already builds Tuesday's daily bar.
+    candles = _daily_candles(_wall(2026, 12, 22))
+    req = ChartAnalysisRequest(symbol="TXF", interval="1D", candles=candles, session_close_minute=825)
+    _, prompt = build_chart_prompt(req, now=_real(2026, 12, 21, 16, 0))
+    assert "最新 K 棒（尚未收完" in prompt
+
+
+@pytest.mark.parametrize("interval, label, now, is_open", [
+    # Week of Mon 2026-12-14: done once Friday the 18th closes at 13:30.
+    ("1W", (2026, 12, 14), (2026, 12, 18, 13, 29), True),
+    ("1W", (2026, 12, 14), (2026, 12, 18, 13, 30), False),
+    ("1W", (2026, 12, 14), (2026, 12, 19, 12, 0), False),
+    # October 2026 ends on a Saturday: its last weekday is Friday the 30th.
+    ("1M", (2026, 10, 1), (2026, 10, 30, 13, 29), True),
+    ("1M", (2026, 10, 1), (2026, 10, 30, 13, 30), False),
+    ("1M", (2026, 10, 1), (2026, 10, 31, 9, 0), False),
+    # December 2026 ends on Thursday the 31st.
+    ("1M", (2026, 12, 1), (2026, 12, 31, 10, 0), True),
+    ("1M", (2026, 12, 1), (2026, 12, 31, 13, 30), False),
+])
+def test_weekly_and_monthly_bars_close_with_their_last_weekday(interval, label, now, is_open):
+    bar = ChartCandle(time=_wall(*label), open=100, high=101, low=99, close=100, volume=1.0)
+    assert chart_analysis._is_open_period(bar, interval, _real(*now), 810) is is_open
+
+
+def test_weekly_and_monthly_bars_without_a_session_close_follow_the_calendar():
+    week = ChartCandle(time=_wall(2026, 12, 14), open=100, high=101, low=99, close=100, volume=1.0)
+    month = ChartCandle(time=_wall(2026, 12, 1), open=100, high=101, low=99, close=100, volume=1.0)
+    assert chart_analysis._is_open_period(week, "1W", _real(2026, 12, 20, 23, 59)) is True
+    assert chart_analysis._is_open_period(week, "1W", _real(2026, 12, 21, 0, 0)) is False
+    assert chart_analysis._is_open_period(month, "1M", _real(2026, 12, 31, 23, 59)) is True
+    assert chart_analysis._is_open_period(month, "1M", _real(2027, 1, 1, 0, 0)) is False
+    assert chart_analysis._is_open_period(week, "60m", _real(2026, 12, 14, 9, 0), 810) is False
+
+
+def test_unclosed_daily_bar_is_left_out_of_the_structure_zones(monkeypatch):
+    seen: list[int] = []
+
+    def spy(csv_bars, closed_bars, *_args):
+        seen.append(len(csv_bars) - len(closed_bars))
+        return "【價格結構區間】"
+
+    monkeypatch.setattr(chart_analysis, "_structure_zone_section", spy)
+    req = ChartAnalysisRequest(
+        symbol="2330", interval="1D", candles=_daily_candles(_wall(2026, 12, 21)), session_close_minute=810,
+    )
+    build_chart_prompt(req, now=_real(2026, 12, 21, 11, 0))
+    build_chart_prompt(req, now=_real(2026, 12, 21, 14, 0))
+    assert seen == [1, 0]
 
 
 def test_system_prompt_requires_closed_bar_confirmation_for_short_at_resistance():
@@ -2090,9 +2175,8 @@ def test_average_volume_excludes_unclosed_bar():
 
 def test_monthly_interval_is_not_intraday():
     candles = _trend_candles([100.0 + i for i in range(25)])
-    req = ChartAnalysisRequest(symbol="2330", interval="1M", candles=candles)
-    _, prompt = build_chart_prompt(req, now=0)
-    assert "尚未收完，現價為暫時值" not in prompt
+    assert chart_analysis._is_forming(candles[-1], "1M", 0) is False
+    assert chart_analysis._is_forming(candles[-1], "1m", 0) is True
 
 
 def test_custom_prompt_requests_a_separate_answer_field():
@@ -2172,3 +2256,176 @@ def test_text_prompt_runs_on_every_chart_engine(monkeypatch, provider):
         assert "成交明細" in stdin and "--image" not in cmd
     else:
         assert "成交明細" in json.dumps(seen[0], ensure_ascii=False)
+
+
+def test_scrolled_back_chart_is_analysed_as_a_past_segment():
+    candles = _trend_candles([100.0 + i for i in range(25)])
+    partial_hour = ChartCandle(time=candles[-1].time + 1500, open=100, high=160, low=99, close=101, volume=10)
+    req = ChartAnalysisRequest(
+        symbol="TMF", interval="5m", candles=candles, historical_view=True,
+        quote=ChartQuoteSummary(close=999.0),
+        higher_timeframes=[ChartHigherTimeframe(interval="60m", candles=[partial_hour])],
+    )
+    # The clock says the last bar's label is still in the future: it is a finished bar all the same.
+    _, prompt = build_chart_prompt(req, now=candles[-1].time - 8 * 3600 - 60)
+    assert "【歷史區段檢視】" in prompt
+    assert "區段最後一根 K 棒收盤" in prompt
+    assert "尚未收完，現價為暫時值" not in prompt and "最新量比" in prompt
+    assert "【即時報價摘要】" not in prompt and "999" not in prompt
+    # The hour bar runs past the last candle, so it is only partly built.
+    assert "此根尚未收完" in prompt and "（長上影）" not in prompt
+
+    _, live = build_chart_prompt(req.model_copy(update={"historical_view": False}), now=partial_hour.time)
+    assert "【歷史區段檢視】" not in live and "【即時報價摘要】" in live
+
+
+def _gemini_analyzer(reply: dict) -> ChartAnalyzer:
+    return ChartAnalyzer(
+        binary_finder=lambda _n, _e: None,
+        gemini_key_reader=lambda: "synthetic-key",
+        http_client_factory=lambda _: httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=reply)),
+        ),
+    )
+
+
+def _gemini_reply(text: str, finish: str = "STOP") -> dict:
+    return {"candidates": [{"finishReason": finish, "content": {"parts": [{"text": text}]}}]}
+
+
+_GOOD_ANSWER = json.dumps({
+    "bias": "bullish", "direction": "偏多", "short_plan": "- 觀望：無訊號", "long_plan": "- 等待：回測 **100**",
+}, ensure_ascii=False)
+
+
+def test_gemini_rejects_an_answer_cut_off_at_the_output_limit():
+    analyzer = _gemini_analyzer(_gemini_reply('```json\n{"bias":"bullish","direction":"偏多', finish="MAX_TOKENS"))
+    req = ChartAnalysisRequest.model_validate(_sample_payload(provider="gemini_api", model="gemini-3-flash-preview"))
+    with pytest.raises(ChartAnalysisError, match="未完整產生") as err:
+        asyncio.run(analyzer.analyze(req))
+    assert err.value.status_code == 502
+
+
+def test_result_warns_when_the_answer_has_no_usable_summary():
+    req = ChartAnalysisRequest.model_validate(_sample_payload(provider="gemini_api", model="gemini-3-flash-preview"))
+    unparsed = asyncio.run(_gemini_analyzer(_gemini_reply("目前偏多，留意 1,000。")).analyze(req))
+    assert unparsed["summary"] is None and unparsed["analysis"] == "目前偏多，留意 1,000。"
+    assert unparsed["warnings"] == ["AI 沒有依指定格式回覆，無法整理出方向與做多做空條件，建議重新分析"]
+
+    parsed = asyncio.run(_gemini_analyzer(_gemini_reply(_GOOD_ANSWER)).analyze(req))
+    assert parsed["summary"]["bias"] == "bullish" and parsed["warnings"] == []
+
+
+def test_result_warns_that_a_scrolled_back_chart_was_analysed():
+    req = ChartAnalysisRequest.model_validate(
+        _sample_payload(provider="gemini_api", model="gemini-3-flash-preview", historical_view=True)
+    )
+    result = asyncio.run(_gemini_analyzer(_gemini_reply(_GOOD_ANSWER)).analyze(req))
+    assert len(result["warnings"]) == 1
+    assert "歷史區段" in result["warnings"][0] and "12-14 03:00" in result["warnings"][0]
+
+
+class _FakeRequest:
+    """A request whose body is read: its channel only ever reports the caller leaving."""
+
+    def __init__(self) -> None:
+        self.left = asyncio.Event()
+
+    async def receive(self) -> dict:
+        await self.left.wait()
+        return {"type": "http.disconnect"}
+
+
+def test_ai_call_is_cancelled_when_the_caller_hangs_up():
+    async def scenario() -> tuple[bool, bool]:
+        request = _FakeRequest()
+        cancelled = False
+        finished = False
+
+        async def work() -> str:
+            nonlocal cancelled, finished
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            finished = True
+            return "answer"
+
+        waiter = asyncio.ensure_future(unless_client_gone(request, work()))
+        await asyncio.sleep(0.01)
+        request.left.set()
+        with pytest.raises(ClientGone):
+            await waiter
+        return cancelled, finished
+
+    assert asyncio.run(scenario()) == (True, False)
+
+
+def test_ai_call_result_and_errors_pass_through_while_the_caller_waits():
+    async def answer() -> str:
+        return "answer"
+
+    async def fail() -> str:
+        raise ChartAnalysisError(504, "逾時")
+
+    async def scenario() -> str:
+        with pytest.raises(ChartAnalysisError, match="逾時"):
+            await unless_client_gone(_FakeRequest(), fail())
+        return await unless_client_gone(_FakeRequest(), answer())
+
+    assert asyncio.run(scenario()) == "answer"
+
+
+def test_aborted_chart_analysis_stops_the_engine_and_saves_nothing(tmp_path):
+    """Against a real server: the HTTP middleware must not hide the disconnect."""
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    events: list[str] = []
+
+    class SlowAnalyzer(ChartAnalyzer):
+        async def analyze(self, req):
+            events.append("start")
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                events.append("cancelled")
+                raise
+            events.append("finished")
+            return {}
+
+    research = ResearchStore(tmp_path / "research.sqlite3")
+    app = create_app(
+        Config(), launch_token="launch", passkey_store=PasskeyStore(tmp_path / "passkeys.db"),
+        research_store=research, chart_analyzer=SlowAnalyzer(binary_finder=lambda _n, _e: None),
+    )
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert server.started
+        headers = {"Authorization": f"Bearer {app.state.session.issue()}"}
+        with pytest.raises(httpx.TimeoutException):
+            httpx.post(
+                f"http://127.0.0.1:{port}/api/v1/ai/chart-analysis",
+                json=_sample_payload(), headers=headers, timeout=0.5,
+            )
+        deadline = time.monotonic() + 5
+        while "cancelled" not in events and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert events == ["start", "cancelled"]
+        listed = httpx.get(f"http://127.0.0.1:{port}/api/v1/ai/chart-analyses", headers=headers, timeout=5)
+        assert listed.json()["total"] == 0
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)

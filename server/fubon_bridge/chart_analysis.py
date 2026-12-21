@@ -331,6 +331,12 @@ class ChartAnalysisRequest(BaseModel):
     higher_timeframes: list[ChartHigherTimeframe] = Field(default_factory=list, max_length=3)
     screenshot_data_url: str | None = Field(default=None, max_length=6_000_000)
     save: bool = True
+    # Minute of the labelled day (Taipei) at which a daily bar stops changing: 13:30 for stocks,
+    # 13:45 for futures whose night session belongs to the next trading day. Omitted when the
+    # chart builds calendar-day bars, which keep changing until midnight.
+    session_close_minute: int | None = Field(default=None, ge=1, le=1440)
+    # The chart is scrolled back: the candles stop before the latest bar, and no live quote is sent.
+    historical_view: bool = False
 
     @field_validator("model")
     @classmethod
@@ -606,18 +612,38 @@ def _is_forming(bar: ChartCandle, interval: str, now: float) -> bool:
     return bar.time > wall_clock
 
 
-def _is_open_period(bar: ChartCandle, interval: str, now: float) -> bool:
-    """Daily, weekly and monthly bars are labelled by the first day of their period."""
+def _is_open_period(
+    bar: ChartCandle, interval: str, now: float, session_close_minute: int | None = None
+) -> bool:
+    """Daily, weekly and monthly bars are labelled by the first day of their period.
+
+    With the session close known, the bar is done once the last weekday of its period has closed
+    (holidays are unknown, so a period ending on one counts as open until that day's close time).
+    Without it the bar follows the calendar and stays open until the next period begins.
+    """
     wall_clock = now + TAIPEI_TZ.utcoffset(None).total_seconds()
+    if interval not in {"1D", "1W", "1M"}:
+        return False
+    start = datetime.fromtimestamp(bar.time, tz=timezone.utc)
     if interval == "1D":
-        return bar.time + 86400 > wall_clock
-    if interval == "1W":
-        return bar.time + 7 * 86400 > wall_clock
-    if interval == "1M":
-        start = datetime.fromtimestamp(bar.time, tz=timezone.utc)
-        end = datetime(start.year + start.month // 12, start.month % 12 + 1, 1, tzinfo=timezone.utc)
-        return end.timestamp() > wall_clock
-    return False
+        next_period = bar.time + 86400
+    elif interval == "1W":
+        next_period = bar.time + 7 * 86400
+    else:
+        next_period = int(
+            datetime(start.year + start.month // 12, start.month % 12 + 1, 1, tzinfo=timezone.utc).timestamp()
+        )
+    if session_close_minute is None:
+        return next_period > wall_clock
+    if interval == "1D":
+        last_day = bar.time
+    else:
+        # Step back from the day before the next period to the last weekday inside this one.
+        last_day = next_period - 86400
+        while last_day > bar.time and datetime.fromtimestamp(last_day, tz=timezone.utc).weekday() >= 5:
+            last_day -= 86400
+    last_day -= last_day % 86400
+    return last_day + session_close_minute * 60 > wall_clock
 
 
 def _structure_zone_section(
@@ -724,9 +750,23 @@ def build_chart_prompt(
             )
         sections.append("\n".join(vis_lines))
 
+    if req.historical_view:
+        sections.append(
+            "【歷史區段檢視】\n"
+            f"使用者把圖表捲回過去，以下資料只到 {stats['end_label']} 為止，之後的走勢與即時報價都沒有提供。"
+            "請把最後一根 K 棒的收盤當成當時的價格來判讀，不要推測之後的行情，也不要稱它為今日或最新行情。"
+        )
+
     latest = stats["latest"]
-    forming = _is_forming(latest, req.interval, now)
-    latest_title = "最新 K 棒（尚未收完，現價為暫時值）" if forming else "最新 K 棒收盤"
+    # A scrolled-back chart ends on a finished bar, whatever the clock says now.
+    forming = not req.historical_view and (
+        _is_forming(latest, req.interval, now)
+        or _is_open_period(latest, req.interval, now, req.session_close_minute)
+    )
+    if req.historical_view:
+        latest_title = "區段最後一根 K 棒收盤"
+    else:
+        latest_title = "最新 K 棒（尚未收完，現價為暫時值）" if forming else "最新 K 棒收盤"
     stat_lines = [
         "【系統預先計算統計（避免心算誤差）】",
         f"- {latest_title}（{stats['end_label']}）：開 {_fmt_num(latest.open)} / 高 {_fmt_num(latest.high)} / 低 {_fmt_num(latest.low)} / 收 {_fmt_num(latest.close)} / 量 {_fmt_num(latest.volume)}",
@@ -756,7 +796,7 @@ def build_chart_prompt(
         stat_lines.append(f"- ATR(14)：{_fmt_num(stats['atr14'])}{atr_txt}")
     if forming:
         stat_lines.append(
-            "- 注意：最新一根還在交易中，它的收盤、高低、影線與成交量都會再變（量能偏低不代表量縮）。"
+            "- 注意：最新一根尚未收完，它的收盤、高低、影線與成交量都會再變（量能偏低不代表量縮）。"
             "突破、跌破、受阻、站回等判斷一律以已收完的 K 棒為準"
             + (f"，最後一根已收完為 {_format_timestamp(req.candles[-2].time, req.interval, multi_year)} 收 {_fmt_num(req.candles[-2].close)}。" if len(req.candles) >= 2 else "。")
         )
@@ -808,8 +848,7 @@ def build_chart_prompt(
     sections.append("\n".join(stat_lines))
 
     if csv_bars:
-        open_bar = forming or _is_open_period(csv_bars[-1], req.interval, now)
-        closed_bars = csv_bars[:-1] if open_bar else csv_bars
+        closed_bars = csv_bars[:-1] if forming else csv_bars
         sections.append(_structure_zone_section(csv_bars, closed_bars, stats["atr14"], req.interval, multi_year))
 
     if req.higher_timeframes:
@@ -818,7 +857,12 @@ def build_chart_prompt(
             tail_bars = htf.candles[-8:]
             ma_parts = " / ".join(f"{k}={_fmt_num(v)}" for k, v in htf.ma.items())
             last_htf = tail_bars[-1]
-            wick_note = "，此根尚未收完" if _is_forming(last_htf, htf.interval, now) else _candle_wick_note(last_htf)
+            # Scrolled back, a higher-timeframe bar that ends after the last candle is only partly built.
+            htf_forming = (
+                last_htf.time > latest.time if req.historical_view
+                else _is_forming(last_htf, htf.interval, now)
+            )
+            wick_note = "，此根尚未收完" if htf_forming else _candle_wick_note(last_htf)
             header = f"- {htf.interval}（最新 {_format_timestamp(last_htf.time, htf.interval, multi_year)} 價 {_fmt_num(last_htf.close)}{wick_note}）"
             if ma_parts:
                 header += f"｜均線：{ma_parts}"
@@ -830,7 +874,7 @@ def build_chart_prompt(
             htf_lines.append("  近8棒：" + " | ".join(bar_items))
         sections.append("\n".join(htf_lines))
 
-    if req.quote:
+    if req.quote and not req.historical_view:
         q = req.quote
         q_parts = [
             f"現價 {_fmt_num(q.close)}",
@@ -1635,6 +1679,21 @@ def _chart_result(
     }
 
 
+def _result_warnings(req: "ChartAnalysisRequest", result: dict[str, Any]) -> list[str]:
+    """What the user must know to read this result correctly, shown with it and saved in its record."""
+    warnings: list[str] = []
+    if req.historical_view:
+        multi_year = (
+            datetime.fromtimestamp(req.candles[0].time, tz=timezone.utc).year
+            != datetime.fromtimestamp(req.candles[-1].time, tz=timezone.utc).year
+        )
+        until = _format_timestamp(req.candles[-1].time, req.interval, multi_year)
+        warnings.append(f"圖表沒有顯示到最新 K 棒：這次分析的是畫面上到 {until} 為止的歷史區段，不含之後的走勢與即時報價")
+    if result.get("summary") is None:
+        warnings.append("AI 沒有依指定格式回覆，無法整理出方向與做多做空條件，建議重新分析")
+    return warnings
+
+
 class ChartAnalyzer:
     """Orchestrates chart AI analysis across local CLIs and Gemini API."""
 
@@ -2054,16 +2113,19 @@ class ChartAnalyzer:
         async with self._semaphore:
             if target == "agy":
                 assert cli_bin is not None
-                return await self._run_agy(req, cli_bin, screenshot, timeout)
-            if target == "codex":
+                result = await self._run_agy(req, cli_bin, screenshot, timeout)
+            elif target == "codex":
                 assert cli_bin is not None
-                return await self._run_codex(req, cli_bin, screenshot, timeout)
-            if target == "claude":
+                result = await self._run_codex(req, cli_bin, screenshot, timeout)
+            elif target == "claude":
                 assert cli_bin is not None
-                return await self._run_claude(req, cli_bin, screenshot, timeout)
-            if target in HTTP_API_PROVIDERS:
-                return await self._run_http_api(req, target, api_key, screenshot, timeout)
-            return await self._run_gemini_api(req, api_key, screenshot, timeout)
+                result = await self._run_claude(req, cli_bin, screenshot, timeout)
+            elif target in HTTP_API_PROVIDERS:
+                result = await self._run_http_api(req, target, api_key, screenshot, timeout)
+            else:
+                result = await self._run_gemini_api(req, api_key, screenshot, timeout)
+        result["warnings"] = [*result["warnings"], *_result_warnings(req, result)]
+        return result
 
     async def _run_subprocess(
         self,
@@ -2422,6 +2484,9 @@ class ChartAnalyzer:
             raise ChartAnalysisError(502, "Gemini API 未回傳可用候選結果，請調整問題後重試")
 
         first_cand = candidates[0] if isinstance(candidates[0], dict) else None
+        if first_cand and first_cand.get("finishReason") == "MAX_TOKENS":
+            # A cut-off answer would otherwise surface as half a JSON block with no summary.
+            raise ChartAnalysisError(502, "Gemini API 的回覆未完整產生（達到輸出上限），請改用較低推理強度後重試")
         content = first_cand.get("content") if first_cand else None
         if not isinstance(content, dict):
             raise ChartAnalysisError(502, "Gemini API 未回傳可用分析內容，請調整問題後重試")
