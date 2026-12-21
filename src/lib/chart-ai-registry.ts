@@ -3,6 +3,7 @@ import type { SetChartLevels } from './chart-ai-levels';
 
 import { useSyncExternalStore } from 'react';
 import type {
+    ChartAiCandlePayload,
     ChartAiEffort,
     ChartAiFibProposal,
     ChartAiFocus,
@@ -26,6 +27,8 @@ export interface ChartAiCaptureOptions {
 export interface ChartAiCaptureResult {
     payload: ChartAnalysisRequest;
     screenshotUrl: string | null;
+    /** Recent day sessions, still loading when the snapshot is taken; resolves to [] when unavailable. */
+    daySessions?: Promise<ChartAiCandlePayload[]>;
 }
 
 export interface ChartAiCachedMeta {

@@ -381,8 +381,15 @@ export function ChartAiWorkspace({
         setShowScreenshot(false);
         setShowDetails(false);
         try {
+            // Still loading when the snapshot was taken; never rejects, and [] means none.
+            const daySessions = captured.daySessions ? await captured.daySessions : [];
+            if (abortRef.current !== controller || controller.signal.aborted) return;
             const response = await requestChartAnalysis(
-                { ...captured.payload, save: targetAutoSave },
+                {
+                    ...captured.payload,
+                    ...(daySessions.length > 0 ? { day_sessions: daySessions } : {}),
+                    save: targetAutoSave,
+                },
                 controller.signal,
             );
             if (abortRef.current !== controller) return;

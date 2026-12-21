@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChartAiDialog, type ChartAiCachedEntry, type ChartAiCaptureOptions } from './chart-ai-dialog';
 import type {
+    ChartAiCandlePayload,
     ChartAiFibProposal,
     ChartAiProvidersResponse,
     ChartAnalysisRecordDetail,
@@ -115,6 +116,7 @@ function Harness({
     onApplyFib,
     onClearAiFib,
     onDockToAgent,
+    daySessions,
 }: {
     open?: boolean;
     hasBars?: boolean;
@@ -126,6 +128,7 @@ function Harness({
     onApplyFib?: (fib: ChartAiFibProposal) => boolean;
     onClearAiFib?: () => number;
     onDockToAgent?: () => void;
+    daySessions?: Promise<ChartAiCandlePayload[]>;
 }) {
     const [cached, setCached] = useState<ChartAiCachedEntry | null>(initialCache);
     return (
@@ -165,6 +168,7 @@ function Harness({
                     drawings: [],
                     screenshot_data_url: options.includeScreenshot ? 'data:image/png;base64,FAKE' : null,
                 },
+                ...(daySessions ? { daySessions } : {}),
             })}
         />
     );
@@ -568,6 +572,32 @@ describe('ChartAiDialog', () => {
         const cancelBtn = await screen.findByRole('button', { name: '取消' });
         await user.click(cancelBtn);
         expect(capturedSignal?.aborted).toBe(true);
+    });
+
+    it('waits for the day sessions and sends them, or leaves them out when none arrived', async () => {
+        const sessions: ChartAiCandlePayload[] = [{ time: 1765670400, open: 1000, high: 1010, low: 990, close: 1005, volume: 0 }];
+        const user = userEvent.setup();
+        const { unmount } = render(<Harness daySessions={Promise.resolve(sessions)} />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(1));
+        expect(mocks.requestAnalysis.mock.calls[0]![0].day_sessions).toEqual(sessions);
+        unmount();
+
+        render(<Harness daySessions={Promise.resolve([])} />);
+        await user.click(await screen.findByRole('button', { name: '開始分析' }));
+        await waitFor(() => expect(mocks.requestAnalysis).toHaveBeenCalledTimes(2));
+        expect(mocks.requestAnalysis.mock.calls[1]![0]).not.toHaveProperty('day_sessions');
+    });
+
+    it('sends nothing when the analysis is cancelled while the day sessions load', async () => {
+        const user = userEvent.setup();
+        render(<Harness daySessions={new Promise(() => {})} />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
+        await user.click(await screen.findByRole('button', { name: '取消' }));
+        expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
+        expect(mocks.requestAnalysis).not.toHaveBeenCalled();
     });
 
     it('displays error and alternative retry button when selected engine fails, and falls back legacy gemini_cli prefs', async () => {

@@ -366,6 +366,157 @@ def test_build_chart_prompt_warns_that_atr_understates_the_opening(security_type
     assert ("現在是日盤開盤 30 分鐘內：這段時間的 K 棒振幅通常是 ATR 的 1.1～2 倍" in user) is expected
 
 
+_DAY = 86400
+_TAIPEI_OFFSET = 8 * 3600
+
+
+def _day_sessions(
+    today: int,
+    *,
+    prior: int = 20,
+    prev_close: float = 1000.0,
+    today_bar: tuple[float, float, float, float] | None = (1040.0, 1045.0, 1035.0, 1042.0),
+) -> list[ChartCandle]:
+    """Earlier sessions each range 100 (so the ADR is 100); the last closes at prev_close."""
+    sessions = [
+        ChartCandle(time=today - (prior - i) * _DAY, open=1000.0, high=1050.0, low=950.0, close=1000.0)
+        for i in range(prior)
+    ]
+    if sessions:
+        sessions[-1] = sessions[-1].model_copy(update={"close": prev_close})
+    if today_bar is not None:
+        o, h, low, c = today_bar
+        sessions.append(ChartCandle(time=today, open=o, high=h, low=low, close=c))
+    return sessions
+
+
+def _session_request(
+    label_minute: int,
+    *,
+    today: int = _WALL_MIDNIGHT,
+    security_type: str = "FUT",
+    interval: str = "5m",
+    **kwargs,
+) -> ChartAnalysisRequest:
+    sessions = kwargs.pop("day_sessions", None)
+    step = int(interval[:-1]) * 60 if interval[-1] == "m" else 86400
+    return ChartAnalysisRequest(
+        symbol="TMF", security_type=security_type, interval=interval, focus="entry_exit",
+        candles=_bars_ending_at(today + label_minute * 60, step),
+        day_sessions=_day_sessions(today) if sessions is None else sessions,
+        **kwargs,
+    )
+
+
+def test_build_chart_prompt_places_today_in_the_day_session_range():
+    _, user = build_chart_prompt(_session_request(8 * 60 + 50))
+    assert (
+        "【今天日盤位置（系統依日盤資料計算，比例取自過去一年回測）】\n"
+        "- 過去 20 個交易日的平均日盤振幅（ADR）：100\n"
+        "- 今天日盤：開 1,040／高 1,045／低 1,035，已走 10（約 0.1 ADR）\n"
+        "- 距日盤收盤約 295 分鐘：之後當天高點再往上、或低點再往下擴大至少 0.2 ADR（20）的比例約 80%\n"
+        "- 開盤跳空：今天開 1,040，比上一個日盤收盤 1,000 高 40（約 0.40 ADR），"
+        "還沒回補；同大小的跳空當天回補到上一個日盤收盤的比例約 65%"
+    ) in user
+    assert "對照【今天日盤位置】的比例；比例低就不要寫成今天會到。" in user.split("【輸出要求", 1)[1]
+
+
+@pytest.mark.parametrize(
+    ("label_minute", "odds"),
+    [
+        (8 * 60 + 50, "約 80%"),  # 295 minutes left: the earliest row
+        (10 * 60 + 30, "約 35～45%"),  # 195 minutes left: halfway, so the row with the lower odds
+        (12 * 60 + 15, "約 15～25%"),
+        (13 * 60 + 40, "約 5～10%"),  # 5 minutes left: the last row
+    ],
+)
+def test_range_extension_odds_follow_the_minutes_left(label_minute, odds):
+    _, user = build_chart_prompt(_session_request(label_minute))
+    assert f"ADR（20）的比例{odds}\n" in user
+
+
+def test_gap_odds_drop_while_the_gap_stays_open():
+    # A stock 60 below the previous close (0.6 ADR) an hour after the 09:00 open, never back above 1,000.
+    req = _session_request(
+        10 * 60, security_type="STK", interval="15m",
+        day_sessions=_day_sessions(_WALL_MIDNIGHT, today_bar=(940.0, 985.0, 930.0, 960.0)),
+    )
+    _, user = build_chart_prompt(req)
+    assert (
+        "- 開盤跳空：今天開 940，比上一個日盤收盤 1,000 低 60（約 0.60 ADR），開盤 60 分鐘還沒回補；"
+        "同大小、開盤 60 分鐘仍未回補的跳空，之後當天回補到上一個日盤收盤的比例約 20%"
+    ) in user
+    assert "- 距日盤收盤約 210 分鐘：" in user
+
+
+def test_gap_line_reports_a_filled_gap_without_odds():
+    req = _session_request(9 * 60 + 30, day_sessions=_day_sessions(_WALL_MIDNIGHT, today_bar=(1040.0, 1045.0, 995.0, 1010.0)))
+    _, user = build_chart_prompt(req)
+    assert "（約 0.40 ADR），盤中已回補到上一個日盤收盤\n" in user
+    assert "回補到上一個日盤收盤的比例" not in user
+
+
+def test_gap_line_leaves_out_a_flat_open():
+    req = _session_request(9 * 60 + 30, day_sessions=_day_sessions(_WALL_MIDNIGHT, today_bar=(1003.0, 1010.0, 1001.0, 1005.0)))
+    _, user = build_chart_prompt(req)
+    assert "- 距日盤收盤約 255 分鐘：" in user
+    assert "開盤跳空" not in user
+
+
+@pytest.mark.parametrize(("security_type", "gap_line"), [("FUT", False), ("STK", True)])
+def test_gap_line_skips_futures_on_the_day_after_settlement(security_type, gap_line):
+    thursday = _WALL_MIDNIGHT + 4 * _DAY  # 2025-12-18, the day after the third Wednesday
+    req = _session_request(10 * 60, today=thursday, security_type=security_type, day_sessions=_day_sessions(thursday))
+    _, user = build_chart_prompt(req)
+    assert "【今天日盤位置" in user
+    assert ("開盤跳空" in user) is gap_line
+
+
+def test_day_session_odds_use_the_clock_while_the_latest_bar_is_forming():
+    # The 15-minute bar labelled 09:15 is still trading at 09:05.
+    now = _WALL_MIDNIGHT + (9 * 60 + 5) * 60 - _TAIPEI_OFFSET
+    _, user = build_chart_prompt(_session_request(9 * 60 + 15, interval="15m"), now=now)
+    assert "- 距日盤收盤約 280 分鐘：" in user
+    assert "開盤 20 分鐘還沒回補；同大小、開盤 30 分鐘仍未回補的跳空，之後當天回補到上一個日盤收盤的比例約 35%" in user
+
+
+@pytest.mark.parametrize(
+    ("label_minute", "overrides"),
+    [
+        (8 * 60 + 45, {}),  # the opening print, before the session trades
+        (13 * 60 + 45, {}),  # the closing bar
+        (20 * 60, {}),  # night session
+        (13 * 60 + 35, {"security_type": "STK"}),  # after the stock close
+        (9 * 60 + 30, {"security_type": "IND"}),
+        (9 * 60 + 30, {"security_type": "OPT"}),
+        (9 * 60 + 30, {"historical_view": True}),
+        (9 * 60 + 30, {"day_sessions": _day_sessions(_WALL_MIDNIGHT, prior=19)}),
+        (9 * 60 + 30, {"day_sessions": _day_sessions(_WALL_MIDNIGHT, today_bar=None)}),
+        (9 * 60 + 30, {"day_sessions": []}),
+    ],
+)
+def test_day_session_section_needs_a_trading_futures_or_stock_session_with_20_before_it(label_minute, overrides):
+    _, user = build_chart_prompt(_session_request(label_minute, **overrides))
+    assert "今天日盤位置" not in user
+
+
+def test_day_session_section_ignores_daily_charts_and_malformed_sessions():
+    daily = ChartAnalysisRequest(
+        symbol="TMF", security_type="FUT", interval="1D", focus="overview",
+        candles=[ChartCandle.model_validate(c | {"time": _WALL_MIDNIGHT - (24 - i) * _DAY}) for i, c in enumerate(_sample_candles(25))],
+        day_sessions=_day_sessions(_WALL_MIDNIGHT),
+    )
+    assert "今天日盤位置" not in build_chart_prompt(daily)[1]
+
+    sessions = _day_sessions(_WALL_MIDNIGHT)
+    sessions[3] = sessions[3].model_copy(update={"high": 900.0})  # high below the low
+    assert "今天日盤位置" not in build_chart_prompt(_session_request(9 * 60 + 30, day_sessions=sessions))[1]
+
+    sessions = _day_sessions(_WALL_MIDNIGHT)
+    sessions[3] = sessions[3].model_copy(update={"time": sessions[3].time + 3600})  # not a date
+    assert "今天日盤位置" not in build_chart_prompt(_session_request(9 * 60 + 30, day_sessions=sessions))[1]
+
+
 def test_build_chart_prompt_includes_stats_indicators_drawings_and_instructions():
     candles = [ChartCandle.model_validate(c) for c in _sample_candles(25)]
     req = ChartAnalysisRequest(
