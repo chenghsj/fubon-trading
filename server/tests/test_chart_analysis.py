@@ -26,7 +26,9 @@ from fubon_bridge.chart_analysis import (
     ChartIndicatorValue,
     ChartQuoteSummary,
     ChartVisibleRange,
+    _compute_stats,
     _detect_swing_pivots,
+    _fmt_num,
     _parse_gemini_api_models,
     build_chart_prompt,
     decode_png_data_url,
@@ -281,6 +283,87 @@ def test_build_chart_prompt_treats_zones_and_levels_as_reference_only(focus):
     assert "不可寫成這些位置會守住或會擋住" in system
     assert "【價格結構區間（系統依已收完 K 棒計算，各列離現價最近的幾筆，只是參考位置）】" in user
     assert "回測 **多方 OB" not in user
+
+
+_WALL_MIDNIGHT = 1765670400  # 2025-12-14 00:00 Taipei wall clock, encoded as UTC epoch seconds
+
+
+def _bars_ending_at(label: int, step: int, count: int = 25) -> list[ChartCandle]:
+    start = label - (count - 1) * step
+    return [ChartCandle.model_validate(c | {"time": start + i * step}) for i, c in enumerate(_sample_candles(count))]
+
+
+@pytest.mark.parametrize("interval", ["1m", "5m", "60m", "4h", "1D"])
+def test_build_chart_prompt_lists_stop_touch_odds_in_price_terms(interval):
+    candles = [ChartCandle.model_validate(c) for c in _sample_candles(25)]
+    req = ChartAnalysisRequest(symbol="TMF", interval=interval, focus="entry_exit", candles=candles)
+    _, user = build_chart_prompt(req)
+    atr = _compute_stats(candles, interval)["atr14"]
+    assert (
+        "- 停損距離與 20 根內被碰到的機率（過去一年回測，各週期與標的相近）："
+        f"0.5 ATR（{_fmt_num(atr * 0.5)}）約 85%｜1 ATR（{_fmt_num(atr)}）約 70～75%｜"
+        f"1.5 ATR（{_fmt_num(atr * 1.5)}）約 55～65%｜2 ATR（{_fmt_num(atr * 2)}）約 45～55%｜"
+        f"3 ATR（{_fmt_num(atr * 3)}）約 30～45%"
+    ) in user
+    assert "停損行寫出停損離進場價約幾個 ATR" in user.split("【輸出要求", 1)[1]
+
+
+@pytest.mark.parametrize("interval", ["1W", "1M"])
+def test_build_chart_prompt_leaves_out_stop_touch_odds_for_untested_intervals(interval):
+    req = ChartAnalysisRequest(
+        symbol="TMF", interval=interval, focus="entry_exit",
+        candles=[ChartCandle.model_validate(c) for c in _sample_candles(25)],
+    )
+    _, user = build_chart_prompt(req)
+    assert "- ATR(14)：" in user
+    assert "被碰到的機率" not in user
+    assert "停損離進場價約幾個 ATR" not in user
+
+
+@pytest.mark.parametrize(
+    ("focus", "rule"),
+    [
+        ("entry_exit", "停損行寫出停損離進場價約幾個 ATR"),
+        ("risk", "洗盤行寫出該價位離現價約幾個 ATR"),
+        ("overview", None),
+        ("structure", None),
+    ],
+)
+def test_only_plan_and_risk_focuses_ask_for_stop_touch_odds(focus, rule):
+    req = ChartAnalysisRequest(
+        symbol="TMF", interval="15m", focus=focus,
+        candles=[ChartCandle.model_validate(c) for c in _sample_candles(25)],
+    )
+    spec = build_chart_prompt(req)[1].split("【輸出要求", 1)[1]
+    if rule is None:
+        assert "被碰到的機率" not in spec
+    else:
+        assert rule in spec
+        assert "的「停損距離與 20 根內被碰到的機率」寫出機率" in spec
+
+
+@pytest.mark.parametrize(
+    ("security_type", "interval", "label_minute", "expected"),
+    [
+        ("FUT", "5m", 8 * 60 + 50, True),  # first bar of the day session
+        ("FUT", "15m", 9 * 60 + 15, True),  # last bar inside the first half hour
+        ("FUT", "15m", 9 * 60 + 30, False),  # past the first half hour
+        ("STK", "30m", 9 * 60 + 30, True),
+        ("STK", "5m", 8 * 60 + 50, False),  # before the stock open
+        ("FUT", "1m", 8 * 60 + 50, False),  # a 1-minute ATR catches up, so no gap was found
+        ("FUT", "60m", 9 * 60 + 45, False),  # longer bars were not tested
+        ("FUT", "5m", 15 * 60 + 5, False),  # the night session's open was not tested
+        ("IND", "5m", 9 * 60 + 5, False),  # index charts were not tested
+    ],
+)
+def test_build_chart_prompt_warns_that_atr_understates_the_opening(security_type, interval, label_minute, expected):
+    step = int(interval[:-1]) * 60
+    req = ChartAnalysisRequest(
+        symbol="TMF", security_type=security_type, interval=interval, focus="risk",
+        candles=_bars_ending_at(_WALL_MIDNIGHT + label_minute * 60, step),
+    )
+    _, user = build_chart_prompt(req)
+    assert ("現在是日盤開盤 30 分鐘內：這段時間的 K 棒振幅通常是 ATR 的 1.1～2 倍" in user) is expected
 
 
 def test_build_chart_prompt_includes_stats_indicators_drawings_and_instructions():

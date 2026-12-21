@@ -30,6 +30,22 @@ MAX_ANSWER_LEN = 400
 # Room for a five-line plan whose lines run well past the 30 characters the prompt asks for.
 MAX_PLAN_LEN = 500
 MAX_TARGET_LEN = 120
+# Share of stops k ATR from a next-bar-open entry that price touched within 20 bars, from a year of
+# day-session bars (TMF and four large stocks, 2025-11 to 2026-11, 1-minute to 60-minute and daily).
+# Every interval and symbol tested fell inside these ranges, close to what a random walk gives.
+STOP_TOUCH_BARS = 20
+STOP_TOUCH_ODDS: tuple[tuple[float, str], ...] = (
+    (0.5, "約 85%"),
+    (1.0, "約 70～75%"),
+    (1.5, "約 55～65%"),
+    (2.0, "約 45～55%"),
+    (3.0, "約 30～45%"),
+)
+# In the same data, bars in the day session's first half hour ranged 1.1 to 2 times the ATR before
+# them on 3- to 30-minute charts. A 1-minute ATR catches up within minutes, so it showed no such gap.
+OPENING_WINDOW_MINUTES = 30
+OPENING_VOLATILITY_BAR_MINUTES = (3, 30)
+DAY_SESSION_OPEN_MINUTE = {"FUT": 8 * 60 + 45, "STK": 9 * 60}
 MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 90
 MIN_TIMEOUT_SECONDS = 15
@@ -129,20 +145,26 @@ _DEFAULT_OUTPUT_SHAPE: dict[str, str] = {
     "direction_rule": "direction：第一行是 15 字內的白話結論，接著固定三行「- 結構／- 區間／- 動能」，每行 30 字內。偏多、偏空、震盪都可以，勿預設方向。\n",
     "align_subject": "等待與放棄價位",
     "plan_rule": "short_plan、long_plan：固定三行「- 等待／- 進場／- 放棄」，每行 30 字內；不建議操作時改成兩行「- 觀望：原因」「- 再評估：條件」。",
+    # Only added when the prompt lists the stop-touch odds.
+    "stop_rule": "",
 }
 
 # 輸出欄位與 JSON 結構不變，只換各欄要寫什麼；沒列出的視角使用預設。
 FOCUS_OUTPUT_SHAPES: dict[str, dict[str, str]] = {
     "entry_exit": {
         **_DEFAULT_OUTPUT_SHAPE,
-        "short_plan": "- 進場：反彈到哪個區間、哪個週期收盤收在什麼價位之下\\n- 停損：價位與依據\\n- 目標：第一目標價位與依據\\n- 賺賠：風險多少、空間多少、幾 R\\n- 放棄：還沒進場前，出現什麼情況就不空",
-        "long_plan": "- 進場：回測到哪個區間、哪個週期收盤收在什麼價位之上\\n- 停損：價位與依據\\n- 目標：第一目標價位與依據\\n- 賺賠：風險多少、空間多少、幾 R\\n- 放棄：還沒進場前，出現什麼情況就不多",
+        "short_plan": "- 進場：反彈到哪個區間、哪個週期收盤收在什麼價位之下\\n- 停損：價位、依據與約幾個 ATR\\n- 目標：第一目標價位與依據\\n- 賺賠：風險多少、空間多少、幾 R\\n- 放棄：還沒進場前，出現什麼情況就不空",
+        "long_plan": "- 進場：回測到哪個區間、哪個週期收盤收在什麼價位之上\\n- 停損：價位、依據與約幾個 ATR\\n- 目標：第一目標價位與依據\\n- 賺賠：風險多少、空間多少、幾 R\\n- 放棄：還沒進場前，出現什麼情況就不多",
         "align_subject": "進場、停損與放棄價位",
         "plan_rule": (
             "short_plan、long_plan：固定五行「- 進場／- 停損／- 目標／- 賺賠／- 放棄」，每行 30 字內。放棄只寫尚未進場時取消這筆交易的條件，不重複停損。"
             "賺賠以預計進場價計算：風險＝進場價與停損的價差，空間＝進場價與第一目標的價差，R＝空間÷風險，取一位小數；"
             "R 小於 1.5 時該行結尾加上「空間不足」。不可為了湊 R 而縮小停損或放遠目標。"
             "找不到有依據的停損或目標、或不建議操作時，改成兩行「- 觀望：原因」「- 再評估：條件」，不要編造賺賠比。"
+        ),
+        "stop_rule": (
+            "停損行寫出停損離進場價約幾個 ATR，並對照【系統預先計算統計】的"
+            "「停損距離與 20 根內被碰到的機率」寫出機率，例如「約 1 ATR，七成會被碰到」。"
         ),
     },
     "risk": {
@@ -155,6 +177,10 @@ FOCUS_OUTPUT_SHAPES: dict[str, dict[str, str]] = {
         "plan_rule": (
             "short_plan、long_plan 是該方向的風險檢核，不是操作教學：固定三行「- 結論／- 洗盤／- 再評估」，每行 30 字內，不寫進場步驟。"
             "結論只能以「可做」「減碼」「觀望」其中之一開頭。"
+        ),
+        "stop_rule": (
+            "洗盤行寫出該價位離現價約幾個 ATR，並對照【系統預先計算統計】的"
+            "「停損距離與 20 根內被碰到的機率」寫出機率，例如「約 0.5 ATR，八成五會被碰到」。"
         ),
     },
 }
@@ -608,6 +634,44 @@ def _scan_swing_pivots(
 _INTRADAY_INTERVAL_RE = re.compile(r"^\d+[mh]$")
 
 
+def _interval_minutes(interval: str) -> int | None:
+    """Minutes per bar for intraday intervals such as 5m or 4h; None for 1D, 1W and 1M."""
+    if not _INTRADAY_INTERVAL_RE.fullmatch(interval):
+        return None
+    return int(interval[:-1]) * (60 if interval.endswith("h") else 1)
+
+
+def _stop_touch_line(atr: float, interval: str) -> str | None:
+    """The backtested odds that a stop k ATR away gets touched, with k ATR in price terms.
+
+    Weekly and monthly bars were not tested, so they get no table.
+    """
+    if interval != "1D" and _interval_minutes(interval) is None:
+        return None
+    parts = "｜".join(f"{k:g} ATR（{_fmt_num(atr * k)}）{odds}" for k, odds in STOP_TOUCH_ODDS)
+    return f"- 停損距離與 {STOP_TOUCH_BARS} 根內被碰到的機率（過去一年回測，各週期與標的相近）：{parts}"
+
+
+def _opening_volatility_line(req: ChartAnalysisRequest) -> str | None:
+    """Warn that ATR understates bar ranges in the day session's first half hour.
+
+    Only for futures and stocks on 3- to 30-minute charts, where the backtest found the gap; the
+    night session's open was not tested. Intraday candles are labelled by their close time.
+    """
+    minutes = _interval_minutes(req.interval)
+    open_minute = DAY_SESSION_OPEN_MINUTE.get(req.security_type.strip().upper())
+    low, high = OPENING_VOLATILITY_BAR_MINUTES
+    if minutes is None or not low <= minutes <= high or open_minute is None:
+        return None
+    label = req.candles[-1].time % 86400 // 60
+    if not open_minute < label <= open_minute + OPENING_WINDOW_MINUTES:
+        return None
+    return (
+        f"- 現在是日盤開盤 {OPENING_WINDOW_MINUTES} 分鐘內：這段時間的 K 棒振幅通常是 ATR 的 1.1～2 倍，"
+        "依 ATR 設的停損比上面的機率更容易被碰到。"
+    )
+
+
 def _is_forming(bar: ChartCandle, interval: str, now: float) -> bool:
     """Intraday bars are labelled by their close time, so a label in the future is still trading."""
     if not _INTRADAY_INTERVAL_RE.fullmatch(interval):
@@ -795,10 +859,17 @@ def build_chart_prompt(
     if avg_vol20 is not None:
         ratio_txt = f"（最新量比 {stats['vol_ratio']:.2f}x）" if stats["vol_ratio"] is not None and not forming else ""
         stat_lines.append(f"- 近 20 根均量：{_fmt_num(avg_vol20)}{ratio_txt}")
+    stop_table: str | None = None
     if stats["atr14"] is not None:
         atr_pct = (stats["atr14"] / latest.close * 100.0) if latest.close else None
         atr_txt = f"（佔現價 {atr_pct:.2f}%）" if atr_pct is not None else ""
         stat_lines.append(f"- ATR(14)：{_fmt_num(stats['atr14'])}{atr_txt}")
+        stop_table = _stop_touch_line(stats["atr14"], req.interval)
+        if stop_table:
+            stat_lines.append(stop_table)
+            opening = _opening_volatility_line(req)
+            if opening:
+                stat_lines.append(opening)
     if forming:
         stat_lines.append(
             "- 注意：最新一根尚未收完，它的收盤、高低、影線與成交量都會再變（量能偏低不代表量縮）。"
@@ -980,6 +1051,7 @@ def build_chart_prompt(
         f"{shape['direction_rule']}"
         f"short_plan、long_plan 的{shape['align_subject']}，優先對齊 direction 提到的區間；引用 FVG 或 OB 時寫出名稱，例如「**多方 OB 22,950–23,010**」，levels 的 label 也一樣。\n"
         f"{shape['plan_rule']}"
+        f"{shape['stop_rule'] if stop_table else ''}"
         "不要把多個條件用「且」「或」「；」串成長句。short_target、long_target 只寫目標價和成立前提，一行。"
         "文字中的價位加千分位逗號，保留原始精度。\n"
         "levels 只列有資料支持的價位，每類至多兩筆，無依據留空陣列。price（單價或下緣）、upper（上緣）的 null 必須換為不含千分位的正數，區間下緣須小於上緣。"
