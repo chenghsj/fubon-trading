@@ -1680,6 +1680,37 @@ def _chart_result(
     }
 
 
+def _agy_lockdown_args(*, reads_workspace: bool) -> list[str]:
+    """Flags that leave an AGY run with no tool but, when asked for, reading files in its workspace.
+
+    AGY has no switch that turns its tools off. Run headless with only `-p`, it picks `auto` mode:
+    it runs terminal commands, edits files and reads anywhere on disk without asking, under whatever
+    the user's own settings allow. Drawing labels and the typed question reach the prompt verbatim,
+    so the run gets what an analysis needs and nothing else:
+
+    - deny rules win in every mode and over any allow rule the user has;
+    - the default mode asks before reading outside the workspace, and headless cannot ask, so
+      such a read is refused;
+    - `--no-server` keeps the run off the shared background server, which ignores the mode and
+      workspace settings of a session attached to it.
+
+    The user's AGY rules files, plugins and hooks still load: AGY offers no way to leave them out.
+    An AGY too old to know these flags refuses to start, which fails the analysis rather than
+    running it unlocked.
+    """
+    deny = ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
+    if not reads_workspace:
+        deny.insert(0, "read_file(*)")
+    settings = {
+        "agentMode": "",
+        "toolPermission": "request-review",
+        "enableTerminalSandbox": True,
+        "allowNonWorkspaceAccess": False,
+        "permissions": {"allow": [], "ask": [], "deny": deny},
+    }
+    return ["--sandbox", "--no-server", "--settings", json.dumps(settings, separators=(",", ":"))]
+
+
 def _result_warnings(req: "ChartAnalysisRequest", result: dict[str, Any]) -> list[str]:
     """What the user must know to read this result correctly, shown with it and saved in its record."""
     warnings: list[str] = []
@@ -2316,6 +2347,7 @@ class ChartAnalyzer:
         agy_bin: str,
         timeout: int,
         cwd: str,
+        reads_workspace: bool = False,
     ) -> dict[str, Any]:
         resolved_model, resolved_effort = await self._resolve_agy_model_and_effort_args(model, effort, agy_bin)
         cmd = [
@@ -2327,6 +2359,7 @@ class ChartAnalyzer:
             "--disable-slash-commands",
             "--print-timeout",
             f"{timeout}s",
+            *_agy_lockdown_args(reads_workspace=reads_workspace),
         ]
         if resolved_effort:
             cmd.extend(["--effort", resolved_effort])
@@ -2355,6 +2388,9 @@ class ChartAnalyzer:
 
         raw_text = str(payload.get("response") or "").strip()
         if not raw_text:
+            if "auto-denied" in stderr_text:
+                # AGY ends the turn without an answer when it reaches for a tool the lockdown refuses.
+                raise ChartAnalysisError(502, "AGY 嘗試使用未開放的工具（如執行指令或讀取其他檔案），分析已中止，請重試")
             raise ChartAnalysisError(502, "AGY 未回傳分析內容，請重試")
         duration = payload.get("duration_seconds")
         return {
@@ -2389,6 +2425,8 @@ class ChartAnalyzer:
                 agy_bin=agy_bin,
                 timeout=timeout,
                 cwd=tmpdir,
+                # The screenshot is the one file the run has to read, and it sits in this workspace.
+                reads_workspace=screenshot_path is not None,
             )
 
         summary, fib_retracement, analysis = _extract_structured_for_request(raw_result["raw_text"], req)

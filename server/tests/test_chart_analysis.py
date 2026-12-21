@@ -2429,3 +2429,68 @@ def test_aborted_chart_analysis_stops_the_engine_and_saves_nothing(tmp_path):
     finally:
         server.should_exit = True
         thread.join(timeout=10)
+
+
+def _agy_recorder(monkeypatch, *, response: str, stderr: bytes = b"") -> list[list[str]]:
+    """Stand in for the AGY binary and record the command line of each run."""
+    runs: list[list[str]] = []
+
+    async def fake_exec(*cmd, **_kwargs):
+        if len(cmd) >= 2 and cmd[1] == "models":
+            return _FakeProcess(0, b"gemini-4-neon-low\tGemini 4 Neon (Low)\n")
+        runs.append(list(cmd))
+        return _FakeProcess(0, json.dumps({"status": "SUCCESS", "response": response}).encode(), stderr)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    return runs
+
+
+def _agy_session_settings(cmd: list[str]) -> dict:
+    return json.loads(cmd[cmd.index("--settings") + 1])
+
+
+_AGY_ANSWER = '```json\n{"bias":"neutral","direction":"盤整","short_plan":"觀望","long_plan":"觀望"}\n```'
+_AGY_ALWAYS_DENIED = {"command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"}
+
+
+@pytest.mark.parametrize("with_screenshot", [True, False])
+def test_agy_chart_run_is_locked_down(monkeypatch, with_screenshot):
+    runs = _agy_recorder(monkeypatch, response=_AGY_ANSWER)
+    analyzer = ChartAnalyzer(binary_finder=lambda name, _e: "/usr/local/bin/agy" if name == "agy" else None)
+    extra = {"screenshot_data_url": SAMPLE_PNG_DATA_URL} if with_screenshot else {}
+    asyncio.run(analyzer.analyze(ChartAnalysisRequest.model_validate(_sample_payload(provider="agy", **extra))))
+
+    (cmd,) = runs
+    # Off the shared server, or the session's mode and workspace limits are ignored.
+    assert "--sandbox" in cmd and "--no-server" in cmd
+    assert "--dangerously-skip-permissions" not in cmd
+    settings = _agy_session_settings(cmd)
+    # Not `auto`, which reads anywhere on disk without asking.
+    assert settings["agentMode"] == ""
+    assert settings["allowNonWorkspaceAccess"] is False
+    assert settings["enableTerminalSandbox"] is True
+    assert settings["permissions"]["allow"] == []
+    denied = set(settings["permissions"]["deny"])
+    assert _AGY_ALWAYS_DENIED <= denied
+    # The screenshot in the run's own workspace is the only thing it may ever read.
+    assert ("read_file(*)" in denied) is not with_screenshot
+
+
+def test_agy_text_prompt_gets_no_tools_at_all(monkeypatch):
+    runs = _agy_recorder(monkeypatch, response="檢討")
+    analyzer = ChartAnalyzer(binary_finder=lambda name, _e: "/usr/local/bin/agy" if name == "agy" else None)
+    result = asyncio.run(analyzer.run_text_prompt(provider="agy", system_prompt="系統", user_prompt="成交明細"))
+
+    assert result["raw_text"] == "檢討"
+    (cmd,) = runs
+    assert "--no-server" in cmd
+    assert set(_agy_session_settings(cmd)["permissions"]["deny"]) == _AGY_ALWAYS_DENIED | {"read_file(*)"}
+
+
+def test_agy_run_that_reaches_for_a_refused_tool_reports_it(monkeypatch):
+    notice = 'jetski: no output produced — a tool required the "read_file" permission that headless mode cannot prompt for, so it was auto-denied.'
+    _agy_recorder(monkeypatch, response="", stderr=notice.encode())
+    analyzer = ChartAnalyzer(binary_finder=lambda name, _e: "/usr/local/bin/agy" if name == "agy" else None)
+    with pytest.raises(ChartAnalysisError, match="未開放的工具") as err:
+        asyncio.run(analyzer.analyze(ChartAnalysisRequest.model_validate(_sample_payload(provider="agy"))))
+    assert err.value.status_code == 502
