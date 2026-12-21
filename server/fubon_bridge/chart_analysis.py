@@ -665,7 +665,7 @@ def _structure_zone_section(
 
     price = csv_bars[-1].close
     atr = atr14 or 0.0
-    lines = ["【價格結構區間（系統依已收完 K 棒計算，各列離現價最近的幾筆）】"]
+    lines = ["【價格結構區間（系統依已收完 K 棒計算，各列離現價最近的幾筆，只是參考位置）】"]
     fvgs = nearest_zones(detect_fvgs(closed_bars, atr), price)
     lines += [line("FVG", z, "部分回補，區間為剩餘缺口", "未回補") for z in fvgs] or ["- FVG：無符合條件的區間"]
     obs = nearest_zones(detect_order_blocks(closed_bars, atr), price)
@@ -703,7 +703,8 @@ def build_chart_prompt(
         "8. 標示為「未確認」的轉折點只是目前為止的極值，趨勢可能仍在延續，不可當成已形成的頭部壓力或底部支撐。\n"
         "9. 依「結構 → 區間 → 進出場」的順序判讀：先由波段轉折點判斷趨勢結構，再挑出離現價最相關的支撐壓力區間，最後才寫做多做空條件，三者不可互相矛盾。\n"
         "10. FVG 與 OB 只能引用【價格結構區間】列出的項目，不可自行從 K 棒或截圖另找或改動邊界；列為無就不要提。"
-        "它們是觀察區間，單獨碰到不構成進場訊號，仍須符合第 6 條的收盤確認。"
+        "FVG、OB、斐波那契與均線都只是參考位置：回測顯示價格第一次回到這些位置後，先續漲或先續跌大約各半，FVG、OB 等收盤確認後再進也一樣。"
+        "只能用來標示觀察點與失效價，不可寫成這些位置會守住或會擋住，也不可單憑這些位置判斷方向；寫進場條件時仍依第 6 條。"
     )
 
     sections: list[str] = []
@@ -977,7 +978,7 @@ def build_chart_prompt(
         "}\n"
         "```\n"
         f"{shape['direction_rule']}"
-        f"short_plan、long_plan 的{shape['align_subject']}，優先對齊 direction 提到的區間；區間來自 FVG 或 OB 時寫出名稱，例如「回測 **多方 OB 22,950–23,010**」，levels 的 label 也一樣。\n"
+        f"short_plan、long_plan 的{shape['align_subject']}，優先對齊 direction 提到的區間；引用 FVG 或 OB 時寫出名稱，例如「**多方 OB 22,950–23,010**」，levels 的 label 也一樣。\n"
         f"{shape['plan_rule']}"
         "不要把多個條件用「且」「或」「；」串成長句。short_target、long_target 只寫目標價和成立前提，一行。"
         "文字中的價位加千分位逗號，保留原始精度。\n"
