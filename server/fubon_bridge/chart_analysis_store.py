@@ -32,6 +32,7 @@ MAX_ANALYSIS_LEN = 100_000
 MAX_UNPINNED_RECORDS = 300
 MAX_LIST_LIMIT = 200
 MAX_LIST_OFFSET = 100_000
+MAX_SCORECARD_LIMIT = 1000
 MAX_USAGE_BYTES = 16_384
 MAX_PAYLOAD_BYTES = 2 * 1024 * 1024
 MAX_WARNING_LEN = 240
@@ -44,6 +45,15 @@ def validate_record_id(record_id: str) -> str:
     if not RECORD_ID_RE.fullmatch(cleaned):
         raise ChartAnalysisError(400, "無效的分析記錄編號")
     return cleaned
+
+
+def _load_json_object(raw: Any) -> dict[str, Any]:
+    """A stored JSON object, or {} when the column is empty or damaged."""
+    try:
+        value = json.loads(raw) if raw else {}
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _escape_like(value: str) -> str:
@@ -181,6 +191,8 @@ class ChartAnalysisRecordCreate(BaseModel):
     screenshot_data_url: str | None = Field(default=None, max_length=6_000_000)
     note: str = Field(default="", max_length=MAX_NOTE_LEN)
     pinned: bool = False
+    # Analysed an older stretch of the chart; the scorecard skips these.
+    historical_view: bool = False
 
     @field_validator("symbol", "interval")
     @classmethod
@@ -389,6 +401,10 @@ class ChartAnalysisStore:
                     ON chart_analysis_records(context_key, created_at DESC);
                 """
             )
+            columns = {row[1] for row in db.execute("PRAGMA table_info(chart_analysis_records)")}
+            if "outcome" not in columns:
+                # Final scorecard grades, so finished analyses are not graded again.
+                db.execute("ALTER TABLE chart_analysis_records ADD COLUMN outcome TEXT")
             self._table_ready = True
 
     def _prune_unpinned(self, db) -> None:
@@ -524,6 +540,8 @@ class ChartAnalysisStore:
             "generated_at": str(result.get("generated_at") or ""),
             "usage": result.get("usage") if isinstance(result.get("usage"), dict) else None,
             "warnings": warnings,
+            # The scorecard skips analyses of an older stretch of the chart.
+            "historical_view": bool(req.historical_view),
         }
         row, _ = self._insert_record(
             symbol=req.symbol,
@@ -567,6 +585,7 @@ class ChartAnalysisStore:
             "generated_at": body.generated_at.strip(),
             "usage": body.usage,
             "warnings": warnings,
+            "historical_view": bool(body.historical_view),
         }
         row, raw_png = self._insert_record(
             symbol=body.symbol,
@@ -658,6 +677,60 @@ class ChartAnalysisStore:
             "unpinned_total": unpinned_total,
             "unpinned_limit": self.max_unpinned,
         }
+
+    def scorecard_rows(self, *, symbol: str | None = None, limit: int = 300) -> list[dict[str, Any]]:
+        """Newest records with what grading needs: plan, levels, timing and any saved grade."""
+        capped_limit = max(1, min(MAX_SCORECARD_LIMIT, int(limit)))
+        where_sql, params = "", []
+        if symbol and symbol.strip():
+            where_sql, params = "WHERE symbol = ?", [symbol.strip()]
+        with self.research.connect() as db:
+            self._ensure_table(db)
+            rows = db.execute(
+                f"""SELECT id, created_at, symbol, name, interval, session_mode, provider, model,
+                           focus, bias, payload, outcome
+                    FROM chart_analysis_records
+                    {where_sql}
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ?""",
+                [*params, capped_limit],
+            ).fetchall()
+        records = []
+        for (record_id, created_at, symbol_, name, interval, session_mode, provider, model,
+             focus, bias, raw_payload, raw_outcome) in rows:
+            payload = _load_json_object(raw_payload)
+            summary = payload.get("summary")
+            records.append({
+                "id": record_id,
+                "created_at": created_at,
+                "symbol": symbol_,
+                "name": name,
+                "interval": interval,
+                "session_mode": session_mode,
+                "provider": provider,
+                "provider_label": str(payload.get("provider_label") or ""),
+                "model": model,
+                "focus": focus,
+                "bias": bias,
+                "security_type": str(payload.get("security_type") or ""),
+                "generated_at": str(payload.get("generated_at") or ""),
+                "historical_view": payload.get("historical_view") is True,
+                "summary": summary if isinstance(summary, dict) else None,
+                "outcome": _load_json_object(raw_outcome) or None,
+            })
+        return records
+
+    def save_outcomes(self, outcomes: dict[str, dict[str, Any]]) -> None:
+        """Keep final grades; a record deleted in the meantime is simply not updated."""
+        if not outcomes:
+            return
+        values = [
+            (json.dumps(outcome, ensure_ascii=False, allow_nan=False), record_id)
+            for record_id, outcome in outcomes.items()
+        ]
+        with self.research.connect() as db:
+            self._ensure_table(db)
+            db.executemany("UPDATE chart_analysis_records SET outcome = ? WHERE id = ?", values)
 
     def get(self, record_id: str) -> dict[str, Any] | None:
         cleaned_id = validate_record_id(record_id)

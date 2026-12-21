@@ -39,6 +39,8 @@ export interface ChartAiCachedMeta {
     custom_prompt: string;
     quote_close: number | null;
     quote_change_rate: number | null;
+    /** 分析的是圖上較早的區段；成績單不評這類分析，手動儲存時要一併記錄。 */
+    historical_view?: boolean;
 }
 
 /** 快取結果來自哪張圖的哪個週期；圖切換週期或關閉後，多週期總覽仍靠它把結果歸回同一組。 */

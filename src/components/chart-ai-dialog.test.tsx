@@ -117,6 +117,7 @@ function Harness({
     onClearAiFib,
     onDockToAgent,
     daySessions,
+    historicalView = false,
 }: {
     open?: boolean;
     hasBars?: boolean;
@@ -129,6 +130,7 @@ function Harness({
     onClearAiFib?: () => number;
     onDockToAgent?: () => void;
     daySessions?: Promise<ChartAiCandlePayload[]>;
+    historicalView?: boolean;
 }) {
     const [cached, setCached] = useState<ChartAiCachedEntry | null>(initialCache);
     return (
@@ -167,6 +169,7 @@ function Harness({
                     indicators: [],
                     drawings: [],
                     screenshot_data_url: options.includeScreenshot ? 'data:image/png;base64,FAKE' : null,
+                    ...(historicalView ? { historical_view: true } : {}),
                 },
                 ...(daySessions ? { daySessions } : {}),
             })}
@@ -832,8 +835,21 @@ describe('ChartAiDialog', () => {
         const manualSaveBtn = await screen.findByRole('button', { name: '儲存記錄' });
         await user.click(manualSaveBtn);
         await waitFor(() => expect(mocks.saveRecord).toHaveBeenCalledTimes(1));
+        expect(mocks.saveRecord.mock.calls[0]![0]).toMatchObject({ historical_view: false });
         expect(await screen.findByTestId('chart-ai-saved-badge')).toBeDefined();
         expect(screen.getByTestId('chart-ai-records-count').textContent).toBe('2');
+    });
+
+    it('marks a manually saved analysis of an older chart stretch so the scorecard skips it', async () => {
+        const user = userEvent.setup();
+        mocks.requestAnalysis.mockResolvedValueOnce(makeResponse({ record_id: null, saved_at: null }));
+        render(<Harness historicalView />);
+        await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
+        await user.click(screen.getByRole('checkbox', { name: '自動記錄' }));
+        await user.click(screen.getByRole('button', { name: '開始分析' }));
+        await user.click(await screen.findByRole('button', { name: '儲存記錄' }));
+        await waitFor(() => expect(mocks.saveRecord).toHaveBeenCalledTimes(1));
+        expect(mocks.saveRecord.mock.calls[0]![0]).toMatchObject({ historical_view: true });
     });
 
     it('shows 上次記錄 in empty state for matching contextKey and opens its detail directly', async () => {
