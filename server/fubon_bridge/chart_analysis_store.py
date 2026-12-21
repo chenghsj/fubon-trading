@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .chart_analysis import (
     MAX_CUSTOM_PROMPT_LEN,
+    MAX_PLAN_LEN,
     MAX_TIMESTAMP,
     MIN_TIMESTAMP,
     PNG_DATA_URL_PREFIX,
@@ -20,6 +21,7 @@ from .chart_analysis import (
     ChartAnalysisError,
     ChartAnalysisRequest,
     decode_png_data_url,
+    fit_model_text,
     normalize_chart_details,
     validate_model_name,
 )
@@ -57,9 +59,9 @@ def _sanitize_summary(value: Any) -> dict[str, Any] | None:
     raw_bias = str(value.get("bias") or "neutral").strip().lower()
     if raw_bias not in VALID_BIASES:
         raise ValueError("summary.bias 必須為 bullish、bearish 或 neutral")
-    direction = str(value.get("direction") or "").strip()[:500]
-    short_plan = str(value.get("short_plan") or "").strip()[:500]
-    long_plan = str(value.get("long_plan") or "").strip()[:500]
+    direction = fit_model_text(str(value.get("direction") or "").strip(), MAX_PLAN_LEN)
+    short_plan = fit_model_text(str(value.get("short_plan") or "").strip(), MAX_PLAN_LEN)
+    long_plan = fit_model_text(str(value.get("long_plan") or "").strip(), MAX_PLAN_LEN)
     if not direction and not short_plan and not long_plan:
         return None
     return {

@@ -33,7 +33,7 @@ from fubon_bridge.chart_analysis import (
     extract_structured_response,
     extract_structured_summary,
 )
-from fubon_bridge.chart_analysis_store import ChartAnalysisStore
+from fubon_bridge.chart_analysis_store import ChartAnalysisStore, _sanitize_summary
 from fubon_bridge.config import Config
 from fubon_bridge.passkeys import PasskeyStore
 from fubon_bridge.research import ResearchStore
@@ -2494,3 +2494,57 @@ def test_agy_run_that_reaches_for_a_refused_tool_reports_it(monkeypatch):
     with pytest.raises(ChartAnalysisError, match="未開放的工具") as err:
         asyncio.run(analyzer.analyze(ChartAnalysisRequest.model_validate(_sample_payload(provider="agy"))))
     assert err.value.status_code == 502
+
+
+_FIVE_LINE_PLAN = "\n".join([
+    "- 進場：反彈到 **多方 OB 22,950–23,010** 區間，等 15 分鐘 K 棒收盤收在 **22,940** 之下再考慮進場，不追價",
+    "- 停損：**23,060**，高於區間上緣與前一根 15 分鐘高點，收盤站上就代表空方劇本失效",
+    "- 目標：第一目標 **22,780**，對應前波低點與 0.618 回撤位置，到價先減碼一半",
+    "- 賺賠：風險 120 點、空間 160 點，約 1.3R，空間不足，除非停損可以縮到區間上緣內",
+    "- 放棄：還沒進場前，若 15 分鐘 K 棒收盤直接站上 **23,060**，或夜盤開盤跳空超過 80 點就不空",
+])
+
+
+def test_a_wordy_five_line_plan_keeps_its_last_line():
+    # Lines run past the 30 characters the prompt asks for, as models often write them.
+    assert 240 < len(_FIVE_LINE_PLAN) < chart_analysis.MAX_PLAN_LEN
+    summary = chart_analysis._normalize_summary({
+        "bias": "bearish", "direction": "偏空", "short_plan": _FIVE_LINE_PLAN, "long_plan": "- 觀望：無訊號",
+    })
+    assert summary["short_plan"] == _FIVE_LINE_PLAN
+    assert summary["short_plan"].splitlines()[-1].startswith("- 放棄：")
+
+
+def test_a_plan_past_the_limit_drops_whole_lines_and_says_so():
+    extra = [f"- 補充 {i}：" + "盤中急拉時先看量能有沒有跟上，" * 4 for i in range(1, 6)]
+    plan = "\n".join([_FIVE_LINE_PLAN, *extra])
+    assert len(plan) > chart_analysis.MAX_PLAN_LEN
+
+    fitted = chart_analysis.fit_model_text(plan, chart_analysis.MAX_PLAN_LEN)
+    *kept, closing = fitted.splitlines()
+    assert len(fitted) <= chart_analysis.MAX_PLAN_LEN
+    # Nothing is cut in the middle: every line kept is a line the model wrote.
+    assert kept == plan.splitlines()[: len(kept)] and len(kept) >= 5
+    left_out = len(plan.splitlines()) - len(kept)
+    assert closing == f"- （內容過長，後面 {left_out} 行已省略）"
+    # Saving the record runs the same bound again and must not touch it.
+    assert chart_analysis.fit_model_text(fitted, chart_analysis.MAX_PLAN_LEN) == fitted
+    stored = _sanitize_summary({"bias": "bearish", "direction": "偏空", "short_plan": fitted, "long_plan": ""})
+    assert stored["short_plan"] == fitted
+
+
+def test_long_single_line_and_oversized_first_line_are_marked_not_cut_unseen():
+    target = chart_analysis.normalize_chart_details({"short_target": "目標 " + "22,780 " * 40})["short_target"]
+    assert len(target) == chart_analysis.MAX_TARGET_LEN and target.endswith("…")
+
+    fitted = chart_analysis.fit_model_text("- 進場：" + "很長" * 400 + "\n- 停損：x\n- 放棄：y", 500)
+    head, closing = fitted.splitlines()
+    assert len(fitted) <= 500 and head.endswith("…")
+    assert closing == "- （內容過長，後面 2 行已省略）"
+
+    prose = chart_analysis.fit_model_text("第一段。" * 30 + "\n" + "\n".join(["第二段。" * 20] * 6), 400)
+    assert len(prose) <= 400
+    # Not a list, so the closing line carries no bullet.
+    assert prose.splitlines()[-1].startswith("（內容過長，後面 ")
+
+    assert chart_analysis.fit_model_text("短", 400) == "短"

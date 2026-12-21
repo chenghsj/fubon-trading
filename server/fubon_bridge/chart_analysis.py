@@ -27,6 +27,9 @@ MAX_INDICATORS = 20
 MAX_DRAWINGS = 30
 MAX_CUSTOM_PROMPT_LEN = 500
 MAX_ANSWER_LEN = 400
+# Room for a five-line plan whose lines run well past the 30 characters the prompt asks for.
+MAX_PLAN_LEN = 500
+MAX_TARGET_LEN = 120
 MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 90
 MIN_TIMEOUT_SECONDS = 15
@@ -1033,12 +1036,43 @@ def _extract_json_object(raw: str) -> dict[str, Any] | None:
 LEADING_BULLET_LABEL_RE = re.compile(r"^(?:[-*•]\s*)?(?:方向|做空|做多)\s*[：:]\s*")
 
 
-def _clean_plan_line(value: Any, limit: int = 240) -> str:
+def fit_model_text(text: str, limit: int) -> str:
+    """Bound a field the model wrote without cutting it unseen.
+
+    A plan cut in the middle loses its last rule (when to give the trade up) with nothing to show
+    for it. Keep the lines that fit whole and say in a closing line how many were left out; a
+    single line too long ends in an ellipsis. Text within the limit comes back unchanged, so
+    applying this again when a record is saved changes nothing.
+    """
+    if len(text) <= limit:
+        return text
+    lines = text.split("\n")
+    if len(lines) == 1:
+        return text[: limit - 1].rstrip() + "…"
+
+    def closing(kept: list[str]) -> str:
+        left_out = sum(1 for line in lines[len(kept):] if line.strip())
+        # A bare line after a list item would be read as part of that item.
+        bullet = "- " if kept and kept[-1].lstrip()[:1] in ("-", "*", "•") else ""
+        return f"{bullet}（內容過長，後面 {left_out} 行已省略）"
+
+    kept = lines[:-1]
+    while kept and (not kept[-1].strip() or len("\n".join([*kept, closing(kept)])) > limit):
+        kept = kept[:-1]
+    if kept:
+        return "\n".join([*kept, closing(kept)])
+    # Not even the first line fits: shorten it, and still account for the rest.
+    note = closing(lines[:1])
+    head = lines[0][: max(0, limit - len(note) - 2)].rstrip() + "…"
+    return f"{head}\n{note}"
+
+
+def _clean_plan_line(value: Any, limit: int = MAX_PLAN_LEN) -> str:
     text = str(value or "").strip()
     if not text:
         return ""
     text = LEADING_BULLET_LABEL_RE.sub("", text).strip()
-    return text[:limit]
+    return fit_model_text(text, limit)
 
 
 def normalize_chart_details(data: dict[str, Any]) -> dict[str, Any]:
@@ -1047,10 +1081,10 @@ def normalize_chart_details(data: dict[str, Any]) -> dict[str, Any]:
     for key in ("long_target", "short_target"):
         text = data.get(key)
         if isinstance(text, str) and text.strip():
-            result[key] = text.strip()[:120]
+            result[key] = fit_model_text(text.strip(), MAX_TARGET_LEN)
     answer = data.get("answer")
     if isinstance(answer, str) and answer.strip():
-        result["answer"] = answer.strip()[:MAX_ANSWER_LEN]
+        result["answer"] = fit_model_text(answer.strip(), MAX_ANSWER_LEN)
 
     def price(value: Any) -> bool:
         return type(value) in (int, float) and 0 < value <= 1_000_000_000
