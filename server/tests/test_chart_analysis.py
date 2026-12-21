@@ -267,6 +267,22 @@ def test_build_chart_prompt_does_not_ask_for_divergence(focus):
     assert "背離" not in user
 
 
+@pytest.mark.parametrize("focus", ["overview", "entry_exit", "structure", "risk"])
+def test_build_chart_prompt_treats_zones_and_levels_as_reference_only(focus):
+    # Over a year of minute bars, first retests of FVG/OB zones, Fibonacci retracements and
+    # MA20 went on or reversed about evenly, so no focus may present them as levels that hold.
+    req = ChartAnalysisRequest(
+        symbol="TMF", interval="15m", focus=focus,
+        candles=[ChartCandle.model_validate(c) for c in _sample_candles(25)],
+    )
+    system, user = build_chart_prompt(req)
+    assert "先續漲或先續跌大約各半" in system
+    assert "FVG、OB 等收盤確認後再進也一樣" in system
+    assert "不可寫成這些位置會守住或會擋住" in system
+    assert "【價格結構區間（系統依已收完 K 棒計算，各列離現價最近的幾筆，只是參考位置）】" in user
+    assert "回測 **多方 OB" not in user
+
+
 def test_build_chart_prompt_includes_stats_indicators_drawings_and_instructions():
     candles = [ChartCandle.model_validate(c) for c in _sample_candles(25)]
     req = ChartAnalysisRequest(
