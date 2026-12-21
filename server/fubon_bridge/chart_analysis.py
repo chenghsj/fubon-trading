@@ -673,6 +673,164 @@ def _structure_zone_section(
     return "\n".join(lines)
 
 
+RSI_PERIOD = 14
+MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9
+# Smoothed indicators start from a plain average; before these many bars that start still shows.
+RSI_WARMUP = RSI_PERIOD * 5
+MACD_WARMUP = MACD_SLOW * 3 + MACD_SIGNAL
+
+
+def _seeded_smooth(values: list[float | None], period: int, alpha: float) -> list[float | None]:
+    """Seed with the plain average of the first `period` values, then smooth: as the chart does."""
+    out: list[float | None] = [None] * len(values)
+    prev: float | None = None
+    seed: list[float] = []
+    for i, value in enumerate(values):
+        if value is None:
+            if prev is None:
+                seed = []
+            continue
+        if prev is None:
+            seed.append(value)
+            if len(seed) == period:
+                prev = sum(seed) / period
+        else:
+            prev += alpha * (value - prev)
+        if prev is not None:
+            out[i] = prev
+    return out
+
+
+def _rsi_series(closes: list[float], period: int = RSI_PERIOD) -> list[float | None]:
+    gains: list[float | None] = [None]
+    losses: list[float | None] = [None]
+    for prev, cur in zip(closes, closes[1:]):
+        gains.append(max(cur - prev, 0.0))
+        losses.append(max(prev - cur, 0.0))
+    avg_gain = _seeded_smooth(gains, period, 1 / period)
+    avg_loss = _seeded_smooth(losses, period, 1 / period)
+    out: list[float | None] = []
+    for g, l in zip(avg_gain, avg_loss):
+        if g is None or l is None:
+            out.append(None)
+        else:
+            out.append(50.0 if g + l == 0 else 100 - 100 / (1 + g / (l or 1e-12)))
+    return out
+
+
+def _macd_dif_series(closes: list[float]) -> tuple[list[float | None], list[float | None]]:
+    """MACD line (DIF) and histogram, with the chart's default 12 / 26 / 9."""
+    fast = _seeded_smooth(list(closes), MACD_FAST, 2 / (MACD_FAST + 1))
+    slow = _seeded_smooth(list(closes), MACD_SLOW, 2 / (MACD_SLOW + 1))
+    dif = [f - sl if f is not None and sl is not None else None for f, sl in zip(fast, slow)]
+    signal = _seeded_smooth(dif, MACD_SIGNAL, 2 / (MACD_SIGNAL + 1))
+    hist = [d - sg if d is not None and sg is not None else None for d, sg in zip(dif, signal)]
+    return dif, hist
+
+
+def _divergence_section(
+    candles: list[ChartCandle],
+    csv_bars: list[ChartCandle],
+    closed_bars: list[ChartCandle],
+    atr14: float | None,
+    interval: str,
+    multi_year: bool,
+) -> str:
+    """Put indicator and volume readings on the last two swing highs and lows, and judge divergence.
+
+    A divergence compares two swings, and the model only ever sees an indicator's last few
+    values, so asked about it the model can only guess. The readings and the verdict come from
+    here; the prompt tells the model to quote them and nothing else.
+    """
+    title = "【背離檢查（系統依已收完 K 棒計算）】"
+    note = (
+        f"- 說明：RSI({RSI_PERIOD})、MACD({MACD_FAST},{MACD_SLOW},{MACD_SIGNAL}) 由系統以送出的 K 棒計算，"
+        "與圖表上的數值可能略有差異；量能為走到該轉折點那一段的平均成交量。"
+    )
+    if len(closed_bars) < len(csv_bars):
+        note += "最新一根尚未收完，不列入；最後一個轉折點可能與上方轉折點清單相差一根。"
+    if len(closed_bars) < 3:
+        return "\n".join([title, note, "- 已收完的 K 棒不足，無法判斷"])
+
+    # csv_bars are the last bars of candles; their # index maps onto candles with this offset.
+    offset = len(candles) - len(csv_bars)
+    closes = [c.close for c in candles[: offset + len(closed_bars)]]
+    rsi = _rsi_series(closes)
+    dif, hist = _macd_dif_series(closes)
+    pivots, provisional = _scan_swing_pivots(closed_bars, atr14)
+
+    def reading(series: list[float | None], idx: int, warmup: int) -> float | None:
+        at = offset + idx
+        return series[at] if at >= warmup else None
+
+    def leg_volume(pos: int) -> float | None:
+        """Average volume from the previous pivot (exclusive) up to this one."""
+        _, idx, _ = pivots[pos]
+        start = pivots[pos - 1][1] + 1 if pos > 0 else max(0, idx - 10)
+        vols = [b.volume for b in closed_bars[start: idx + 1]]
+        avg = sum(vols) / len(vols) if vols else 0.0
+        return avg if avg > 0 else None
+
+    def side_lines(kind: Literal["H", "L"]) -> list[str]:
+        name = "高點" if kind == "H" else "低點"
+        positions = [pos for pos, (k, _, _) in enumerate(pivots) if k == kind][-2:]
+        if len(positions) < 2:
+            return [f"- {name}：波段{name}不足兩個，無法判斷"]
+        points = []
+        for pos in positions:
+            _, idx, price = pivots[pos]
+            points.append({
+                "idx": idx,
+                "price": price,
+                "rsi": reading(rsi, idx, RSI_WARMUP),
+                "dif": reading(dif, idx, MACD_WARMUP),
+                "hist": reading(hist, idx, MACD_WARMUP),
+                "vol": leg_volume(pos),
+                "open": provisional and pos == len(pivots) - 1,
+            })
+
+        def describe(pt: dict[str, Any]) -> str:
+            when = _format_timestamp(closed_bars[pt["idx"]].time, interval, multi_year)
+            rsi_txt = f"{pt['rsi']:.1f}" if pt["rsi"] is not None else "資料不足"
+            macd_txt = (
+                f"DIF {_fmt_num(pt['dif'])} / 柱 {_fmt_num(pt['hist'])}" if pt["dif"] is not None else "MACD 資料不足"
+            )
+            leg = "推升段" if kind == "H" else "下殺段"
+            vol_txt = f"{leg}均量 {_fmt_num(pt['vol'])}" if pt["vol"] is not None else f"{leg}無量能資料"
+            flag = "，未確認" if pt["open"] else ""
+            return f"#{pt['idx']}（{when}{flag}）價 {_fmt_num(pt['price'])}｜RSI {rsi_txt}｜{macd_txt}｜{vol_txt}"
+
+        first, last = points
+        lines = [f"- {name}：{describe(first)} → {describe(last)}"]
+        new_extreme = last["price"] > first["price"] if kind == "H" else last["price"] < first["price"]
+        if not new_extreme:
+            verdict = "未創新高，不構成頂背離" if kind == "H" else "未創新低，不構成底背離"
+            return [*lines, f"  - 判定：{verdict}"]
+
+        found: list[str] = []
+        missing: list[str] = []
+        label = "頂背離" if kind == "H" else "底背離"
+        move = "價創高" if kind == "H" else "價創低"
+        for key, shown in (("rsi", "RSI"), ("dif", "MACD DIF")):
+            a, b = first[key], last[key]
+            if a is None or b is None:
+                missing.append(shown)
+            elif (b < a) if kind == "H" else (b > a):
+                found.append(f"{shown} {label}（{move}、{shown} {'未創高' if kind == 'H' else '未創低'}）")
+        if first["vol"] is not None and last["vol"] is not None and last["vol"] < first["vol"]:
+            found.append(
+                "量價背離（價創高、推升段均量較低）" if kind == "H" else "量價背離（價創低、下殺段均量較低，賣壓減輕）"
+            )
+        verdict = "；".join(found) if found else "無背離"
+        if missing:
+            verdict += f"（{'、'.join(missing)} 資料不足，未判斷）"
+        if found and last["open"]:
+            verdict += "。最後一個轉折點尚未確認，背離可能隨新高／新低消失"
+        return [*lines, f"  - 判定：{verdict}"]
+
+    return "\n".join([title, note, *side_lines("H"), *side_lines("L")])
+
+
 def build_chart_prompt(
     req: ChartAnalysisRequest,
     *,
@@ -703,7 +861,9 @@ def build_chart_prompt(
         "8. 標示為「未確認」的轉折點只是目前為止的極值，趨勢可能仍在延續，不可當成已形成的頭部壓力或底部支撐。\n"
         "9. 依「結構 → 區間 → 進出場」的順序判讀：先由波段轉折點判斷趨勢結構，再挑出離現價最相關的支撐壓力區間，最後才寫做多做空條件，三者不可互相矛盾。\n"
         "10. FVG 與 OB 只能引用【價格結構區間】列出的項目，不可自行從 K 棒或截圖另找或改動邊界；列為無就不要提。"
-        "它們是觀察區間，單獨碰到不構成進場訊號，仍須符合第 6 條的收盤確認。"
+        "它們是觀察區間，單獨碰到不構成進場訊號，仍須符合第 6 條的收盤確認。\n"
+        "11. 背離（RSI、MACD、量價）只能引用【背離檢查】的判定，不可自行從指標近值、K 棒或截圖推論；"
+        "判定為無背離、資料不足或波段不足時，就不要說有背離。背離只代表動能減弱，不是反轉確認。"
     )
 
     sections: list[str] = []
@@ -854,6 +1014,9 @@ def build_chart_prompt(
     if csv_bars:
         closed_bars = csv_bars[:-1] if forming else csv_bars
         sections.append(_structure_zone_section(csv_bars, closed_bars, stats["atr14"], req.interval, multi_year))
+        sections.append(
+            _divergence_section(req.candles, csv_bars, closed_bars, stats["atr14"], req.interval, multi_year)
+        )
 
     if req.higher_timeframes:
         htf_lines = ["【高時框脈絡（輔助判斷大格局與影線壓力／支撐）】"]

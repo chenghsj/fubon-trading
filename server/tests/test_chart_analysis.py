@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import math
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -2548,3 +2549,121 @@ def test_long_single_line_and_oversized_first_line_are_marked_not_cut_unseen():
     assert prose.splitlines()[-1].startswith("（內容過長，後面 ")
 
     assert chart_analysis.fit_model_text("短", 400) == "短"
+
+
+_SHARP_PUSH = [100 + 2 * i for i in range(1, 21)]  # straight up to 140
+_CHOPPY_PUSH = [100 + 1.5 * (i // 2) + (3 if i % 2 == 0 else 1.5) for i in range(30)]  # two steps up, one back
+
+
+def _divergence_candles(
+    second_push: list[float],
+    *,
+    first_push: list[float] = _SHARP_PUSH,
+    first_volume: float = 3000.0,
+    push_volume: float = 1200.0,
+) -> list[ChartCandle]:
+    """A push to a high, a pullback, a second push (offsets from the pullback low), then a drop."""
+    closes = [100 + (i % 2) * 0.5 for i in range(80)] + first_push
+    closes += [first_push[-1] - 1.5 * i for i in range(1, 11)]
+    base = closes[-1]
+    closes += [base + step for step in second_push]
+    closes += [closes[-1] - 2 * i for i in range(1, 11)]
+    volumes = (
+        [1000.0] * 80 + [first_volume] * len(first_push) + [1500.0] * 10
+        + [push_volume] * len(second_push) + [1500.0] * 10
+    )
+    return [
+        ChartCandle(
+            time=1765674000 + i * 300,
+            open=closes[i - 1] if i else c,
+            high=max(closes[i - 1] if i else c, c) + 2,
+            low=min(closes[i - 1] if i else c, c) - 2,
+            close=c,
+            volume=volumes[i],
+        )
+        for i, c in enumerate(closes)
+    ]
+
+
+def _divergence_text(candles: list[ChartCandle], *, forming: bool = False) -> str:
+    csv_bars = candles[-chart_analysis.CSV_MAX_BARS:]
+    closed = csv_bars[:-1] if forming else csv_bars
+    atr = chart_analysis._compute_stats(csv_bars, "5m")["atr14"]
+    return chart_analysis._divergence_section(candles, csv_bars, closed, atr, "5m", False)
+
+
+def _verdict(text: str, side: str) -> str:
+    lines = text.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith(f"- {side}："))
+    return lines[at + 1]
+
+
+def test_rsi_and_macd_match_the_chart():
+    # Reference values from src/lib/ta.ts rsi() and src/lib/indicators.ts macd() on the same closes.
+    closes = []
+    price = 22000.0
+    for i in range(200):
+        if i < 120:
+            price += 6 + 25 * math.sin(i / 6)
+        elif i < 150:
+            price -= 9
+        else:
+            price += 4 + 10 * math.sin(i / 5)
+        closes.append(round(price, 1))
+    rsi = chart_analysis._rsi_series(closes)
+    dif, hist = chart_analysis._macd_dif_series(closes)
+    assert rsi[13] is None and rsi[14] is not None
+    assert rsi[-1] == pytest.approx(87.56194320780695, abs=1e-9)
+    assert rsi[50] == pytest.approx(86.14653825968806, abs=1e-9)
+    assert dif[60] == pytest.approx(92.27415284217568, abs=1e-6)
+    assert dif[-1] == pytest.approx(28.812540524362703, abs=1e-6)
+    assert hist[-1] == pytest.approx(9.616810992666615, abs=1e-6)
+
+
+def test_higher_high_on_weaker_momentum_and_volume_is_a_bearish_divergence():
+    slow_push = [0.8 * i for i in range(1, 22)]  # ends at 141.8, above the first high of 140
+    text = _divergence_text(_divergence_candles(slow_push))
+    verdict = _verdict(text, "高點")
+    assert "RSI 頂背離" in verdict
+    assert "MACD DIF 頂背離" in verdict
+    assert "量價背離（價創高、推升段均量較低）" in verdict
+    assert "資料不足" not in verdict
+
+
+def test_lower_high_is_not_a_divergence_and_a_strong_push_is_none():
+    lower_high = [0.6 * i for i in range(1, 22)]  # ends at 137.6, below 140
+    assert "未創新高，不構成頂背離" in _verdict(_divergence_text(_divergence_candles(lower_high)), "高點")
+
+    # A choppy first push, then a cleaner and heavier second one: momentum confirms the new high.
+    strong = _divergence_candles(
+        [3 * i for i in range(1, 16)], first_push=_CHOPPY_PUSH, first_volume=1200.0, push_volume=3000.0,
+    )
+    assert _verdict(_divergence_text(strong), "高點") == "  - 判定：無背離"
+
+
+def test_divergence_reports_missing_readings_instead_of_guessing():
+    text = _divergence_text(_trend_candles([100.0 + 2 * i for i in range(25)]))
+    assert "波段高點不足兩個，無法判斷" in text and "波段低點不足兩個，無法判斷" in text
+    assert "頂背離" not in text and "底背離" not in text
+
+    too_few = _divergence_text(_trend_candles([100.0, 101.0]))
+    assert "已收完的 K 棒不足，無法判斷" in too_few
+
+
+def test_divergence_leaves_out_the_unclosed_bar():
+    candles = _divergence_candles([0.8 * i for i in range(1, 22)])
+    # The unclosed bar spikes far above everything; counted, it would become the latest high.
+    spike = candles[-1].model_copy(update={"high": 158.37, "close": 157.29})
+    text = _divergence_text([*candles[:-1], spike], forming=True)
+    assert "最新一根尚未收完，不列入" in text
+    assert "158.37" not in text and "157.29" not in text
+    assert "RSI 頂背離" in _verdict(text, "高點")
+
+
+def test_prompt_carries_divergence_check_and_rule():
+    req = ChartAnalysisRequest(symbol="TMF", interval="5m", candles=_divergence_candles([0.8 * i for i in range(1, 22)]))
+    system_prompt, prompt = build_chart_prompt(req)
+    assert "【背離檢查（系統依已收完 K 棒計算）】" in prompt
+    assert "11. 背離（RSI、MACD、量價）只能引用【背離檢查】的判定" in system_prompt
+    # The check sits with the other computed sections, before the raw CSV.
+    assert prompt.index("【背離檢查") < prompt.index("【近期 K 線數據 CSV")
