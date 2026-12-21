@@ -2535,11 +2535,20 @@ def test_scrolled_back_chart_is_analysed_as_a_past_segment():
     assert "區段最後一根 K 棒收盤" in prompt
     assert "尚未收完，現價為暫時值" not in prompt and "最新量比" in prompt
     assert "【即時報價摘要】" not in prompt and "999" not in prompt
+    # Nor may the instructions claim a quote is attached below.
+    assert "所有 K 線、指標與畫線數據皆已完整附於下方" in prompt and "即時報價、指標" not in prompt
     # The hour bar runs past the last candle, so it is only partly built.
     assert "此根尚未收完" in prompt and "（長上影）" not in prompt
 
     _, live = build_chart_prompt(req.model_copy(update={"historical_view": False}), now=partial_hour.time)
     assert "【歷史區段檢視】" not in live and "【即時報價摘要】" in live
+    assert "所有 K 線、即時報價、指標與畫線數據皆已完整附於下方" in live
+
+    # A live chart that came without a quote does not claim one either.
+    _, no_quote = build_chart_prompt(
+        req.model_copy(update={"historical_view": False, "quote": None}), now=partial_hour.time,
+    )
+    assert "【即時報價摘要】" not in no_quote and "即時報價、指標" not in no_quote
 
 
 def _gemini_analyzer(reply: dict) -> ChartAnalyzer:

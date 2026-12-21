@@ -30,14 +30,14 @@ function source(interval: string, extra: Partial<ChartAiSource> = {}): ChartAiSo
     };
 }
 
-function entry(interval: string, summary: ChartAiSummary): ChartAiCachedEntry {
+function entry(interval: string, summary: ChartAiSummary, minutesAgo = 5): ChartAiCachedEntry {
     return {
         key: `ctx-${interval}`,
         screenshot: null,
         result: {
             summary,
             analysis: '',
-            generated_at: new Date(NOW - 5 * 60_000).toISOString(),
+            generated_at: new Date(NOW - minutesAgo * 60_000).toISOString(),
         } as ChartAnalysisResponse,
     };
 }
@@ -134,6 +134,7 @@ describe('ChartAiMtfOverview', () => {
         expect(rows.map((r) => r.textContent?.slice(0, 4))).toEqual(['15m偏', '5m偏空', '›3m偏']);
         expect(rows[1]!.textContent).toContain('可能過時');
         expect(screen.getByTestId('chart-ai-mtf-verdict').textContent).toBe('→ 各週期同向偏多：可順勢操作，進場看最小週期收盤確認');
+        expect(screen.getByTestId('chart-ai-mtf-stale-note').textContent).toBe('未列入可能過時的 5m');
 
         await user.click(rows[0]!);
         expect(screen.getByTestId('chart-ai-mtf-detail').textContent).toContain('回測 23,000 接多');
@@ -141,5 +142,51 @@ describe('ChartAiMtfOverview', () => {
 
         await user.click(within(overview).getByRole('button', { name: /疊加價位/ }));
         expect(setAiLevelsForInterval).toHaveBeenCalledWith([support], '15m', 'all');
+    });
+
+    it('圖還開著、結果已過時的週期也不參與結論，並說明沒列入誰', () => {
+        const h4 = source('4h');
+        const m15 = source('15m');
+        const m3 = source('3m');
+        const bearish4h = entry('4h', { bias: 'bearish', direction: '空頭', short_plan: '', long_plan: '', levels: [] }, 9 * 60);
+        const bullish = (interval: string) => entry(interval, { bias: 'bullish', direction: '多頭', short_plan: '', long_plan: '', levels: [] });
+        const { rerender } = render(<ChartAiMtfOverview
+            sources={[h4, m15, m3]} activeSource={m3} now={NOW}
+            cachedByKey={new Map([['ctx-4h', bearish4h], ['ctx-15m', bullish('15m')], ['ctx-3m', bullish('3m')]])}
+        />);
+        const rows = within(screen.getByTestId('chart-ai-mtf-overview')).getAllByRole('button', { name: /^›?\d/ });
+        expect(rows[0]!.textContent).toContain('9 小時前・可能過時');
+        // 9 小時前的 4h 偏空不能再把 15m／3m 說成反彈
+        expect(screen.getByTestId('chart-ai-mtf-verdict').textContent).toBe('→ 各週期同向偏多：可順勢操作，進場看最小週期收盤確認');
+        expect(screen.getByTestId('chart-ai-mtf-stale-note').textContent).toBe('未列入可能過時的 4h');
+
+        // 剩下一個未過時的週期就不下結論，改說明原因
+        rerender(<ChartAiMtfOverview
+            sources={[h4, m15, m3]} activeSource={m3} now={NOW}
+            cachedByKey={new Map([['ctx-4h', bearish4h], ['ctx-15m', bullish('15m')]])}
+        />);
+        expect(screen.queryByTestId('chart-ai-mtf-verdict')).toBeNull();
+        expect(screen.getByTestId('chart-ai-mtf-stale-note').textContent).toBe('4h 的結果可能過時，重新分析後才有結論');
+
+        // 只分析過一個週期時，本來就沒有結論，不必說明
+        rerender(<ChartAiMtfOverview
+            sources={[h4, m15, m3]} activeSource={m3} now={NOW}
+            cachedByKey={new Map([['ctx-4h', bearish4h]])}
+        />);
+        expect(screen.queryByTestId('chart-ai-mtf-stale-note')).toBeNull();
+    });
+
+    it('全盤與日盤並列時，說明也標出是哪個盤別', () => {
+        const allDay = source('15m');
+        const dayOnly = source('15m', { id: 'chart-15m-day', contextKey: 'ctx-15m-day', sessionMode: 'day' });
+        const m3 = source('3m');
+        const bullish = (key: string, minutesAgo = 5) => ({
+            ...entry('15m', { bias: 'bullish', direction: '多頭', short_plan: '', long_plan: '', levels: [] }, minutesAgo), key,
+        });
+        render(<ChartAiMtfOverview
+            sources={[allDay, dayOnly, m3]} activeSource={m3} now={NOW}
+            cachedByKey={new Map([['ctx-15m', bullish('ctx-15m')], ['ctx-15m-day', bullish('ctx-15m-day', 120)], ['ctx-3m', bullish('ctx-3m')]])}
+        />);
+        expect(screen.getByTestId('chart-ai-mtf-stale-note').textContent).toBe('未列入可能過時的 15m 日');
     });
 });

@@ -874,6 +874,8 @@ def build_chart_prompt(
     stats = _compute_stats(req.candles, req.interval)
     multi_year = stats["multi_year"]
     csv_bars = req.candles[-CSV_MAX_BARS:]
+    # A scrolled-back chart is read as of its last bar, so today's quote must not go with it.
+    quote = None if req.historical_view else req.quote
 
     system_prompt = (
         "你是專業且俐落的台股與台指期技術分析助理。交易員需要 3 秒內看懂目前多空與操作價位，請全程使用繁體中文（台灣慣用語）。\n"
@@ -911,7 +913,8 @@ def build_chart_prompt(
     else:
         sections.append(
             "【執行指示（純數據分析）】\n"
-            "所有 K 線、即時報價、指標與畫線數據皆已完整附於下方。請勿呼叫任何工具或讀取任何檔案，直接輸出技術分析報告。"
+            f"所有 K 線、{'即時報價、' if quote else ''}指標與畫線數據皆已完整附於下方。"
+            "請勿呼叫任何工具或讀取任何檔案，直接輸出技術分析報告。"
         )
 
     session_label = "僅日盤" if req.session_mode == "day" else "全盤（含夜盤）"
@@ -1077,8 +1080,8 @@ def build_chart_prompt(
             htf_lines.append("  近8棒：" + " | ".join(bar_items))
         sections.append("\n".join(htf_lines))
 
-    if req.quote and not req.historical_view:
-        q = req.quote
+    if quote:
+        q = quote
         q_parts = [
             f"現價 {_fmt_num(q.close)}",
             f"漲跌 {_fmt_num(q.change_price)}" + (f" ({q.change_rate:+.2f}%)" if q.change_rate is not None else ""),

@@ -124,6 +124,15 @@ export const verdict = style({
     lineHeight: 1.4,
 });
 
+/** 結論下方的說明：哪些週期因結果可能過時而沒有列入。 */
+export const staleNote = style({
+    marginTop: 4,
+    padding: '0 6px',
+    color: vars.color.amber,
+    fontSize: '0.66rem',
+    lineHeight: 1.4,
+});
+
 export const activeMark = style({
     color: vars.color.accent,
     marginRight: 2,
