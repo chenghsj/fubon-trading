@@ -59,8 +59,8 @@ _PRICE = re.compile(
     rf"(?:\s*[–~～〜\-－−—至到]\s*({_NUMBER}))?(?!\d|[.,]\d|[:：]\d)"
 )
 # Units mark a number as a timeframe, count, ratio, percentage or moving-average
-# length, not a price.
-_UNIT = re.compile(r"(?:[A-Za-z%]|\s*(?:ATR|倍|根|分|秒|小時|天|日均|均線|週|個月|年|檔))")
+# length, not a price. 分批、分水嶺、分界 and 根據 are words, not units.
+_UNIT = re.compile(r"(?:[A-Za-z%]|\s*(?:ATR|倍|根(?!據)|分(?![批水界])|秒|小時|天|日均|均線|週|個月|年|檔))")
 # A number right after these words, or right before 後／才／之上, is the premise
 # ("站穩 21,240 後先看 21,310"), not the target. 破 covers 跌破、收破 and 突破.
 _PREMISE_BEFORE = re.compile(r"(?:站穩|站上|站回|收回|收上|收下|收在|破|守住|守穩|失守|收盤|前提[為是]?|若|需|確認|受阻)\s*$")

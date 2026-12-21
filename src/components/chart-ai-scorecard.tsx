@@ -164,7 +164,12 @@ export function ChartAiScorecard({
         if (kept) {
             setLoaded({ symbol, response: kept.response });
             // A recent one is enough; an older one stays on screen while it is graded again.
-            if (Date.now() - kept.loadedAt < SCORECARD_FRESH_MS) return;
+            if (Date.now() - kept.loadedAt < SCORECARD_FRESH_MS) {
+                // A read for another scope may have been stopped mid-way; its state is not this one's.
+                setLoading(false);
+                setError(null);
+                return;
+            }
         }
         const controller = new AbortController();
         setLoading(true);

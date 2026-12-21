@@ -202,6 +202,29 @@ describe('ChartAiScorecard', () => {
         await waitFor(() => expect(mocks.fetchScorecard).toHaveBeenCalledTimes(2));
     });
 
+    it('stops showing a read for another scope when the fresh scorecard comes back', async () => {
+        mocks.fetchScorecard.mockReturnValue(new Promise(() => {}));
+        const cache = { reloadTick: 0, loadedAt: Date.now(), response: response() };
+        const { rerender } = render(<ChartAiScorecard active reloadTick={0} onOpenRecord={vi.fn()} cache={cache} />);
+        rerender(<ChartAiScorecard active symbol="TMFA7" reloadTick={0} onOpenRecord={vi.fn()} cache={cache} />);
+        expect(await screen.findByRole('status')).toBeTruthy();
+        rerender(<ChartAiScorecard active reloadTick={0} onOpenRecord={vi.fn()} cache={cache} />);
+        expect(screen.queryByRole('status')).toBeNull();
+        expect(screen.getAllByTestId('chart-ai-scorecard-item')).toHaveLength(3);
+        expect(mocks.fetchScorecard).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops an error from another scope when the fresh scorecard comes back', async () => {
+        mocks.fetchScorecard.mockRejectedValue(new Error('TMFA7 讀取失敗'));
+        const cache = { reloadTick: 0, loadedAt: Date.now(), response: response() };
+        const { rerender } = render(<ChartAiScorecard active reloadTick={0} onOpenRecord={vi.fn()} cache={cache} />);
+        rerender(<ChartAiScorecard active symbol="TMFA7" reloadTick={0} onOpenRecord={vi.fn()} cache={cache} />);
+        expect((await screen.findByRole('alert')).textContent).toContain('TMFA7 讀取失敗');
+        rerender(<ChartAiScorecard active reloadTick={0} onOpenRecord={vi.fn()} cache={cache} />);
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.getByTestId('chart-ai-scorecard-method')).toBeTruthy();
+    });
+
     it('says so when there is nothing to grade', async () => {
         const empty = response({ items: [] });
         mocks.fetchScorecard.mockResolvedValue(empty);

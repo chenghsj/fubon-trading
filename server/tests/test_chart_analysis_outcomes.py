@@ -88,6 +88,13 @@ LATER = at("2026-12-22T12:00")
     ("目標:21,310", "long", 21220, 21310),
     ("TP:21,310", "long", 21220, 21310),
     ("13：45 前下看 13.9", "short", 14.5, 13.9),
+    # 分批、分水嶺 and 根據 are words after a price; 分鐘 and 根 after a count are units.
+    ("上看 21,310 分批停利，21,385 出清", "long", 21220, 21310),
+    ("下看 20,800 分批回補", "short", 20900, 20800),
+    ("上看 21,310 分水嶺，再看 21,385", "long", 21220, 21310),
+    ("21,310 根據前高估算", "long", 21220, 21310),
+    ("20 分鐘內上看 19.5", "long", 18, 19.5),
+    ("20 根內上看 19.5", "long", 18, 19.5),
 ])
 def test_parse_target_skips_premises_units_and_wrong_side(text, side, entry, expected):
     assert co.parse_target(text, side, entry) == expected
