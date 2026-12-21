@@ -113,7 +113,7 @@ export interface ChartAnalysisRequest {
     higher_timeframes?: ChartAiHigherTimeframe[];
     screenshot_data_url?: string | null;
     save?: boolean;
-    /** Minute of the day (Taipei) at which a daily bar stops changing; omitted for calendar-day bars. */
+    /** Minute of the day (Taipei) at which a daily bar stops changing, closing prints included; omitted for calendar-day bars. */
     session_close_minute?: number;
     /** The chart is scrolled back: candles stop before the latest bar and no live quote is sent. */
     historical_view?: boolean;

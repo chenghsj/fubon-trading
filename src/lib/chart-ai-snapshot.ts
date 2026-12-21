@@ -12,7 +12,7 @@ import {
 import type { QuoteState } from './stream';
 import type { ContractBase, SecurityType } from './types/contract';
 import type { Candle } from './types/market';
-import { sessionWindowFor } from './intraday-session';
+import { CLOSE_GRACE, sessionWindowFor } from './intraday-session';
 import { aggregate } from './utils/kbars';
 import type {
     ChartAiDrawingSnapshot,
@@ -376,9 +376,10 @@ export function buildChartAnalysisPayload(args: {
 }): ChartAnalysisRequest {
     const { candles, visibleRange, historical } = sliceChartCandles(args.bars, args.chart);
     const cutoffTime = candles[candles.length - 1]?.time ?? 0;
-    // 日 K 何時不再變動：有盤別的圖依交易日歸屬，日盤收盤就定案；沒有的照日曆日，到午夜才定案
+    // 日 K 何時不再變動：有盤別的圖依交易日歸屬，日盤收盤定盤印完就定案（定盤可能晚幾分鐘才印）；
+    // 沒有盤別的照日曆日，到午夜才定案
     const sessionCloseMinute = args.sessionType
-        ? Math.round((sessionWindowFor(args.sessionType, 10 * 3600).end % 86400) / 60)
+        ? Math.ceil(((sessionWindowFor(args.sessionType, 10 * 3600).end % 86400) + CLOSE_GRACE) / 60)
         : undefined;
 
     return {

@@ -193,8 +193,9 @@ describe('chart-ai-snapshot', () => {
             focus: 'overview',
         });
 
-        expect(build('STK', 'STK').session_close_minute).toBe(13 * 60 + 30);
-        expect(build('FUT', 'FUT').session_close_minute).toBe(13 * 60 + 45);
+        // 收盤後留 4 分鐘給收盤定盤（指數定盤 13:31–33 才印）
+        expect(build('STK', 'STK').session_close_minute).toBe(13 * 60 + 34);
+        expect(build('FUT', 'FUT').session_close_minute).toBe(13 * 60 + 49);
         // 日盤較長的期貨沒有盤別，日 K 照日曆日，到午夜才定案
         expect(build('FUT').session_close_minute).toBeUndefined();
     });

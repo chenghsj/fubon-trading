@@ -331,9 +331,10 @@ class ChartAnalysisRequest(BaseModel):
     higher_timeframes: list[ChartHigherTimeframe] = Field(default_factory=list, max_length=3)
     screenshot_data_url: str | None = Field(default=None, max_length=6_000_000)
     save: bool = True
-    # Minute of the labelled day (Taipei) at which a daily bar stops changing: 13:30 for stocks,
-    # 13:45 for futures whose night session belongs to the next trading day. Omitted when the
-    # chart builds calendar-day bars, which keep changing until midnight.
+    # Minute of the labelled day (Taipei) at which a daily bar stops changing: the day session's
+    # close (13:30 for stocks, 13:45 for futures whose night session belongs to the next trading
+    # day) plus the few minutes its closing prints can take. Omitted when the chart builds
+    # calendar-day bars, which keep changing until midnight.
     session_close_minute: int | None = Field(default=None, ge=1, le=1440)
     # The chart is scrolled back: the candles stop before the latest bar, and no live quote is sent.
     historical_view: bool = False
