@@ -6,6 +6,7 @@ import type { ChartAiCaptureOptions } from '../components/chart-ai-dialog';
 import type { ChartAiFibProposal } from '../lib/chart-ai';
 import { aiTfTag, type SetChartLevels } from '../lib/chart-ai-levels';
 import { registerChartAiSource, type ChartAiCaptureResult } from '../lib/chart-ai-registry';
+import { loadDaySessions } from '../lib/chart-ai-day-sessions';
 import { buildChartAnalysisPayload, captureChartScreenshot } from '../lib/chart-ai-snapshot';
 import { AI_FIB_NAME_PREFIX } from '../lib/chart-drawing-fib';
 import type { MinuteHistory } from '../lib/chart-minute-history';
@@ -68,7 +69,12 @@ export function useChartAiSource({
             customPrompt: options.customPrompt,
             screenshotDataUrl: screenshotUrl,
         });
-        return { payload, screenshotUrl };
+        // 日盤位置只給標準日盤的期貨與股票分 K（回測涵蓋的範圍）；捲回過去時不送。
+        const kind = sessionType === 'FUT' || sessionType === 'STK' ? sessionType : null;
+        const daySessions = kind && tfMinutes < 1440 && !payload.historical_view
+            ? loadDaySessions({ contract, kind, sessionAligned: kind === 'FUT', bars, barMinutes: tfMinutes })
+            : undefined;
+        return { payload, screenshotUrl, ...(daySessions ? { daySessions } : {}) };
     };
 
     const applyAiFibRef = useRef<(fib: ChartAiFibProposal) => boolean>(() => false);

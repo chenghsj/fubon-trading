@@ -111,6 +111,8 @@ export interface ChartAnalysisRequest {
     indicators: ChartAiIndicatorSnapshot[];
     drawings: ChartAiDrawingSnapshot[];
     higher_timeframes?: ChartAiHigherTimeframe[];
+    /** Day-session OHLC of recent trading days and today, each labelled by its date at midnight; intraday futures and stock charts only. */
+    day_sessions?: ChartAiCandlePayload[];
     screenshot_data_url?: string | null;
     save?: boolean;
     /** Minute of the day (Taipei) at which a daily bar stops changing, closing prints included; omitted for calendar-day bars. */

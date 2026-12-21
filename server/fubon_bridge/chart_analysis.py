@@ -46,6 +46,40 @@ STOP_TOUCH_ODDS: tuple[tuple[float, str], ...] = (
 OPENING_WINDOW_MINUTES = 30
 OPENING_VOLATILITY_BAR_MINUTES = (3, 30)
 DAY_SESSION_OPEN_MINUTE = {"FUT": 8 * 60 + 45, "STK": 9 * 60}
+DAY_SESSION_CLOSE_MINUTE = {"FUT": 13 * 60 + 45, "STK": 13 * 60 + 30}
+# Day sessions the chart sends: 20 before today for the average day-session range (ADR), and today.
+ADR_SESSIONS = 20
+MAX_DAY_SESSIONS = 30
+# From the same year of day sessions: the share of days whose range, from this many minutes before
+# the close, still widened by at least 0.2 ADR above the high or below the low. Futures and stocks
+# agree once timed from the close, and both halves of the year agree.
+RANGE_EXTENSION_ADR = 0.2
+RANGE_EXTENSION_ODDS: tuple[tuple[int, str], ...] = (
+    (270, "約 80%"),
+    (240, "約 60～70%"),
+    (210, "約 45～55%"),
+    (180, "約 35～45%"),
+    (150, "約 25～40%"),
+    (120, "約 20～30%"),
+    (90, "約 15～25%"),
+    (60, "約 10～20%"),
+    (30, "約 5～10%"),
+)
+# The share of opening gaps from the previous day session's close that reached it again the same day,
+# counting only gaps still open at each checkpoint (minutes after the open), by gap size in ADR.
+# Gaps under MIN_GAP_ADR are left out; futures gaps across a contract roll were not counted.
+MIN_GAP_ADR = 0.05
+GAP_FILL_CHECKPOINTS = (0, 30, 60, 120, 180)
+GAP_FILL_ODDS: tuple[tuple[float, tuple[str, ...]], ...] = (
+    (0.3, ("約 85%", "約 45%", "約 40%", "約 25%", "約 15%")),
+    (0.5, ("約 65%", "約 35%", "約 25%", "約 15%", "約 10%")),
+    (1.0, ("約 35%", "約 25%", "約 20%", "約 10%", "約 5%")),
+    (math.inf, ("約 10%", "約 10%", "約 10%", "約 5%", "約 5%")),
+)
+DAY_SESSION_RULE = (
+    "價位在今天日盤高低點之外，或把上一個日盤收盤當回補目標時，對照【今天日盤位置】的比例；"
+    "比例低就不要寫成今天會到。"
+)
 MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 90
 MIN_TIMEOUT_SECONDS = 15
@@ -358,6 +392,10 @@ class ChartAnalysisRequest(BaseModel):
     indicators: list[ChartIndicatorSnapshot] = Field(default_factory=list, max_length=MAX_INDICATORS)
     drawings: list[ChartDrawingSnapshot] = Field(default_factory=list, max_length=MAX_DRAWINGS)
     higher_timeframes: list[ChartHigherTimeframe] = Field(default_factory=list, max_length=3)
+    # Day-session open, high, low and close for recent trading days, oldest first, each labelled by its
+    # date at midnight (Taipei wall clock): sent for futures and stocks on intraday charts, so the
+    # prompt can place today's day session against the average day-session range.
+    day_sessions: list[ChartCandle] = Field(default_factory=list, max_length=MAX_DAY_SESSIONS)
     screenshot_data_url: str | None = Field(default=None, max_length=6_000_000)
     save: bool = True
     # Minute of the labelled day (Taipei) at which a daily bar stops changing: the day session's
@@ -672,6 +710,92 @@ def _opening_volatility_line(req: ChartAnalysisRequest) -> str | None:
     )
 
 
+_DAY_SECONDS = 86400
+
+
+def _nearest(options: tuple[int, ...], value: float) -> int:
+    """Index of the option closest to value; a tie goes to the later option, which has the lower odds."""
+    best = 0
+    for i, option in enumerate(options):
+        if abs(option - value) <= abs(options[best] - value):
+            best = i
+    return best
+
+
+def _is_settlement_wednesday(day: int) -> bool:
+    """Monthly TAIFEX futures settle on the third Wednesday, where a continuous series changes contract."""
+    date = datetime.fromtimestamp(day, tz=timezone.utc)
+    return date.weekday() == 2 and 15 <= date.day <= 21
+
+
+def _day_session_lines(req: ChartAnalysisRequest, now: float) -> list[str]:
+    """Today's day session against the average day-session range, with the backtested odds.
+
+    Only while the day session trades, on an intraday futures or stock chart that sent today's
+    session and the 20 before it. The latest candle's label gives the time, or the clock while that
+    candle is still forming.
+    """
+    kind = req.security_type.strip().upper()
+    if req.historical_view or _interval_minutes(req.interval) is None or kind not in DAY_SESSION_CLOSE_MINUTE:
+        return []
+    wall_now = now + TAIPEI_TZ.utcoffset(None).total_seconds()
+    as_of = min(req.candles[-1].time, wall_now)
+    today = int(as_of // _DAY_SECONDS * _DAY_SECONDS)
+    open_at = today + DAY_SESSION_OPEN_MINUTE[kind] * 60
+    close_at = today + DAY_SESSION_CLOSE_MINUTE[kind] * 60
+    if not open_at < as_of < close_at:
+        return []
+    sessions: dict[int, ChartCandle] = {}
+    for s in req.day_sessions:
+        if s.time % _DAY_SECONDS == 0 and 0 < s.low <= min(s.open, s.close) and max(s.open, s.close) <= s.high:
+            sessions[s.time] = s
+    current = sessions.get(today)
+    prior = [sessions[day] for day in sorted(sessions) if day < today][-ADR_SESSIONS:]
+    if current is None or len(prior) < ADR_SESSIONS:
+        return []
+    adr = sum(s.high - s.low for s in prior) / len(prior)
+    if adr <= 0:
+        return []
+
+    used = current.high - current.low
+    minutes_left = (close_at - as_of) / 60
+    extension = RANGE_EXTENSION_ODDS[_nearest(tuple(m for m, _ in RANGE_EXTENSION_ODDS), minutes_left)][1]
+    lines = [
+        "【今天日盤位置（系統依日盤資料計算，比例取自過去一年回測）】",
+        f"- 過去 {ADR_SESSIONS} 個交易日的平均日盤振幅（ADR）：{_fmt_num(adr)}",
+        f"- 今天日盤：開 {_fmt_num(current.open)}／高 {_fmt_num(current.high)}／低 {_fmt_num(current.low)}，"
+        f"已走 {_fmt_num(used)}（約 {used / adr:.1f} ADR）",
+        f"- 距日盤收盤約 {round(minutes_left)} 分鐘：之後當天高點再往上、或低點再往下擴大至少 "
+        f"{RANGE_EXTENSION_ADR:g} ADR（{_fmt_num(adr * RANGE_EXTENSION_ADR)}）的比例{extension}",
+    ]
+
+    prev = prior[-1]
+    gap = current.open - prev.close
+    size = abs(gap) / adr
+    rolled = kind == "FUT" and (_is_settlement_wednesday(prev.time) or _is_settlement_wednesday(today))
+    if size < MIN_GAP_ADR or rolled:
+        return lines
+    head = (
+        f"- 開盤跳空：今天開 {_fmt_num(current.open)}，比上一個日盤收盤 {_fmt_num(prev.close)} "
+        f"{'高' if gap > 0 else '低'} {_fmt_num(abs(gap))}（約 {size:.2f} ADR），"
+    )
+    filled = current.low <= prev.close if gap > 0 else current.high >= prev.close
+    if filled:
+        lines.append(head + "盤中已回補到上一個日盤收盤")
+        return lines
+    odds = next(row for limit, row in GAP_FILL_ODDS if size < limit)
+    elapsed = (as_of - open_at) / 60
+    at = _nearest(GAP_FILL_CHECKPOINTS, elapsed)
+    if at == 0:
+        lines.append(head + f"還沒回補；同大小的跳空當天回補到上一個日盤收盤的比例{odds[0]}")
+    else:
+        lines.append(
+            head + f"開盤 {round(elapsed)} 分鐘還沒回補；同大小、開盤 {GAP_FILL_CHECKPOINTS[at]} 分鐘仍未回補的跳空，"
+            f"之後當天回補到上一個日盤收盤的比例{odds[at]}"
+        )
+    return lines
+
+
 def _is_forming(bar: ChartCandle, interval: str, now: float) -> bool:
     """Intraday bars are labelled by their close time, so a label in the future is still trading."""
     if not _INTRADAY_INTERVAL_RE.fullmatch(interval):
@@ -922,6 +1046,9 @@ def build_chart_prompt(
                 + " → ".join(pivot_labels)
             )
     sections.append("\n".join(stat_lines))
+    day_session_lines = _day_session_lines(req, now)
+    if day_session_lines:
+        sections.append("\n".join(day_session_lines))
 
     if csv_bars:
         closed_bars = csv_bars[:-1] if forming else csv_bars
@@ -1052,6 +1179,7 @@ def build_chart_prompt(
         f"short_plan、long_plan 的{shape['align_subject']}，優先對齊 direction 提到的區間；引用 FVG 或 OB 時寫出名稱，例如「**多方 OB 22,950–23,010**」，levels 的 label 也一樣。\n"
         f"{shape['plan_rule']}"
         f"{shape['stop_rule'] if stop_table else ''}"
+        f"{DAY_SESSION_RULE if day_session_lines else ''}"
         "不要把多個條件用「且」「或」「；」串成長句。short_target、long_target 只寫目標價和成立前提，一行。"
         "文字中的價位加千分位逗號，保留原始精度。\n"
         "levels 只列有資料支持的價位，每類至多兩筆，無依據留空陣列。price（單價或下緣）、upper（上緣）的 null 必須換為不含千分位的正數，區間下緣須小於上緣。"
