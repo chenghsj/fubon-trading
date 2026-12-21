@@ -225,6 +225,85 @@ export interface ChartAnalysisRecordListResponse {
 /** Show the quota as a warning once unpinned records reach this share of the limit. */
 export const UNPINNED_QUOTA_WARN_RATIO = 0.9;
 
+/** How one side of a saved analysis played out, graded by the scorecard. */
+export type ChartAiOutcomeResult = 'target' | 'stop' | 'open' | 'pending' | 'skip';
+
+export interface ChartAiOutcomeSide {
+    result: ChartAiOutcomeResult;
+    /** Why a side was not graded (skip). */
+    reason: string | null;
+    target: number | null;
+    stop: number | null;
+    exit: number | null;
+    exit_time: string | null;
+    /** Result in multiples of the entry-to-stop distance; for pending, the open result so far. */
+    r: number | null;
+}
+
+export interface ChartAiScorecardItem {
+    id: string;
+    created_at: string;
+    generated_at: string;
+    symbol: string;
+    name: string;
+    interval: string;
+    session_mode: 'all' | 'day';
+    focus: string;
+    provider: string;
+    provider_label: string;
+    model: string;
+    bias: 'bullish' | 'bearish' | 'neutral';
+    status: 'final' | 'pending' | 'ungraded';
+    reason: string | null;
+    entry: number | null;
+    entry_time: string | null;
+    long: ChartAiOutcomeSide;
+    short: ChartAiOutcomeSide;
+}
+
+export interface ChartAiScorecardStats {
+    n: number;
+    target: number;
+    stop: number;
+    open: number;
+    avg_r: number | null;
+    sum_r: number;
+}
+
+export interface ChartAiScorecardGroup extends ChartAiScorecardStats {
+    key: string;
+}
+
+export interface ChartAiScorecardSummary {
+    records: number;
+    final: number;
+    pending: number;
+    ungraded: number;
+    /** The side the analysis leaned to: long when bullish, short when bearish. */
+    favored: ChartAiScorecardStats;
+    opposite: ChartAiScorecardStats;
+    long: ChartAiScorecardStats;
+    short: ChartAiScorecardStats;
+    by_focus: ChartAiScorecardGroup[];
+    by_provider: ChartAiScorecardGroup[];
+    by_interval: ChartAiScorecardGroup[];
+}
+
+export interface ChartAiScorecardResponse {
+    method_version: number;
+    horizon_bars: number;
+    items: ChartAiScorecardItem[];
+    summary: ChartAiScorecardSummary;
+    errors: string[];
+}
+
+/** An R multiple with its sign, e.g. +1.20R, −0.85R. */
+export function formatR(value: number | null | undefined): string {
+    if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+    const sign = value > 0 ? '+' : value < 0 ? '−' : '';
+    return `${sign}${Math.abs(value).toFixed(2)}R`;
+}
+
 export interface ChartAnalysisRecordCreatePayload {
     symbol: string;
     name: string;
@@ -252,6 +331,8 @@ export interface ChartAnalysisRecordCreatePayload {
     screenshot_data_url?: string | null;
     note?: string;
     pinned?: boolean;
+    /** The analysis looked at an older stretch of the chart; the scorecard skips it. */
+    historical_view?: boolean;
 }
 
 export interface ChartAnalysisRecordUpdatePayload {
@@ -773,6 +854,21 @@ export async function fetchChartAnalysisRecords(
     const res = await fetch(url, { method: 'GET', signal });
     if (!res.ok) throw new Error(await parseAiErrorMessage(res));
     return res.json() as Promise<ChartAnalysisRecordListResponse>;
+}
+
+/** Grades saved analyses against later bars; may read market data for ones not graded yet. */
+export async function fetchChartAnalysisScorecard(
+    query: { symbol?: string; limit?: number } = {},
+    signal?: AbortSignal,
+): Promise<ChartAiScorecardResponse> {
+    const params = new URLSearchParams();
+    if (query.symbol) params.set('symbol', query.symbol);
+    if (query.limit !== undefined) params.set('limit', String(query.limit));
+    const qs = params.toString();
+    const url = `${getApiBase()}/api/v1/ai/chart-analysis-scorecard${qs ? `?${qs}` : ''}`;
+    const res = await fetch(url, { method: 'GET', signal });
+    if (!res.ok) throw new Error(await parseAiErrorMessage(res));
+    return res.json() as Promise<ChartAiScorecardResponse>;
 }
 
 export async function fetchChartAnalysisRecord(

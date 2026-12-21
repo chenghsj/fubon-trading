@@ -404,6 +404,7 @@ export function ChartAiWorkspace({
                     ?? captured.payload.candles[captured.payload.candles.length - 1]?.close
                     ?? null,
                 quote_change_rate: captured.payload.quote?.change_rate ?? null,
+                historical_view: captured.payload.historical_view === true,
             };
             liveMetaRef.current = meta;
             const nextEntry: ChartAiCachedEntry = {
@@ -626,6 +627,7 @@ export function ChartAiWorkspace({
                 screenshot_data_url: targetScreenshot,
                 note: '',
                 pinned: false,
+                historical_view: meta?.historical_view ?? false,
             });
             const { analysis: _analysis, usage: _usage, screenshot_data_url: _shot, ...summaryRecord } = created;
             upsertChartAiRecord(summaryRecord);

@@ -25,6 +25,7 @@ _EMPTY_ORDER_REPLIES = frozenset({"查無資料", "無資料", "無此資料", "
 
 # Refused order changes and cancels (written to a file by the service entry point).
 MUTATION_LOG = logging.getLogger("fubon_bridge.mutations")
+LOG = logging.getLogger(__name__)
 
 
 class OrderNotSent(ValueError):
@@ -588,6 +589,88 @@ class Broker:
                     result[column].append(number(row.get(column.lower())))
                 result["Amount"].append(0)
         return result
+
+    def outcome_candles(self, kind, code, start, end):
+        """One-minute bars of one contract, to grade saved chart analyses.
+
+        A concrete future reads the contract month its code names, so expired
+        months still load without a live ticker. Rows carry their start time
+        and the session they came from.
+        """
+        code = str(code or "").strip().upper()
+        if kind not in ("FUT", "STK") or not re.fullmatch(r"[A-Z0-9!]{2,24}", code):
+            raise ValueError("無效商品代碼")
+        start_date, end_date = date.fromisoformat(start), date.fromisoformat(end)
+        if end_date < start_date or (end_date - start_date).days > 62:
+            raise ValueError("驗證區間須為 0–62 天")
+        if self.config.mode == "demo":
+            # Synthetic bars would grade real saved analyses, and final grades are kept.
+            raise ValueError("示範模式沒有真實行情，無法評分")
+        today = now().date()
+        live = code
+        if kind == "STK":
+            history = dict(symbol=code)
+        else:
+            continuous = re.fullmatch(r"([A-Z]+)([123]!)", symbol_alias(code))
+            match = re.fullmatch(r"([A-Z0-9]+)([A-L])(\d)", code)
+            if continuous:
+                product, month = continuous.groups()
+                live = None
+                if end_date >= today:
+                    # Today's bars come from the contract the alias points to now.
+                    live = self.contract(dict(code=code, security_type=kind)).get("target_code")
+            elif match:
+                product, letter, digit = match.groups()
+                # The code holds the year's last digit; the analysis date fixes the decade.
+                year = start_date.year // 10 * 10 + int(digit)
+                if year < start_date.year:
+                    year += 10
+                month_number = "ABCDEFGHIJKL".index(letter) + 1
+                month = f"{year}{month_number:02d}"
+                first = date(year, month_number, 1)
+                if today > first + timedelta(days=(2 - first.weekday()) % 7 + 14):
+                    # Past the third Wednesday the month has settled: no intraday bars to ask for.
+                    live = None
+            else:
+                raise ValueError("此商品尚未支援歷史分 K 轉換")
+            history = dict(product=product, contractMonth=month)
+        history_end = min(end_date, today if kind == "FUT" else today - timedelta(days=1))
+        sessions = ({"timeframe": "1"}, {"session": "afterhours", "timeframe": "1"}) if kind == "FUT" else ({"timeframe": "1"},)
+        with self.lock:
+            client = self._client(kind)
+
+        def locked(read):
+            # One call at a time holds the lock, so an order never waits behind a whole window.
+            def call(**params):
+                with self.lock:
+                    return read(**params)
+            return call
+
+        queries = []
+        piece = start_date
+        while piece <= history_end:
+            # One-minute history is read a month at a time, as the learning download does.
+            piece_end = min(history_end, piece + timedelta(days=30))
+            params = dict(history, sort="asc", **{"from": piece.isoformat(), "to": piece_end.isoformat()})
+            queries.append((locked(client.historical.candles), params, True))
+            piece = piece_end + timedelta(days=1)
+        if end_date >= today and live:
+            queries.append((locked(client.intraday.candles), dict(symbol=live, sort="asc"), True))
+        rows = {}
+        try:
+            for session in sessions:
+                tag = session.get("session", "regular")
+                # Later queries win on overlap, so intraday replaces a stale history row.
+                for row in self._candle_rows(queries, session):
+                    if all(row.get(k) is not None for k in ("open", "high", "low", "close")):
+                        at = stamp(row["date"])
+                        rows[at] = dict(time=at.isoformat(), open=number(row["open"]), high=number(row["high"]),
+                                        low=number(row["low"]), close=number(row["close"]), session=tag)
+        except Exception as error:
+            # SDK and payload errors can carry vendor details; the scorecard shows this text.
+            LOG.warning("outcome candles failed code=%s: %s", code, type(error).__name__)
+            raise ValueError("歷史行情查詢失敗；請確認行情權限、連線與日期") from None
+        return [rows[at] for at in sorted(rows)]
 
     def research_candles(self, kind, symbol, month, start, end):
         """Read explicit expired contract months without resolving a live ticker."""

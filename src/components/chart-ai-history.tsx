@@ -5,6 +5,7 @@ import {
     ArrowLeft,
     ChartNoAxesGantt,
     Check,
+    ClipboardCheck,
     Copy,
     Download,
     Image as ImageIcon,
@@ -44,6 +45,7 @@ import {
     ChartAiNoteEditor,
     ChartAiSummaryView,
 } from './chart-ai-result-view';
+import { ChartAiScorecard, type ChartAiScorecardCache } from './chart-ai-scorecard';
 import * as styles from './chart-ai-dialog.css';
 
 export interface ChartAiHistoryProps {
@@ -78,6 +80,10 @@ export function ChartAiHistory({
     onRecordDeleted,
 }: ChartAiHistoryProps) {
     const [scope, setScope] = useState<'all' | 'symbol'>('all');
+    // The scorecard grades the same records; opening one from it returns here.
+    const [view, setView] = useState<'list' | 'scorecard'>('list');
+    // Kept here because the scorecard unmounts while a record is open.
+    const [scorecardCache, setScorecardCache] = useState<ChartAiScorecardCache | null>(null);
     const [pinnedOnly, setPinnedOnly] = useState(false);
     const [searchInput, setSearchInput] = useState('');
     const [debouncedQ, setDebouncedQ] = useState('');
@@ -135,7 +141,7 @@ export function ChartAiHistory({
 
     // Fetch records list when history tab is active on the list view.
     useEffect(() => {
-        if (!active || selectedRecordId !== null) return;
+        if (!active || selectedRecordId !== null || view !== 'list') return;
         const controller = new AbortController();
         setListLoading(true);
         setListError(null);
@@ -172,7 +178,7 @@ export function ChartAiHistory({
             });
 
         return () => controller.abort();
-    }, [active, selectedRecordId, activeFilterSymbol, pinnedOnly, debouncedQ, isUnfiltered, reloadTick]);
+    }, [active, selectedRecordId, view, activeFilterSymbol, pinnedOnly, debouncedQ, isUnfiltered, reloadTick]);
 
     // Fetch record detail when a specific record ID is opened.
     useEffect(() => {
@@ -368,7 +374,7 @@ export function ChartAiHistory({
                             onClick={() => onSelectRecordId(null)}
                         >
                             <ArrowLeft size={12} aria-hidden />
-                            返回清單
+                            {view === 'scorecard' ? '返回成績單' : '返回清單'}
                         </Button>
                         {detail && (
                             <>
@@ -632,42 +638,58 @@ export function ChartAiHistory({
                 <Button
                     size="compact"
                     variant="outline"
-                    className={pinnedOnly ? styles.starBtnActive : undefined}
-                    aria-pressed={pinnedOnly}
-                    onClick={() => setPinnedOnly((prev) => !prev)}
+                    aria-pressed={view === 'scorecard'}
+                    className={styles.focusBtn[view === 'scorecard' ? 'active' : 'normal']}
+                    title="用分析之後的行情，檢查每次判讀的目標與停損哪個先到"
+                    onClick={() => setView((prev) => (prev === 'scorecard' ? 'list' : 'scorecard'))}
                 >
-                    <Star size={12} fill={pinnedOnly ? 'currentColor' : 'none'} aria-hidden />
-                    星標
+                    <ClipboardCheck size={12} aria-hidden />
+                    成績單
                 </Button>
 
-                <div className={styles.historySearchWrap}>
-                    <Input
-                        aria-label="搜尋分析記錄"
-                        className={styles.historySearchInput}
-                        value={searchInput}
-                        placeholder="搜尋代號、方向或備註…"
-                        onChange={(e) => setSearchInput(e.target.value)}
-                        onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                                e.preventDefault();
-                                setDebouncedQ(searchInput.trim());
-                            }
-                        }}
-                    />
-                </div>
+                {view === 'list' && (
+                    <>
+                        <Button
+                            size="compact"
+                            variant="outline"
+                            className={pinnedOnly ? styles.starBtnActive : undefined}
+                            aria-pressed={pinnedOnly}
+                            onClick={() => setPinnedOnly((prev) => !prev)}
+                        >
+                            <Star size={12} fill={pinnedOnly ? 'currentColor' : 'none'} aria-hidden />
+                            星標
+                        </Button>
+
+                        <div className={styles.historySearchWrap}>
+                            <Input
+                                aria-label="搜尋分析記錄"
+                                className={styles.historySearchInput}
+                                value={searchInput}
+                                placeholder="搜尋代號、方向或備註…"
+                                onChange={(e) => setSearchInput(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                        e.preventDefault();
+                                        setDebouncedQ(searchInput.trim());
+                                    }
+                                }}
+                            />
+                        </div>
+                    </>
+                )}
 
                 <Button
                     size="compact-icon"
                     variant="outline"
                     className={styles.headerActionBtn}
-                    aria-label="重新整理記錄"
-                    title="重新整理記錄"
+                    aria-label={view === 'scorecard' ? '重新評分' : '重新整理記錄'}
+                    title={view === 'scorecard' ? '重新評分' : '重新整理記錄'}
                     onClick={() => setReloadTick((t) => t + 1)}
                 >
                     <RefreshCw size={12} aria-hidden />
                 </Button>
 
-                {unpinnedQuota && (() => {
+                {view === 'list' && unpinnedQuota && (() => {
                     const nearLimit = unpinnedQuota.total >= unpinnedQuota.limit * UNPINNED_QUOTA_WARN_RATIO;
                     return (
                         <div
@@ -683,165 +705,178 @@ export function ChartAiHistory({
                 })()}
             </div>
 
-            <div className={cn(styles.body, compact && styles.panelBody, expanded && styles.expandedBody)}>
-                {listLoading && (
-                    <div className={styles.statusBar} role="status">
-                        <span className={styles.statusLeft}>
-                            <Loader2 size={14} className={`${styles.spinner} animate-spin`} aria-hidden />
-                            正在載入分析記錄…
-                        </span>
-                    </div>
-                )}
-
-                {(listError || actionError) && (
-                    <div className={styles.errorBox} role="alert">
-                        <div className={styles.statusLeft}>
-                            <AlertTriangle size={14} aria-hidden />
-                            <span>{listError || actionError}</span>
+            {view === 'scorecard' ? (
+                <div className={cn(styles.body, compact && styles.panelBody, expanded && styles.expandedBody)}>
+                    <ChartAiScorecard
+                        active={active}
+                        symbol={activeFilterSymbol}
+                        reloadTick={reloadTick}
+                        onOpenRecord={onSelectRecordId}
+                        cache={scorecardCache}
+                        onLoaded={setScorecardCache}
+                    />
+                </div>
+            ) : (
+                <div className={cn(styles.body, compact && styles.panelBody, expanded && styles.expandedBody)}>
+                    {listLoading && (
+                        <div className={styles.statusBar} role="status">
+                            <span className={styles.statusLeft}>
+                                <Loader2 size={14} className={`${styles.spinner} animate-spin`} aria-hidden />
+                                正在載入分析記錄…
+                            </span>
                         </div>
-                        {listError && (
-                            <div className={styles.errorActions}>
-                                <Button
-                                    size="compact"
-                                    variant="outline"
-                                    onClick={() => setReloadTick((t) => t + 1)}
-                                >
-                                    重試
-                                </Button>
+                    )}
+
+                    {(listError || actionError) && (
+                        <div className={styles.errorBox} role="alert">
+                            <div className={styles.statusLeft}>
+                                <AlertTriangle size={14} aria-hidden />
+                                <span>{listError || actionError}</span>
                             </div>
-                        )}
-                    </div>
-                )}
-
-                {!listLoading && !listError && items.length === 0 && (
-                    <div className={styles.emptyWrap}>
-                        <div className={styles.emptyText}>
-                            {hasFilters
-                                ? '找不到符合篩選條件的分析記錄。'
-                                : '尚無分析記錄。在「即時分析」執行分析後會自動記錄於此。'}
-                        </div>
-                    </div>
-                )}
-
-                {items.length > 0 && (
-                    <div className={styles.historyList} data-testid="chart-ai-history-list">
-                        {items.map((item) => {
-                            const tone: 'bull' | 'bear' | 'neutral' =
-                                item.bias === 'bullish' ? 'bull' : item.bias === 'bearish' ? 'bear' : 'neutral';
-                            const previewText = stripInlineMarkdown(item.summary?.direction?.split('\n')[0] || '')
-                                || (item.has_analysis ? '含詳細文字分析（點擊檢視）' : '無文字摘要');
-                            const isConfirming = confirmDeleteId === item.id;
-                            const isBusy = busyId === item.id;
-
-                            return (
-                                <div
-                                    key={item.id}
-                                    className={styles.historyCard}
-                                    data-testid="chart-ai-history-item"
-                                >
-                                    <button
-                                        type="button"
-                                        className={styles.historyCardMain}
-                                        onClick={() => onSelectRecordId(item.id)}
+                            {listError && (
+                                <div className={styles.errorActions}>
+                                    <Button
+                                        size="compact"
+                                        variant="outline"
+                                        onClick={() => setReloadTick((t) => t + 1)}
                                     >
-                                        <div className={styles.historyCardTop}>
-                                            <span className={styles.briefDot[tone]} aria-hidden />
-                                            <span className={styles.historySymbol}>
-                                                {item.symbol}{item.name ? ` ${item.name}` : ''}
-                                            </span>
-                                            <span className={styles.contextBadge}>
-                                                {item.interval} · {item.session_mode === 'day' ? '僅日盤' : '全盤'}
-                                            </span>
-                                            <span className={styles.contextBadge}>
-                                                {getChartAiFocusLabel(item.focus)}
-                                            </span>
-                                            {item.has_screenshot && (
-                                                <span className={styles.historyIconTag} title="含圖表截圖">
-                                                    <ImageIcon size={11} aria-hidden />
-                                                </span>
-                                            )}
-                                            {item.fib_retracement && (
-                                                <span className={styles.historyIconTag} title="含費波那契建議">
-                                                    <ChartNoAxesGantt size={11} aria-hidden />
-                                                </span>
-                                            )}
-                                            <span className={styles.historyTime}>
-                                                {formatRecordTimestamp(item.created_at)}
-                                            </span>
-                                        </div>
-                                        <div className={styles.historySummary}>{previewText}</div>
-                                        {item.note.trim() && (
-                                            <div className={styles.historyNotePreview}>
-                                                備註：{item.note.trim()}
-                                            </div>
-                                        )}
-                                    </button>
+                                        重試
+                                    </Button>
+                                </div>
+                            )}
+                        </div>
+                    )}
 
-                                    <div className={styles.historyCardActions}>
-                                        <Button
-                                            size="compact-icon"
-                                            variant="outline"
-                                            className={cn(
-                                                styles.closeBtn,
-                                                item.pinned && styles.starBtnActive,
-                                            )}
-                                            aria-pressed={item.pinned}
-                                            aria-label={item.pinned ? '取消星標' : '加入星標'}
-                                            title={item.pinned ? '取消星標' : '加入星標'}
-                                            disabled={isBusy}
-                                            onClick={() => void handleTogglePin(item)}
+                    {!listLoading && !listError && items.length === 0 && (
+                        <div className={styles.emptyWrap}>
+                            <div className={styles.emptyText}>
+                                {hasFilters
+                                    ? '找不到符合篩選條件的分析記錄。'
+                                    : '尚無分析記錄。在「即時分析」執行分析後會自動記錄於此。'}
+                            </div>
+                        </div>
+                    )}
+
+                    {items.length > 0 && (
+                        <div className={styles.historyList} data-testid="chart-ai-history-list">
+                            {items.map((item) => {
+                                const tone: 'bull' | 'bear' | 'neutral' =
+                                    item.bias === 'bullish' ? 'bull' : item.bias === 'bearish' ? 'bear' : 'neutral';
+                                const previewText = stripInlineMarkdown(item.summary?.direction?.split('\n')[0] || '')
+                                    || (item.has_analysis ? '含詳細文字分析（點擊檢視）' : '無文字摘要');
+                                const isConfirming = confirmDeleteId === item.id;
+                                const isBusy = busyId === item.id;
+
+                                return (
+                                    <div
+                                        key={item.id}
+                                        className={styles.historyCard}
+                                        data-testid="chart-ai-history-item"
+                                    >
+                                        <button
+                                            type="button"
+                                            className={styles.historyCardMain}
+                                            onClick={() => onSelectRecordId(item.id)}
                                         >
-                                            <Star
-                                                size={12}
-                                                fill={item.pinned ? 'currentColor' : 'none'}
-                                                aria-hidden
-                                            />
-                                        </Button>
+                                            <div className={styles.historyCardTop}>
+                                                <span className={styles.briefDot[tone]} aria-hidden />
+                                                <span className={styles.historySymbol}>
+                                                    {item.symbol}{item.name ? ` ${item.name}` : ''}
+                                                </span>
+                                                <span className={styles.contextBadge}>
+                                                    {item.interval} · {item.session_mode === 'day' ? '僅日盤' : '全盤'}
+                                                </span>
+                                                <span className={styles.contextBadge}>
+                                                    {getChartAiFocusLabel(item.focus)}
+                                                </span>
+                                                {item.has_screenshot && (
+                                                    <span className={styles.historyIconTag} title="含圖表截圖">
+                                                        <ImageIcon size={11} aria-hidden />
+                                                    </span>
+                                                )}
+                                                {item.fib_retracement && (
+                                                    <span className={styles.historyIconTag} title="含費波那契建議">
+                                                        <ChartNoAxesGantt size={11} aria-hidden />
+                                                    </span>
+                                                )}
+                                                <span className={styles.historyTime}>
+                                                    {formatRecordTimestamp(item.created_at)}
+                                                </span>
+                                            </div>
+                                            <div className={styles.historySummary}>{previewText}</div>
+                                            {item.note.trim() && (
+                                                <div className={styles.historyNotePreview}>
+                                                    備註：{item.note.trim()}
+                                                </div>
+                                            )}
+                                        </button>
 
-                                        {isConfirming ? (
-                                            <>
-                                                <Button
-                                                    size="compact"
-                                                    variant="destructive"
-                                                    disabled={isBusy}
-                                                    onClick={() => void handleDelete(item.id, false)}
-                                                >
-                                                    確認刪除
-                                                </Button>
-                                                <Button
-                                                    size="compact"
-                                                    variant="ghost"
-                                                    disabled={isBusy}
-                                                    onClick={() => setConfirmDeleteId(null)}
-                                                >
-                                                    取消
-                                                </Button>
-                                            </>
-                                        ) : (
+                                        <div className={styles.historyCardActions}>
                                             <Button
                                                 size="compact-icon"
-                                                variant="ghost"
-                                                className={styles.closeBtn}
-                                                aria-label={`刪除 ${item.symbol} 記錄`}
-                                                title="刪除記錄"
+                                                variant="outline"
+                                                className={cn(
+                                                    styles.closeBtn,
+                                                    item.pinned && styles.starBtnActive,
+                                                )}
+                                                aria-pressed={item.pinned}
+                                                aria-label={item.pinned ? '取消星標' : '加入星標'}
+                                                title={item.pinned ? '取消星標' : '加入星標'}
                                                 disabled={isBusy}
-                                                onClick={() => setConfirmDeleteId(item.id)}
+                                                onClick={() => void handleTogglePin(item)}
                                             >
-                                                <Trash2 size={12} aria-hidden />
+                                                <Star
+                                                    size={12}
+                                                    fill={item.pinned ? 'currentColor' : 'none'}
+                                                    aria-hidden
+                                                />
                                             </Button>
-                                        )}
+
+                                            {isConfirming ? (
+                                                <>
+                                                    <Button
+                                                        size="compact"
+                                                        variant="destructive"
+                                                        disabled={isBusy}
+                                                        onClick={() => void handleDelete(item.id, false)}
+                                                    >
+                                                        確認刪除
+                                                    </Button>
+                                                    <Button
+                                                        size="compact"
+                                                        variant="ghost"
+                                                        disabled={isBusy}
+                                                        onClick={() => setConfirmDeleteId(null)}
+                                                    >
+                                                        取消
+                                                    </Button>
+                                                </>
+                                            ) : (
+                                                <Button
+                                                    size="compact-icon"
+                                                    variant="ghost"
+                                                    className={styles.closeBtn}
+                                                    aria-label={`刪除 ${item.symbol} 記錄`}
+                                                    title="刪除記錄"
+                                                    disabled={isBusy}
+                                                    onClick={() => setConfirmDeleteId(item.id)}
+                                                >
+                                                    <Trash2 size={12} aria-hidden />
+                                                </Button>
+                                            )}
+                                        </div>
                                     </div>
+                                );
+                            })}
+                            {listTotal > items.length && (
+                                <div className={styles.emptyText}>
+                                    顯示最新 {items.length} / {listTotal} 筆記錄
                                 </div>
-                            );
-                        })}
-                        {listTotal > items.length && (
-                            <div className={styles.emptyText}>
-                                顯示最新 {items.length} / {listTotal} 筆記錄
-                            </div>
-                        )}
-                    </div>
-                )}
-            </div>
+                            )}
+                        </div>
+                    )}
+                </div>
+            )}
         </>
     );
 }

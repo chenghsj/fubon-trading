@@ -43,6 +43,7 @@ from .agent_cli_auth import AgentCliAuth, AgentCliError, AgentCliOptions, AgentC
 from .ai_key_settings import AiKeySettings, GeminiKeyDelete, GeminiKeySave
 from .keychain import KeychainError
 from .chart_analysis import ChartAnalysisError, ChartAnalysisRequest, ChartAnalyzer
+from .chart_analysis_outcomes import ChartAnalysisScorecard
 from .chart_analysis_store import ChartAnalysisRecordCreate, ChartAnalysisRecordUpdate, ChartAnalysisStore
 from .trade_review import (
     DailyTradeSummaryRequest,
@@ -153,6 +154,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         'anthropic_api': ai_key_stores['anthropic'].read_key,
     })
     analysis_store = chart_analysis_store or ChartAnalysisStore(research)
+    scorecard = ChartAnalysisScorecard(analysis_store, broker.outcome_candles)
     reviewer = trade_reviewer or TradeReviewService(broker, analyzer, TradeReviewStore(research))
 
     @asynccontextmanager
@@ -799,6 +801,11 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
             limit=limit,
             offset=offset,
         )
+
+    @app.get('/api/v1/ai/chart-analysis-scorecard')
+    async def ai_chart_analysis_scorecard(symbol: str | None = None, limit: int = 300):
+        # Reads market data for analyses not yet graded; finished grades come from the store.
+        return await asyncio.to_thread(scorecard.build, symbol=symbol, limit=limit)
 
     @app.post('/api/v1/ai/chart-analyses')
     async def create_ai_chart_analysis(body: ChartAnalysisRecordCreate):
