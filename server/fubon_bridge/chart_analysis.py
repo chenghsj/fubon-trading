@@ -763,13 +763,26 @@ def _divergence_section(
         at = offset + idx
         return series[at] if at >= warmup else None
 
-    def leg_volume(pos: int) -> float | None:
-        """Average volume from the previous pivot (exclusive) up to this one."""
+    intraday = bool(_INTRADAY_INTERVAL_RE.fullmatch(interval))
+
+    def leg_bars(pos: int) -> list[ChartCandle]:
+        """Bars from the previous pivot (exclusive) up to this one."""
         _, idx, _ = pivots[pos]
         start = pivots[pos - 1][1] + 1 if pos > 0 else max(0, idx - 10)
-        vols = [b.volume for b in closed_bars[start: idx + 1]]
+        return closed_bars[start: idx + 1]
+
+    def leg_volume(pos: int) -> float | None:
+        vols = [b.volume for b in leg_bars(pos)]
         avg = sum(vols) / len(vols) if vols else 0.0
         return avg if avg > 0 else None
+
+    def leg_session(pos: int) -> str | None:
+        """Futures trade a day and a night session with very different volume; None if a leg spans both."""
+        if not intraday:
+            return "all"
+        # Intraday bars are labelled by their close time: day-session bars close 08:46–13:45.
+        sessions = {"day" if 525 < (b.time % 86400) // 60 <= 825 else "night" for b in leg_bars(pos)}
+        return sessions.pop() if len(sessions) == 1 else None
 
     def side_lines(kind: Literal["H", "L"]) -> list[str]:
         name = "高點" if kind == "H" else "低點"
@@ -786,6 +799,7 @@ def _divergence_section(
                 "dif": reading(dif, idx, MACD_WARMUP),
                 "hist": reading(hist, idx, MACD_WARMUP),
                 "vol": leg_volume(pos),
+                "session": leg_session(pos),
                 "open": provisional and pos == len(pivots) - 1,
             })
 
@@ -817,13 +831,20 @@ def _divergence_section(
                 missing.append(shown)
             elif (b < a) if kind == "H" else (b > a):
                 found.append(f"{shown} {label}（{move}、{shown} {'未創高' if kind == 'H' else '未創低'}）")
-        if first["vol"] is not None and last["vol"] is not None and last["vol"] < first["vol"]:
+        same_session = first["session"] is not None and first["session"] == last["session"]
+        if first["vol"] is None or last["vol"] is None:
+            missing.append("量能")
+        elif not same_session:
+            pass
+        elif last["vol"] < first["vol"]:
             found.append(
                 "量價背離（價創高、推升段均量較低）" if kind == "H" else "量價背離（價創低、下殺段均量較低，賣壓減輕）"
             )
         verdict = "；".join(found) if found else "無背離"
         if missing:
             verdict += f"（{'、'.join(missing)} 資料不足，未判斷）"
+        if first["vol"] is not None and last["vol"] is not None and not same_session:
+            verdict += "（兩段分屬日盤與夜盤，量能不可比較，未判斷量價背離）"
         if found and last["open"]:
             verdict += "。最後一個轉折點尚未確認，背離可能隨新高／新低消失"
         return [*lines, f"  - 判定：{verdict}"]

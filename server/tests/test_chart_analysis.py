@@ -2561,8 +2561,13 @@ def _divergence_candles(
     first_push: list[float] = _SHARP_PUSH,
     first_volume: float = 3000.0,
     push_volume: float = 1200.0,
+    start: int | None = None,
 ) -> list[ChartCandle]:
-    """A push to a high, a pullback, a second push (offsets from the pullback low), then a drop."""
+    """A push to a high, a pullback, a second push (offsets from the pullback low), then a drop.
+
+    By default every bar falls in one night session (15:05 to 02:50), so volumes compare.
+    """
+    start = _wall(2025, 12, 14, 15, 0) if start is None else start
     closes = [100 + (i % 2) * 0.5 for i in range(80)] + first_push
     closes += [first_push[-1] - 1.5 * i for i in range(1, 11)]
     base = closes[-1]
@@ -2574,7 +2579,7 @@ def _divergence_candles(
     )
     return [
         ChartCandle(
-            time=1765674000 + i * 300,
+            time=start + (i + 1) * 300,
             open=closes[i - 1] if i else c,
             high=max(closes[i - 1] if i else c, c) + 2,
             low=min(closes[i - 1] if i else c, c) - 2,
@@ -2658,6 +2663,23 @@ def test_divergence_leaves_out_the_unclosed_bar():
     assert "最新一根尚未收完，不列入" in text
     assert "158.37" not in text and "157.29" not in text
     assert "RSI 頂背離" in _verdict(text, "高點")
+
+
+def test_volume_is_not_compared_across_day_and_night_sessions():
+    slow_push = [0.8 * i for i in range(1, 22)]
+    # The first push closes 12:00–13:35 in the day session, the second from 14:30 on, after it.
+    crossing = _divergence_candles(slow_push, start=_wall(2025, 12, 15, 5, 20))
+    verdict = _verdict(_divergence_text(crossing), "高點")
+    assert "RSI 頂背離" in verdict
+    assert "量價背離（" not in verdict
+    assert "兩段分屬日盤與夜盤，量能不可比較" in verdict
+
+    # A daily chart has no sessions to tell apart, whatever the bar times look like.
+    daily = _divergence_candles(slow_push, start=_wall(2025, 12, 15, 5, 20))
+    csv_bars = daily[-chart_analysis.CSV_MAX_BARS:]
+    atr = chart_analysis._compute_stats(csv_bars, "1D")["atr14"]
+    daily_text = chart_analysis._divergence_section(daily, csv_bars, csv_bars, atr, "1D", False)
+    assert "量價背離（價創高、推升段均量較低）" in _verdict(daily_text, "高點")
 
 
 def test_prompt_carries_divergence_check_and_rule():
