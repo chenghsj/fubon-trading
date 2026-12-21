@@ -105,9 +105,17 @@ export function ChartAiMtfOverview({ sources, activeSource, cachedByKey, now: no
 
     if (rows.length < 2) return null;
 
-    // 圖已切走、結果又已過時的週期不拿來下結論，只留在表格裡供參考
-    const verdict = mtfVerdict(rows.filter((r) => !(r.stale && cachedById.has(r.sourceId))));
+    // 結果可能過時的週期只留在表格裡供參考，不拿來下結論
+    const verdict = mtfVerdict(rows);
     const showSession = new Set(rows.map((r) => r.sessionMode)).size > 1;
+    const rowLabel = (row: MtfRow) => `${row.interval}${showSession && row.sessionMode === 'day' ? ' 日' : ''}`;
+    const staleLabels = rows.filter((r) => r.summary && r.stale).map(rowLabel).join('／');
+    // 分析過兩個以上週期、卻有過時的被排除時，說明結論少了誰或為何沒有結論
+    const staleNote = staleLabels && rows.filter((r) => r.summary).length >= 2
+        ? verdict
+            ? `未列入可能過時的 ${staleLabels}`
+            : `${staleLabels} 的結果可能過時，重新分析後才有結論`
+        : '';
     const applyLevels = (row: MtfRow, levels: Parameters<NonNullable<ChartAiSource['setAiLevels']>>[0]): boolean | undefined => {
         const open = sourceById.get(row.sourceId);
         if (open) return open.setAiLevels?.(levels);
@@ -178,7 +186,7 @@ export function ChartAiMtfOverview({ sources, activeSource, cachedByKey, now: no
                                 >
                                     <span className={styles.interval}>
                                         {active && <span className={styles.activeMark} aria-hidden>›</span>}
-                                        {row.interval}{showSession && row.sessionMode === 'day' ? ' 日' : ''}
+                                        {rowLabel(row)}
                                     </span>
                                     <span className={styles.chip[bias ?? 'none']}>{bias ? biasText[bias] : '—'}</span>
                                     {row.summary
@@ -210,6 +218,7 @@ export function ChartAiMtfOverview({ sources, activeSource, cachedByKey, now: no
                         })}
                     </div>
                     {verdict && <div className={styles.verdict} data-testid="chart-ai-mtf-verdict">→ {verdict}</div>}
+                    {staleNote && <div className={styles.staleNote} data-testid="chart-ai-mtf-stale-note">{staleNote}</div>}
                     {message && <div className={styles.message} role="status">{message}</div>}
                 </>
             )}

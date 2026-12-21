@@ -66,9 +66,12 @@ export function buildMtfRows(inputs: readonly MtfRowInput[], now: number = Date.
 
 export const biasText: Record<MtfBias, string> = { bullish: '偏多', bearish: '偏空', neutral: '中性' };
 
-/** 依「大週期定方向、小週期只找位置與進場」的規則給一行結論；分析過的週期不到兩個時回傳 null。 */
+/**
+ * 依「大週期定方向、小週期只找位置與進場」的規則給一行結論。
+ * 可能過時的週期不列入（不論圖還開著或已切走）；未過時的分析不到兩個時回傳 null。
+ */
 export function mtfVerdict(rows: readonly MtfRow[]): string | null {
-    const analyzed = rows.filter((r) => r.summary);
+    const analyzed = rows.filter((r) => r.summary && !r.stale);
     if (analyzed.length < 2) return null;
     const [top, ...rest] = analyzed;
     const bigBias = top!.summary!.bias;

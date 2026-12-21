@@ -82,6 +82,12 @@ describe('mtfVerdict', () => {
     it('大週期中性', () => {
         expect(verdict(input('4h', 'neutral'), input('3m', 'bullish'))).toContain('無明確方向');
     });
+    it('可能過時的週期不列入：大方向改由未過時的最大週期決定', () => {
+        const old = new Date(NOW - 9 * 3600_000).toISOString();
+        expect(verdict(input('4h', 'bearish', { generatedAt: old }), input('15m', 'bullish'), input('3m', 'bullish')))
+            .toBe('各週期同向偏多：可順勢操作，進場看最小週期收盤確認');
+        expect(verdict(input('4h', 'bearish', { generatedAt: old }), input('3m', 'bullish'))).toBeNull();
+    });
 });
 
 describe('plainLine', () => {
