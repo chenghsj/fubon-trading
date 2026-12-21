@@ -254,6 +254,19 @@ def test_build_chart_prompt_output_shape_follows_focus(focus, present, absent):
         assert text not in spec
 
 
+@pytest.mark.parametrize("focus", ["overview", "entry_exit", "structure", "risk"])
+def test_build_chart_prompt_does_not_ask_for_divergence(focus):
+    # Backtested on day-session minute bars, divergence calls did no better than a coin flip,
+    # and worse while the last swing was unconfirmed, so no focus asks the model for them.
+    req = ChartAnalysisRequest(
+        symbol="TMF", interval="15m", focus=focus,
+        candles=[ChartCandle.model_validate(c) for c in _sample_candles(25)],
+    )
+    system, user = build_chart_prompt(req)
+    assert "背離" not in system
+    assert "背離" not in user
+
+
 def test_build_chart_prompt_includes_stats_indicators_drawings_and_instructions():
     candles = [ChartCandle.model_validate(c) for c in _sample_candles(25)]
     req = ChartAnalysisRequest(
