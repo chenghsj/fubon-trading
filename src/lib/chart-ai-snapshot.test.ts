@@ -24,7 +24,7 @@ function makeBars(count: number): Candle[] {
 
 describe('chart-ai-snapshot', () => {
     it('slices visible logical range expanding toward 120 optimal context bars and filters indicators/drawings', () => {
-        const bars = makeBars(80);
+        const bars = makeBars(70);
         const chart = {
             timeScale: () => ({
                 getVisibleLogicalRange: () => ({ from: 50, to: 69 }),
@@ -125,6 +125,79 @@ describe('chart-ai-snapshot', () => {
         expect(payload.quote?.buy_price).toBe(1070);
         expect(payload.quote?.sell_price).toBe(1071);
         expect(payload.custom_prompt).toBe('觀察壓力位');
+        // 畫面最右邊就是最新一根：照常送即時報價
+        expect(payload.historical_view).toBeUndefined();
+    });
+
+    it('sends a scrolled-back chart as a past segment: no live quote, higher timeframes cut at the last visible bar', () => {
+        // 5m bars labelled by their close, 01:05 onward
+        const bars = makeBars(120).map((b) => ({ ...b, time: b.time + 300 }));
+        const cache = new Map<number, MinuteHistory>([
+            [5, { resolution: 5, days: 5, includePreviousNight: false, raw: bars }],
+        ]);
+        const build = (to: number) => buildChartAnalysisPayload({
+            contract: { code: 'TXFR1', security_type: 'FUT', exchange: 'TAIFEX', target_code: 'TXFL6' },
+            interval: '5m',
+            sessionMode: 'all',
+            bars,
+            chart: {
+                timeScale: () => ({ getVisibleLogicalRange: () => ({ from: to - 30, to }) }),
+            } as unknown as IChartApi,
+            instances: [],
+            tfMinutes: 5,
+            drawings: [],
+            historyCache: cache,
+            quote: {
+                tick: {
+                    code: 'TXFR1', date: '2026-12-14', time: '11:00:00', open: '1000', high: '1124', low: '997',
+                    close: '1121', price_chg: '21', pct_chg: '2.0', volume: 1, total_volume: 1, tick_type: 1,
+                },
+                lastDir: 1,
+                seq: 1,
+                flashSeq: 1,
+            },
+            provider: 'agy',
+            focus: 'overview',
+        });
+
+        const past = build(69);
+        const cutoff = bars[69]!.time;
+        expect(past.historical_view).toBe(true);
+        expect(past.quote).toBeUndefined();
+        expect(past.candles.at(-1)!.time).toBe(cutoff);
+        expect(past.higher_timeframes!.map((item) => item.interval)).toEqual(['15m', '60m']);
+        for (const htf of past.higher_timeframes!) {
+            // 沒有任何一根高時框 K 棒含有畫面之後的價格
+            expect(Math.max(...htf.candles.map((c) => c.high))).toBeLessThanOrEqual(bars[69]!.high);
+            expect(htf.candles.at(-1)!.close).toBe(bars[69]!.close);
+        }
+
+        const latest = build(119);
+        expect(latest.historical_view).toBeUndefined();
+        expect(latest.quote?.close).toBe(1121);
+        expect(latest.higher_timeframes![1]!.candles.at(-1)!.close).toBe(bars[119]!.close);
+    });
+
+    it('tells the server when a daily bar stops changing, unless the chart builds calendar-day bars', () => {
+        const build = (securityType: 'STK' | 'FUT', sessionType?: 'STK' | 'FUT') => buildChartAnalysisPayload({
+            contract: { code: 'X', security_type: securityType, exchange: 'TSE', target_code: null },
+            interval: '1D',
+            sessionMode: 'all',
+            bars: makeBars(30),
+            chart: null,
+            instances: [],
+            tfMinutes: 1440,
+            drawings: [],
+            sessionType,
+            provider: 'agy',
+            focus: 'overview',
+        });
+
+        // 收盤後留 4 分鐘給收盤定盤（指數定盤 13:31–33 才印）
+        expect(build('STK', 'STK').session_close_minute).toBe(13 * 60 + 34);
+        expect(build('FUT', 'FUT').session_close_minute).toBe(13 * 60 + 49);
+        // 日盤較長的期貨沒有盤別，日 K 照日曆日，到午夜才定案
+        expect(build('FUT').session_close_minute).toBeUndefined();
     });
 
     it('falls back to tail 120 candles when logical range is unavailable', () => {

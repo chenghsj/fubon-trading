@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 import uuid
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
@@ -67,6 +67,43 @@ class AutoHeartbeat(BaseModel):
     run_id: str
     entries_allowed: bool
     execution_allowed: bool
+
+
+class ClientGone(Exception):
+    """The caller hung up before the answer was ready."""
+
+
+async def unless_client_gone(request: Request, work):
+    """Run an AI call, and cancel it once the caller hangs up.
+
+    Nobody is left to read the answer, yet the call would still spend quota, hold an engine slot
+    and save a record. The server does not cancel a handler on disconnect by itself, and
+    `request.is_disconnected()` never reports one behind the HTTP middleware, so wait on the
+    request's own receive channel: with the body already read, a disconnect is all it can deliver.
+    """
+    task = asyncio.ensure_future(work)
+    hangup = asyncio.ensure_future(request.receive())
+    try:
+        while True:
+            await asyncio.wait({task, hangup}, return_when=asyncio.FIRST_COMPLETED)
+            if task.done():
+                return task.result()
+            if hangup.exception() is not None:
+                # The channel broke without saying the caller left: finish the work unwatched.
+                return await task
+            if hangup.result().get("type") == "http.disconnect":
+                break
+            hangup = asyncio.ensure_future(request.receive())
+    except BaseException:
+        task.cancel()
+        raise
+    finally:
+        if hangup.done() and not hangup.cancelled():
+            hangup.exception()  # mark it read, or the loop logs an unretrieved error
+        hangup.cancel()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    raise ClientGone()
 
 
 def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=None, passkey_store=None, public_origin=None, research_store=None, automation_factory=None, mode_store=None, on_restart=None, credential_store=None, ai_key_store=None, watchlist_store=None, chart_analyzer=None, chart_analysis_store=None, trade_reviewer=None, agent_cli_auth=None):
@@ -280,6 +317,10 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     @app.exception_handler(ChartAnalysisError)
     async def chart_analysis_failed(_, error):
         return JSONResponse({'detail': error.detail}, status_code=error.status_code)
+
+    @app.exception_handler(ClientGone)
+    async def client_gone(_, error):
+        return Response(status_code=499)
 
     @app.exception_handler(TradeReviewError)
     async def trade_review_failed(_, error):
@@ -720,8 +761,8 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         return await analyzer.list_providers()
 
     @app.post('/api/v1/ai/chart-analysis')
-    async def ai_chart_analysis(body: ChartAnalysisRequest):
-        result = await analyzer.analyze(body)
+    async def ai_chart_analysis(body: ChartAnalysisRequest, request: Request):
+        result = await unless_client_gone(request, analyzer.analyze(body))
         if body.save:
             try:
                 saved = await asyncio.to_thread(analysis_store.save_from_exchange, body, result)
@@ -793,16 +834,16 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         return await asyncio.to_thread(reviewer.daily_summary, body)
 
     @app.post('/api/v1/ai/trade-review')
-    async def ai_trade_review(body: TradeReviewRequest):
-        return await reviewer.analyze(body)
+    async def ai_trade_review(body: TradeReviewRequest, request: Request):
+        return await unless_client_gone(request, reviewer.analyze(body))
 
     @app.get('/api/v1/ai/trade-reviews')
     def ai_trade_reviews(limit: int = 20):
         return reviewer.list_reviews(limit)
 
     @app.post('/api/v1/ai/trade-reviews/{review_id}/ask')
-    async def ask_ai_trade_review(review_id: str, body: TradeReviewFollowUpRequest):
-        return await reviewer.follow_up(review_id, body)
+    async def ask_ai_trade_review(review_id: str, body: TradeReviewFollowUpRequest, request: Request):
+        return await unless_client_gone(request, reviewer.follow_up(review_id, body))
 
     @app.delete('/api/v1/ai/trade-reviews/{review_id}')
     def delete_ai_trade_review(review_id: str):
