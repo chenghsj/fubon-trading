@@ -303,6 +303,9 @@ export function CandleChart({
     const loadedKeyRef = useRef('');
     // 圖上目前畫的是哪一組（商品|週期|僅日盤）— 換組時同步清圖
     const drawnRef = useRef({ source: '', minutes: 0 });
+    // 換商品／換圖後還沒把兩軸對到新資料。載入途中可能重跑（合約物件更新、補抓），
+    // 所以要跨次記住，直到第一次載入有結果（含空的、失敗）為止
+    const fitPendingRef = useRef(false);
     // A second switch can happen while a cold fetch has cleared the series.
     const pendingViewRef = useRef<{
         span: number;
@@ -931,6 +934,12 @@ export function CandleChart({
         // 同組手動更新／斷層補抓保留原圖。
         if (!sameView) {
             drawnRef.current = { source, minutes: tf.minutes };
+            fitPendingRef.current = !viewport;
+            // 上一檔手動縮放的價格範圍立刻放掉：歷史載入失敗時只有 live K 棒，也要看得到
+            if (!viewport) {
+                candleSeriesRef.current?.priceScale().applyOptions({ autoScale: true });
+                syncPriceAutoRef.current();
+            }
             crosshairParamRef.current = null;
             if (!reusable) {
                 candleSeriesRef.current?.setData([]);
@@ -943,6 +952,14 @@ export function CandleChart({
         setLoading(!reusable);
         setHistoryError(false);
         setHistoryPaging({ busy: false, error: false, exhausted: false });
+        const fitAxes = () => {
+            if (!fitPendingRef.current) return;
+            fitPendingRef.current = false;
+            // Avoid an animation that can keep running into a later switch.
+            chartRef.current?.timeScale().scrollToPosition(0, false);
+            candleSeriesRef.current?.priceScale().applyOptions({ autoScale: true });
+            syncPriceAutoRef.current();
+        };
         const clearSeries = () => {
             // the series must never keep a stale timeframe's data — a later
             // tick bucketed for the new timeframe would be "older" than the
@@ -1032,6 +1049,8 @@ export function CandleChart({
             loadedKeyRef.current = loadKey;
             loadMoreRef.current = loadMore;
             if (!bars.length) {
+                // 之後由較舊分頁或 live K 棒補上，那時不得再動使用者調過的視圖
+                fitAxes();
                 setEmpty(true);
                 return;
             }
@@ -1061,11 +1080,8 @@ export function CandleChart({
                 timeScale?.setVisibleLogicalRange({ from: to - viewport.span, to });
                 if (viewport.prices && !priceScaleLogRef.current) priceScale?.setVisibleRange(viewport.prices);
                 syncPriceAutoRef.current();
-            } else if (!sameView) {
-                // Avoid an animation that can keep running into a later switch.
-                timeScale?.scrollToPosition(0, false);
-                priceScale?.applyOptions({ autoScale: true });
-                syncPriceAutoRef.current();
+            } else {
+                fitAxes();
             }
         };
         if (reusable) {
@@ -1112,6 +1128,7 @@ export function CandleChart({
                         showHistory();
                     } else {
                         clearSeries();
+                        fitAxes();
                         setEmpty(true);
                     }
                     setHistoryError(true);

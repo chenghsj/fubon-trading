@@ -13,6 +13,7 @@ const artifacts = temporary;
 const port = 6192, origin = `http://localhost:${port}`;
 const baseline = process.argv.includes('--baseline');
 const indicatorScale = process.argv.includes('--indicator-scale');
+const symbolSwitch = process.argv.includes('--symbol-switch');
 const requests = [], blocked = [], errors = [], results = [];
 let browser, vite, logs = '';
 const history = { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [] };
@@ -137,7 +138,50 @@ async function indicatorScaleChecks(page, width, name, mode) {
     }
 }
 
+// 手動縮放低價股後換到高價商品，歷史回來前合約物件又換一份：K 棒必須在畫面內
+async function symbolSwitchChecks(page, holds) {
+    await page.evaluate(() => {
+        const scale = window.__qaCharts.at(-1).panes()[0].getSeries()[0].priceScale();
+        scale.setAutoScale(false); scale.setVisibleRange({ from: 575, to: 825 });
+    });
+    holds.enabled = true;
+    await page.evaluate(() => window.__qaShow('8888'));
+    await expect.poll(() => holds.pending.length).toBeGreaterThan(0);
+    await page.evaluate(() => window.__qaShow('8888'));
+    await frames(page);
+    holds.enabled = false;
+    for (const release of holds.pending.splice(0)) release();
+    await expect.poll(() => page.evaluate(() => window.__qaCharts.at(-1).panes()[0].getSeries()[0].data().length)).toBe(360);
+    await frames(page);
+    const geometry = await measure(page);
+    results.push({ name: 'symbol-switch', ...geometry });
+    await page.screenshot({ path: path.join(artifacts, 'symbol-switch.png'), animations: 'disabled' });
+    expect(geometry.fraction).toBeGreaterThan(0.5);
+    expect(geometry.top).toBeGreaterThanOrEqual(-1); expect(geometry.bottom).toBeLessThanOrEqual(geometry.height + 1);
+}
+
+// 舊商品捲到很久以前再換商品，首次歷史是空的、由較舊分頁補上：要停在最新 K 棒
+async function emptyFirstChecks(page, holds) {
+    await page.evaluate(() => {
+        const chart = window.__qaCharts.at(-1), scale = chart.panes()[0].getSeries()[0].priceScale();
+        chart.timeScale().setVisibleLogicalRange({ from: 60, to: 120 });
+        scale.setAutoScale(false); scale.setVisibleRange({ from: 575, to: 825 });
+    });
+    await frames(page);
+    holds.empty = 1;
+    await page.evaluate(() => window.__qaShow('8888'));
+    await expect.poll(() => page.evaluate(() => window.__qaCharts.at(-1).panes()[0].getSeries()[0].data().length)).toBe(360);
+    await frames(page);
+    expect(holds.empty).toBe(0);
+    const geometry = await measure(page);
+    results.push({ name: 'symbol-switch-empty-first', ...geometry });
+    await page.screenshot({ path: path.join(artifacts, 'symbol-switch-empty-first.png'), animations: 'disabled' });
+    expect(geometry.fraction).toBeGreaterThan(0.5);
+    expect(geometry.visibleLogical.to).toBeGreaterThanOrEqual(358);
+}
+
 async function runCase(name, instances, width, mode = 'dark') {
+    const holds = { enabled: false, empty: 0, pending: [] };
     const context = await browser.newContext({ viewport: { width, height: 920 }, serviceWorkers: 'block' });
     await context.addInitScript(() => {
         window.__qaCharts = [];
@@ -151,7 +195,11 @@ async function runCase(name, instances, width, mode = 'dark') {
         if (/^\/api(?:\/|$)/.test(u.pathname)) {
             requests.push({ name, width, method: req.method(), path: u.pathname });
             let body;
-            if (u.pathname.endsWith('/kbars')) body = history;
+            if (holds.enabled && u.pathname.endsWith('/kbars')) await new Promise(resolve => holds.pending.push(resolve));
+            if (u.pathname.endsWith('/kbars')) {
+                body = history;
+                if (holds.empty) { holds.empty--; body = Object.fromEntries(Object.keys(history).map(key => [key, []])); }
+            }
             else if (u.pathname.endsWith('/info')) body = { broker: 'fubon', mode: 'demo', connected: false, market_connected: false, native_panel_api: 1, instance_id: 'chart-qa' };
             else if (u.pathname.endsWith('/health')) body = { status: 'ok', mode: 'demo' };
             else if (u.pathname.includes('/accounts')) body = [];
@@ -175,9 +223,11 @@ async function runCase(name, instances, width, mode = 'dark') {
             const theme = await import('/src/lib/theme-store.ts'); theme.setThemeSettings({ mode, fontScale: 1 }); theme.initTheme();
             const { primeContract } = await import('/src/lib/contracts-cache.ts');
             const contract = { security_type: 'STK', exchange: 'TSE', code: '9999', region: 'TW', name: 'QA synthetic 40000', day_trade: 'Yes', reference: 40000 };
-            primeContract(contract);
+            primeContract(contract); primeContract({ ...contract, code: '8888' });
             const { CandleChart } = await import('/src/components/candle-chart.tsx');
-            createRoot(document.getElementById('root')).render(React.createElement(CandleChart, { contract, interval: '1m', showHighLow: false }));
+            const main = createRoot(document.getElementById('root'));
+            window.__qaShow = code => main.render(React.createElement(CandleChart, { contract: { ...contract, code }, interval: '1m', showHighLow: false }));
+            window.__qaShow(contract.code);
             window.__qaMountSecond = () => {
                 document.getElementById('root').style.bottom = '470px';
                 const mount = document.createElement('div'); mount.id = 'qa-second-chart';
@@ -188,6 +238,7 @@ async function runCase(name, instances, width, mode = 'dark') {
         }, { instances, mode, indicatorScale });
         await expect.poll(() => page.evaluate(() => window.__qaCharts.at(-1)?.panes()[0]?.getSeries().find(s => s.seriesType() === 'Candlestick')?.data().length)).toBe(360);
         await expect(page.locator('[data-chart-readouts="pane"]')).toHaveCount(2);
+        if (symbolSwitch) { await (name === 'symbol-switch' ? symbolSwitchChecks : emptyFirstChecks)(page, holds); return; }
         if (indicatorScale) { await indicatorScaleChecks(page, width, name, mode); return; }
         const ranges = baseline ? [['recent60', 299, 359]] : [['recent60', 299, 359], ['zoom40', 319, 359], ['pan60', 279, 339], ['older60', 160, 220]];
         for (const [view, from, to] of ranges) {
@@ -251,7 +302,11 @@ const server=await createServer({...loaded.config,plugins:[observer,...loaded.co
     const sources = ['src/components/candle-chart.tsx', 'src/lib/chart-indicators.ts', 'src/lib/indicator-defs.ts'];
     await writeFile(path.join(artifacts, 'source.json'), JSON.stringify({ head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(), hashes: Object.fromEntries(await Promise.all(sources.map(async file => [file, createHash('sha256').update(await readFile(path.join(root, file))).digest('hex')]))) }, null, 2));
     browser = await chromium.launch({ channel: 'chrome', headless: true });
-    if (indicatorScale) {
+    if (symbolSwitch) {
+        await runCase('symbol-switch', panes, 1440);
+        await runCase('symbol-switch-empty-first', [inst('sma', { period: 200 }), ...panes], 1440);
+    }
+    else if (indicatorScale) {
         const focused = [
             ['indicator-scale-ma200', [inst('sma', { period: 200 }), ...panes]],
             ['indicator-scale-overlays-and-band', [inst('sma', { period: 200 }), inst('sma', { period: 5 }), inst('boll', { period: 200, mult: 2 }), inst('custom:qa-wall'), ...panes]],
