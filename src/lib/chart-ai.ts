@@ -324,8 +324,12 @@ export interface ChartAiScorecardResponse {
     horizon_bars: number;
     /** Days before an analysis that random entries come from: for short intervals, and at most. */
     baseline_days?: [number, number];
-    /** Final grades still waiting for their random-entry baseline. */
+    /** Random entries are this many minutes either side of the analysis's own time of day. */
+    baseline_near?: number;
+    /** Final grades whose random-entry baseline the next request takes up. */
     baseline_pending?: number;
+    /** Final grades whose baseline could not be read and is tried again later. */
+    baseline_waiting?: number;
     items: ChartAiScorecardItem[];
     summary: ChartAiScorecardSummary;
     errors: string[];

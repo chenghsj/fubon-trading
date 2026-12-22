@@ -68,6 +68,8 @@ function points(gap: number): string {
 function verdictOf(base: ChartAiScorecardBase): string {
     if (base.excess_se === null) return '這些分析都在同一天進場，沒辦法估計誤差，先別下結論。';
     if (base.days < SCORECARD_MIN_DAYS) return `進場日只有 ${base.days} 天，誤差估不準，先別下結論。`;
+    // A gap past its error over a handful of trades is still mostly luck, as the hint below the table says.
+    if (base.n < SCORECARD_MIN_SAMPLE) return `有對照的只有 ${base.n} 筆，少於 ${SCORECARD_MIN_SAMPLE} 筆，先別下結論。`;
     if (Math.abs(base.excess) <= 2 * base.excess_se) return '相差不到誤差的兩倍，還分不出是判讀有用還是運氣。';
     if (base.excess < 0) return '相差超過誤差的兩倍，比隨機進場差。';
     // Random entries go both ways, so in a one-sided market any call with the trend beats them.
@@ -79,7 +81,7 @@ function BaselineNote({ base }: { base: ChartAiScorecardBase }) {
     return (
         <div className={s.note} data-testid="chart-ai-scorecard-baseline">
             {`照判讀方向有對照的 ${base.n} 筆（${base.days} 個進場日），目標率 ${formatShare(base.target, base.n)}；`}
-            {`同樣的停損與目標距離，在隨機時間、多空各進場一次是 ${formatShare(base.expected, base.n)}（平均 ${formatR(base.avg_r)}），`}
+            {`同樣的停損與目標距離，在前幾週同一時段隨機進場、多空各一次是 ${formatShare(base.expected, base.n)}（平均 ${formatR(base.avg_r)}），`}
             {`相差 ${points(base.excess)} 個百分點`}
             {base.excess_se === null ? '。' : `（誤差 ±${Math.round(base.excess_se * 100)}）。`}
             {verdictOf(base)}
@@ -97,7 +99,7 @@ function StatsTable({ caption, rows }: { caption: string; rows: StatsRowData[] }
                         <th className={s.headCell} scope="col">筆數</th>
                         <th className={s.headCell} scope="col" title="平均每筆賺賠幾個 R">平均 R</th>
                         <th className={s.headCell} scope="col" title="目標先到的比例">目標率</th>
-                        <th className={s.headCell} scope="col" title="同樣的停損與目標距離，在隨機時間、多空各進場一次的目標率">
+                        <th className={s.headCell} scope="col" title="同樣的停損與目標距離，在前幾週同一時段隨機進場、多空各一次的目標率">
                             隨機對照
                         </th>
                         <th className={s.headCell} scope="col" title="目標先到的筆數">目標</th>
@@ -143,7 +145,7 @@ function SideResult({ label, side }: { label: string; side: ChartAiOutcomeSide }
             {base && (
                 <span
                     className={s.muted}
-                    title={`同樣的停損與目標距離，在隨機時間、多空各進場，共 ${base.n} 次：目標先到 ${formatShare(base.target, base.n)}、停損先到 ${formatShare(base.stop, base.n)}、都沒到 ${formatShare(base.open, base.n)}，平均 ${formatR(base.avg_r)}`}
+                    title={`同樣的停損與目標距離，在前幾週同一時段隨機進場、多空各一次，共 ${base.n} 次：目標先到 ${formatShare(base.target, base.n)}、停損先到 ${formatShare(base.stop, base.n)}、都沒到 ${formatShare(base.open, base.n)}，平均 ${formatR(base.avg_r)}`}
                 >
                     {` 隨機對照 ${formatShare(base.target, base.n)}`}
                 </span>
@@ -255,8 +257,10 @@ export function ChartAiScorecard({
     const data = loaded && loaded.symbol === symbol ? loaded.response : null;
     const summary = data?.summary;
     const horizon = data?.horizon_bars ?? 20;
-    const [baselineDays, baselineMaxDays] = data?.baseline_days ?? [14, 45];
+    const [baselineDays, baselineMaxDays] = data?.baseline_days ?? [30, 45];
+    const baselineNear = data?.baseline_near ?? 15;
     const baselinePending = data?.baseline_pending ?? 0;
+    const baselineWaiting = data?.baseline_waiting ?? 0;
 
     return (
         <>
@@ -290,8 +294,8 @@ export function ChartAiScorecard({
                             '假設分析一完成就照該方向進場：停損用失效價，要該週期 K 棒收盤越過才出場；目標用目標價，碰到就出場。',
                             `之後 ${horizon} 根 K 棒內都沒到，就用第 ${horizon} 根的收盤計算。R 是賺賠除以進場到停損的距離。`,
                             '隨機進場平均約 0R，但行情單邊時，順勢的一邊本來就偏正，所以也分開列出做多、做空。',
-                            `「隨機對照」是把同樣的停損與目標距離（依當時的波動換算），改在分析之前 ${baselineDays} 天內（長週期最多 ${baselineMaxDays} 天）的隨機時間、多空各進場一次，目標先到的比例。`,
-                            '目標近、停損遠時這個比例本來就高，目標率要跟它比，才看得出判讀有沒有幫助。',
+                            `「隨機對照」是把同樣的停損與目標距離（依當時的波動換算），改在分析之前 ${baselineDays} 天內（長週期最多 ${baselineMaxDays} 天）、同一時段前後 ${baselineNear} 分鐘內的隨機時間，多空各進場一次，目標先到的比例。`,
+                            '目標近、停損遠時這個比例本來就高，開盤前後也比盤中高，目標率要跟它比，才看得出判讀有沒有幫助。',
                             '沒有模擬計畫裡「等回測、等收盤確認」的進場條件，也未計手續費與滑價。',
                         ].join('')}
                     </p>
@@ -309,6 +313,11 @@ export function ChartAiScorecard({
                     {baselinePending > 0 && (
                         <div className={s.intro} data-testid="chart-ai-scorecard-baseline-pending">
                             還有 {baselinePending} 筆的隨機對照沒算完，按上方的重新整理鈕會接著補上。
+                        </div>
+                    )}
+                    {baselineWaiting > 0 && (
+                        <div className={s.intro} data-testid="chart-ai-scorecard-baseline-waiting">
+                            有 {baselineWaiting} 筆的隨機對照這次沒算出來，過一陣子再開成績單會自動再試。
                         </div>
                     )}
                     {summary.favored.n < SCORECARD_MIN_SAMPLE && (

@@ -18,11 +18,14 @@ target distances, in multiples of the interval's ATR, entered long and short at
 random minutes of the weeks before the analysis and graded by the same rule.
 Both directions are entered because the days before an analysis are what it
 read: a side picked for the recent move would otherwise be held against that
-move's own luck.
+move's own luck. The minutes are taken from the same time of day as the
+analysis, because how often a walk reaches anything depends on the hour: over a
+year of day sessions the same 3m distances reached the target four to six
+points more often in the opening half hour than over the whole day.
 """
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from datetime import datetime, time, timedelta
 import logging
 import math
@@ -66,19 +69,28 @@ MAX_R = 10.0
 BASELINE_VERSION = 1
 # Calendar days before an analysis whose minutes serve as random entries. Long
 # intervals look further back, until the window holds about BASELINE_BARS of their bars.
-BASELINE_DAYS = 14
+BASELINE_DAYS = 30
 BASELINE_MAX_DAYS = 45
 BASELINE_BARS = 250
 # Minutes entered per side, each one long and short.
 BASELINE_ENTRIES = 300
 # One-minute bars walked per side at most, so long intervals enter fewer minutes.
 BASELINE_STEPS = 3_000_000
-# Fewer interval bars to enter on, or fewer entries, say too little to compare with.
-BASELINE_MIN_BARS = 100
+# Random entries come from this many minutes either side of the analysis's own time
+# since its session opened. The hour sets how often a walk reaches anything: the open
+# moves more than the ATR it inherits says, a quiet stretch less.
+BASELINE_NEAR = 15
+# Fewer sessions to enter on, or fewer entries, say too little to compare with.
+BASELINE_MIN_SESSIONS = 5
 BASELINE_MIN_ENTRIES = 30
 # Seconds after which one request starts no more baseline reads, and as many again for
 # working baselines out; the rest wait for the next one.
 BASELINE_SECONDS = 8.0
+# Minutes before a baseline that could not be read is tried again, longer each time, so
+# bars the broker keeps refusing are not asked for on every request. After
+# BASELINE_TRIES the grade simply has no baseline.
+BASELINE_RETRY_MINUTES = (1, 10, 60, 360, 1440)
+BASELINE_TRIES = 8
 ATR_BARS = 14
 
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
@@ -196,9 +208,14 @@ def _session_minutes(opened: datetime, kind: str) -> int:
     return SESSION_MINUTES[kind].get(opened.timetz().replace(tzinfo=None), 1440)
 
 
-def _bucket(at: datetime, kind: str, minutes: int) -> tuple[datetime, int]:
+def _slot(at: datetime, kind: str) -> tuple[datetime, int]:
+    """The session a bar belongs to, by its open, and the bar's minute within it."""
     opened = _session_open(at, kind)
-    elapsed = min(int((at - opened).total_seconds() // 60), _session_minutes(opened, kind) - 1)
+    return opened, min(int((at - opened).total_seconds() // 60), _session_minutes(opened, kind) - 1)
+
+
+def _bucket(at: datetime, kind: str, minutes: int) -> tuple[datetime, int]:
+    opened, elapsed = _slot(at, kind)
     return opened, elapsed // minutes
 
 
@@ -261,26 +278,21 @@ def grade_side(
     return pending | {"exit": None, "exit_time": None}
 
 
-def interval_atr(bars: list[dict], kind: str, minutes: int) -> tuple[list[float | None], list[int]]:
-    """For each one-minute bar, what was known when its interval bar began.
+def interval_atr(bars: list[dict], kind: str, minutes: int) -> list[float | None]:
+    """For each one-minute bar, the Wilder ATR of the interval bars closed when its own began.
 
-    The first list is the Wilder ATR of the interval bars closed by then, None
-    until ATR_BARS of them have; the second is how many had closed. Nothing
-    here looks ahead.
+    None until ATR_BARS of them have closed. Nothing here looks ahead.
     """
     known: float | None = None
     ranges: list[float] = []
     previous: float | None = None
     key = None
-    closed = 0
     high = low = close = 0.0
     atr: list[float | None] = []
-    count: list[int] = []
     for bar in bars:
         bucket = _bucket(bar["time"], kind, minutes)
         if bucket != key:
             if key is not None:
-                closed += 1
                 span = high - low if previous is None else max(high, previous) - min(low, previous)
                 if known is not None:
                     known = (known * (ATR_BARS - 1) + span) / ATR_BARS
@@ -294,8 +306,7 @@ def interval_atr(bars: list[dict], kind: str, minutes: int) -> tuple[list[float 
             high, low = max(high, bar["high"]), min(low, bar["low"])
         close = bar["close"]
         atr.append(known)
-        count.append(closed)
-    return atr, count
+    return atr
 
 
 def baseline_days(minutes: int, per_day: int) -> int:
@@ -306,13 +317,26 @@ def baseline_days(minutes: int, per_day: int) -> int:
 
 def baseline_frame(bars: list[dict], kind: str, minutes: int, now: datetime) -> dict:
     """The bars of one contract with what every random entry on them needs."""
-    atr, closed = interval_atr(bars, kind, minutes)
+    atr = interval_atr(bars, kind, minutes)
+    opened: list[datetime] = []
+    minute: list[int] = []
+    slots: dict[tuple[time, int], list[int]] = {}
+    for index, bar in enumerate(bars):
+        session, elapsed = _slot(bar["time"], kind)
+        opened.append(session)
+        minute.append(elapsed)
+        if atr[index]:
+            slots.setdefault((session.time(), elapsed), []).append(index)
     return {
         "bars": bars,
         "minutes": minutes,
         "flags": closing_flags(bars, kind, minutes, now, 0, len(bars)),
         "atr": atr,
-        "closed": closed,
+        # The session each bar belongs to, by its open, and the bar's minute within it.
+        "opened": opened,
+        "minute": minute,
+        # Bars that have an ATR, by the session's time of day and the minute within it.
+        "slots": slots,
     }
 
 
@@ -329,11 +353,13 @@ def baseline(
     """How the same stop and target distances did at random earlier minutes, entered long and short.
 
     The distances are taken in ATRs at ``start`` and put back in ATRs at each
-    entry, so a quiet hour is not held to a busy hour's distances. Entries are
-    minutes from ``since`` on whose walk had ended before the analysis, so none
-    shares its outcome. None when there is no ATR yet or too little to enter on.
+    entry, so a quiet day is not held to a busy day's distances. Entries are
+    minutes from ``since`` on, in the same session of the day and within
+    BASELINE_NEAR minutes of the same time since its open, whose walk had ended
+    before the analysis, so none shares its outcome. None when there is no ATR
+    yet or too little to enter on.
     """
-    bars, flags, atr, closed = frame["bars"], frame["flags"], frame["atr"], frame["closed"]
+    bars, flags, atr, opened = frame["bars"], frame["flags"], frame["atr"], frame["opened"]
     own = atr[start]
     if not own:
         return None
@@ -341,9 +367,14 @@ def baseline(
     # A walk ends within this many one-minute bars, as in grade().
     reach = (HORIZON_BARS + 1) * frame["minutes"] + 1
     first = bisect_left(bars, since, key=lambda bar: bar["time"])
-    pool = [index for index in range(first, start - reach + 1) if atr[index]]
-    if not pool or closed[pool[-1]] - closed[pool[0]] + 1 < BASELINE_MIN_BARS:
+    session, minute = opened[start].time(), frame["minute"][start]
+    pool: list[int] = []
+    for near in range(minute - BASELINE_NEAR, minute + BASELINE_NEAR + 1):
+        indexes = frame["slots"].get((session, near), [])
+        pool += indexes[bisect_left(indexes, first):bisect_right(indexes, start - reach)]
+    if len({opened[index] for index in pool}) < BASELINE_MIN_SESSIONS:
         return None
+    pool.sort()
     take = max(BASELINE_MIN_ENTRIES, min(BASELINE_ENTRIES, BASELINE_STEPS // (2 * reach)))
     if len(pool) > take:
         pool = sorted(random.Random(seed).sample(pool, take))
@@ -369,19 +400,63 @@ def baseline(
     }
 
 
-def add_baseline(job: dict, frame: dict, outcome: dict) -> dict:
-    """A final outcome with each graded side's baseline; the grade itself is left as it is."""
+def _settled(outcome: dict, bases: dict[str, dict | None]) -> dict:
+    """A final outcome whose baselines are decided, each side's or none; it is not read for again."""
+    kept = {key: value for key, value in outcome.items() if key != "base_try"}
+    sides = {side: (outcome.get(side) or _skip(None)) | {"base": bases.get(side)} for side in SIDES}
+    return kept | sides | {"base_v": BASELINE_VERSION}
+
+
+def _tries(outcome: dict) -> int:
+    """How many times this outcome's baseline could not be read."""
+    tried = outcome.get("base_try")
+    count = tried.get("n") if isinstance(tried, dict) else None
+    return count if type(count) is int and count > 0 else 0
+
+
+def _tried(outcome: dict, now: datetime, why: str) -> dict:
+    """A final outcome whose baseline could not be read just now; the last try leaves it without one.
+
+    ``why`` is kept in words for the user, to show for as long as the next try is put off.
+    """
+    count = _tries(outcome) + 1
+    if count >= BASELINE_TRIES:
+        return _settled(outcome, {})
+    return outcome | {"base_try": {"n": count, "at": now.isoformat(), "why": why}}
+
+
+def _retry_at(outcome: dict) -> datetime | None:
+    """When a baseline that could not be read is tried again; None when nothing holds it back."""
+    count = _tries(outcome)
+    if not count:
+        return None
+    try:
+        at = datetime.fromisoformat(str(outcome["base_try"].get("at")))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        return None
+    return at + timedelta(minutes=BASELINE_RETRY_MINUTES[min(count, len(BASELINE_RETRY_MINUTES)) - 1])
+
+
+def add_baseline(job: dict, frame: dict, outcome: dict) -> dict | None:
+    """A final outcome with each graded side's baseline; the grade itself is left as it is.
+
+    None when the bars stop before the analysis. The grade proves there were
+    bars after it, so the read came back short and says nothing about how much
+    there is to enter on.
+    """
     bars = frame["bars"]
     start = bisect_left(bars, job["start"], key=lambda bar: bar["time"])
-    sides = {}
-    for side in SIDES:
-        graded = outcome[side]
-        base = None
-        if graded["result"] in RESULTS and start < len(bars):
-            base = baseline(frame, start, outcome["entry"], graded["stop"], graded["target"],
-                            since=job["since"], seed=str(job["id"]))
-        sides[side] = graded | {"base": base}
-    return outcome | sides | {"base_v": BASELINE_VERSION}
+    if start >= len(bars):
+        return None
+    bases = {
+        side: baseline(frame, start, outcome["entry"], outcome[side]["stop"], outcome[side]["target"],
+                       since=job["since"], seed=str(job["id"]))
+        for side in SIDES
+        if outcome[side]["result"] in RESULTS
+    }
+    return _settled(outcome, bases)
 
 
 def _skip(reason: str | None, **prices: float | None) -> dict:
@@ -597,6 +672,11 @@ def summarize(items: list[dict]) -> dict:
     }
 
 
+def _report(errors: list[str], message: Any) -> None:
+    if isinstance(message, str) and message and message not in errors:
+        errors.append(message)
+
+
 def _clusters(jobs: list[dict], today) -> list[tuple[Any, Any, list[dict]]]:
     """Merge overlapping fetch windows of one contract into as few reads as fit MAX_FETCH_DAYS."""
     clusters: list[tuple[Any, Any, list[dict]]] = []
@@ -655,8 +735,8 @@ class ChartAnalysisScorecard:
         # instead of reading the same bars again.
         self.building = threading.Lock()
 
-    def _read(self, kind: str, code: str, first, last, errors: list[str]) -> list[dict] | None:
-        """One contract's bars for a window, or None with the reason added to ``errors``."""
+    def _read(self, kind: str, code: str, first, last) -> list[dict] | str:
+        """One contract's bars for a window, or why they could not be read, in words for the user."""
         message = f"{code}：行情讀取失敗"
         try:
             raw = self.fetch_bars(kind, code, first.isoformat(), last.isoformat())
@@ -668,49 +748,59 @@ class ChartAnalysisScorecard:
             raw = None
         except Exception:
             raw = None
-        if isinstance(raw, list):
-            return raw
-        if message not in errors:
-            errors.append(message)
-        return None
+        return raw if isinstance(raw, list) else message
 
     def _add_baselines(self, rows, outcomes, finals, errors, fetches, now) -> None:
         """Give final grades that lack one a baseline, from the weeks before each analysis.
 
         Those weeks are read only here, once per record, so a scorecard that is
-        waiting on today's analyses keeps reading just today. A grade whose bars
-        cannot be read stays without a baseline and is tried again next time, as
-        are those BASELINE_SECONDS leaves no time for: no read starts once that
-        long has passed, and working the baselines out stops once it has taken
-        that long. Bars that have come back are still used however long the
-        broker took, or a slow read would be made again on every request.
+        waiting on today's analyses keeps reading just today. No read starts
+        once BASELINE_SECONDS have passed, and working the baselines out stops
+        once it has taken that long; what is left waits for the next request.
+        Bars that have come back are still used however long the broker took,
+        or a slow read would be made again on every request. A grade whose bars
+        cannot be read, or come back short, is tried again later, a little
+        later each time.
         """
-        waiting: dict[tuple[str, str], list[dict]] = {}
+        due: dict[tuple[str, str], list[dict]] = {}
         for row in rows:
             outcome = outcomes[row["id"]]
             if outcome.get("status") != "final" or outcome.get("base_v") == BASELINE_VERSION:
+                continue
+            again = _retry_at(outcome)
+            if again is not None and now < again:
                 continue
             try:
                 job, _ = prepare(row)
                 # The read ends on the entry day: a walk that counts is over before the analysis.
                 last = datetime.fromisoformat(str(outcome.get("entry_time"))).astimezone(TAIPEI_TZ).date()
+                if job is None:
+                    raise ValueError("a graded record no longer prepares")
+                since = job["start"] - timedelta(days=baseline_days(job["minutes"], job["per_day"]))
+                last = max(last, job["start"].date())
+                first = max(since.date(), last - timedelta(days=MAX_FETCH_DAYS))
             except Exception:
+                # Nothing can be read for a record like this; it has no baseline.
+                LOG.exception("scorecard cannot place the baseline of record %s", row.get("id"))
+                outcomes[row["id"]] = finals[row["id"]] = _settled(outcome, {})
                 continue
-            if job is None:
-                continue
-            since = job["start"] - timedelta(days=baseline_days(job["minutes"], job["per_day"]))
-            last = max(last, job["start"].date())
-            first = max(since.date(), last - timedelta(days=MAX_FETCH_DAYS))
-            waiting.setdefault((job["kind"], job["code"]), []).append(job | {"since": since, "first": first, "last": last})
+            due.setdefault((job["kind"], job["code"]), []).append(job | {"since": since, "first": first, "last": last})
+
+        def put_off(job: dict, why: str) -> None:
+            _report(errors, why)
+            outcomes[job["id"]] = finals[job["id"]] = _tried(outcomes[job["id"]], now, why)
+
         began = self.timer()
         worked = 0.0
-        for (kind, code), group in waiting.items():
+        for (kind, code), group in due.items():
             for first, last, members in _clusters(group, now.date()):
                 if fetches >= MAX_FETCHES or self.timer() - began >= BASELINE_SECONDS:
                     return
                 fetches += 1
-                raw = self._read(kind, code, first, last, errors)
-                if raw is None:
+                raw = self._read(kind, code, first, last)
+                if isinstance(raw, str):
+                    for job in members:
+                        put_off(job, raw)
                     continue
                 parsed: dict[bool, list[dict]] = {}
                 frames: dict[tuple[bool, int], dict] = {}
@@ -719,6 +809,7 @@ class ChartAnalysisScorecard:
                         return
                     key = (job["day_only"], job["minutes"])
                     started = self.timer()
+                    problem = f"{code}：讀回的行情不完整"
                     try:
                         if key not in frames:
                             if job["day_only"] not in parsed:
@@ -727,10 +818,13 @@ class ChartAnalysisScorecard:
                         outcome = add_baseline(job, frames[key], outcomes[job["id"]])
                     except Exception:
                         LOG.exception("scorecard cannot add a baseline to record %s", job["id"])
-                        continue
+                        outcome, problem = None, f"{code}：隨機對照計算失敗"
                     finally:
                         worked += self.timer() - started
-                    outcomes[job["id"]] = finals[job["id"]] = outcome
+                    if outcome is None:
+                        put_off(job, problem)
+                    else:
+                        outcomes[job["id"]] = finals[job["id"]] = outcome
 
     def build(self, *, symbol: str | None = None, limit: int = 300) -> dict:
         with self.building:
@@ -773,8 +867,9 @@ class ChartAnalysisScorecard:
                         outcomes[job["id"]] = _outcome("pending", "這次讀取的行情已達上限，稍後再評")
                     continue
                 fetches += 1
-                raw = self._read(kind, code, first, last, errors)
-                if raw is None:
+                raw = self._read(kind, code, first, last)
+                if isinstance(raw, str):
+                    _report(errors, raw)
                     for job in members:
                         outcomes[job["id"]] = _outcome("pending", "行情讀取失敗，稍後再評")
                     continue
@@ -794,15 +889,23 @@ class ChartAnalysisScorecard:
         if finals:
             self.store.save_outcomes(finals)
         items = [_item(row, outcomes[row["id"]]) for row in rows]
+        unsettled = [
+            outcome for outcome in outcomes.values()
+            if outcome["status"] == "final" and outcome.get("base_v") != BASELINE_VERSION
+        ]
+        later = [outcome for outcome in unsettled if (_retry_at(outcome) or now) > now]
+        for outcome in later:
+            # Why the last try failed stays on show until the next one.
+            _report(errors, outcome["base_try"].get("why"))
         return {
             "method_version": METHOD_VERSION,
             "horizon_bars": HORIZON_BARS,
             "baseline_days": [BASELINE_DAYS, BASELINE_MAX_DAYS],
-            # Final grades still without a baseline: unread bars, or no seconds left this time.
-            "baseline_pending": sum(
-                outcome["status"] == "final" and outcome.get("base_v") != BASELINE_VERSION
-                for outcome in outcomes.values()
-            ),
+            "baseline_near": BASELINE_NEAR,
+            # Final grades still without a baseline: those the next request takes up, and
+            # those whose bars could not be read and are tried again later.
+            "baseline_pending": len(unsettled) - len(later),
+            "baseline_waiting": len(later),
             "items": items,
             "summary": summarize(items),
             "errors": errors,

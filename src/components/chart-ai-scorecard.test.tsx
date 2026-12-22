@@ -41,14 +41,14 @@ function stats(
     return { n, target, stop, open, avg_r: avg, sum_r: avg === null ? 0 : avg * n, base };
 }
 
-/** 27 favoured sides over 12 entry days, 26 at the target; random entries of the same distances reach 77%. */
+/** 40 favoured sides over 12 entry days, 38 at the target; random entries of the same distances reach 77%. */
 function versusRandom(overrides: Partial<ChartAiScorecardBase> = {}): ChartAiScorecardBase {
-    return { n: 27, target: 26, expected: 20.79, avg_r: -0.02, excess: 0.193, excess_se: 0.12, days: 12, ...overrides };
+    return { n: 40, target: 38, expected: 30.8, avg_r: -0.02, excess: 0.18, excess_se: 0.12, days: 12, ...overrides };
 }
 
 function withFavoredBase(base: ChartAiScorecardBase | null | undefined): ChartAiScorecardResponse {
     const plain = response();
-    return { ...plain, summary: { ...plain.summary, favored: { ...stats(27, 26, 1, 0, 0.17), base } } };
+    return { ...plain, summary: { ...plain.summary, favored: { ...stats(40, 38, 2, 0, 0.17), base } } };
 }
 
 function side(result: ChartAiOutcomeSide['result'], r: number | null, reason: string | null = null): ChartAiOutcomeSide {
@@ -83,8 +83,10 @@ function response(overrides: Partial<ChartAiScorecardResponse> = {}): ChartAiSco
     return {
         method_version: 1,
         horizon_bars: 20,
-        baseline_days: [14, 45],
+        baseline_days: [30, 45],
+        baseline_near: 15,
         baseline_pending: 0,
+        baseline_waiting: 0,
         errors: [],
         items: [
             item('a1'),
@@ -151,7 +153,8 @@ describe('ChartAiScorecard', () => {
         const method = await screen.findByTestId('chart-ai-scorecard-method');
         expect(method.textContent).toContain('收盤越過才出場');
         expect(method.textContent).toContain('第 20 根的收盤');
-        expect(method.textContent).toContain('改在分析之前 14 天內（長週期最多 45 天）的隨機時間、多空各進場一次');
+        expect(method.textContent).toContain('改在分析之前 30 天內（長週期最多 45 天）、同一時段前後 15 分鐘內的隨機時間，多空各進場一次');
+        expect(method.textContent).toContain('目標近、停損遠時這個比例本來就高，開盤前後也比盤中高');
         expect(mocks.fetchScorecard).toHaveBeenCalledWith({ symbol: 'TMFA7', limit: SCORECARD_LIMIT }, expect.any(AbortSignal));
 
         const direction = screen.getByRole('table', { name: '方向' });
@@ -189,13 +192,14 @@ describe('ChartAiScorecard', () => {
         const note = await screen.findByTestId('chart-ai-scorecard-baseline');
         const favored = within(screen.getByRole('table', { name: '方向' })).getByRole('row', { name: /照判讀方向/ });
         const cells = within(favored).getAllByRole('cell');
-        expect(cells.map((cell) => cell.textContent)).toEqual(['27', '+0.17R', '96%', '77%', '26', '1', '0']);
-        expect(cells[3]?.getAttribute('title')).toBe('有對照的 27 筆：目標率 96%，隨機進場 77%');
-        expect(note.textContent).toContain('照判讀方向有對照的 27 筆（12 個進場日），目標率 96%');
-        expect(note.textContent).toContain('在隨機時間、多空各進場一次是 77%（平均 −0.02R）');
-        expect(note.textContent).toContain('相差 +19 個百分點（誤差 ±12）');
+        expect(cells.map((cell) => cell.textContent)).toEqual(['40', '+0.17R', '95%', '77%', '38', '2', '0']);
+        expect(cells[3]?.getAttribute('title')).toBe('有對照的 40 筆：目標率 95%，隨機進場 77%');
+        expect(note.textContent).toContain('照判讀方向有對照的 40 筆（12 個進場日），目標率 95%');
+        expect(note.textContent).toContain('在前幾週同一時段隨機進場、多空各一次是 77%（平均 −0.02R）');
+        expect(note.textContent).toContain('相差 +18 個百分點（誤差 ±12）');
         expect(note.textContent).toContain('相差不到誤差的兩倍，還分不出是判讀有用還是運氣。');
         expect(screen.queryByTestId('chart-ai-scorecard-baseline-pending')).toBeNull();
+        expect(screen.queryByTestId('chart-ai-scorecard-baseline-waiting')).toBeNull();
     });
 
     it.each<[Partial<ChartAiScorecardBase>, string]>([
@@ -203,7 +207,9 @@ describe('ChartAiScorecard', () => {
         // A gap far past its error still gets no verdict from a handful of days.
         [{ excess_se: 0.05, days: 9 }, '進場日只有 9 天，誤差估不準，先別下結論。'],
         [{ excess_se: 0.05, days: 10 }, '比隨機進場好，不太像運氣；但行情單邊時順勢那一邊也會這樣，請對照上面「全部做多」「全部做空」兩列。'],
-        [{ target: 12, excess: -0.326, excess_se: 0.1 }, '相差超過誤差的兩倍，比隨機進場差。'],
+        [{ target: 18, excess: -0.32, excess_se: 0.1 }, '相差超過誤差的兩倍，比隨機進場差。'],
+        // Days enough and a gap far past its error, but over a handful of trades: no verdict either.
+        [{ n: 22, target: 21, expected: 16.94, excess_se: 0.05 }, '有對照的只有 22 筆，少於 30 筆，先別下結論。'],
         // No gap at all is not a gap past its error, even when the days agree exactly.
         [{ excess: 0, excess_se: 0 }, '相差不到誤差的兩倍，還分不出是判讀有用還是運氣。'],
     ])('says how far the gap is from luck: %o', async (overrides, verdict) => {
@@ -212,8 +218,8 @@ describe('ChartAiScorecard', () => {
 
         const note = await screen.findByTestId('chart-ai-scorecard-baseline');
         expect(note.textContent).toContain(verdict);
-        if (overrides.excess_se === null) expect(note.textContent).toContain('相差 +19 個百分點。');
-        if (overrides.excess === -0.326) expect(note.textContent).toContain('相差 −33 個百分點（誤差 ±10）');
+        if (overrides.excess_se === null) expect(note.textContent).toContain('相差 +18 個百分點。');
+        if (overrides.excess === -0.32) expect(note.textContent).toContain('相差 −32 個百分點（誤差 ±10）');
         if (overrides.excess === 0) expect(note.textContent).toContain('相差 0 個百分點（誤差 ±0）');
     });
 
@@ -226,9 +232,20 @@ describe('ChartAiScorecard', () => {
         expect(pending.textContent).toBe('還有 7 筆的隨機對照沒算完，按上方的重新整理鈕會接著補上。');
         const favored = within(screen.getByRole('table', { name: '方向' })).getByRole('row', { name: /照判讀方向/ });
         const cells = within(favored).getAllByRole('cell');
-        // 目標率 is for all 27 sides; the baseline only for the 20 that have one.
-        expect(cells.map((cell) => cell.textContent).slice(0, 4)).toEqual(['27', '+0.17R', '96%', '77% 20 筆']);
+        // 目標率 is for all 40 sides; the baseline only for the 20 that have one.
+        expect(cells.map((cell) => cell.textContent).slice(0, 4)).toEqual(['40', '+0.17R', '95%', '77% 20 筆']);
         expect(cells[3]?.getAttribute('title')).toBe('有對照的 20 筆：目標率 95%，隨機進場 77%');
+        expect(screen.queryByTestId('chart-ai-scorecard-baseline-waiting')).toBeNull();
+    });
+
+    it('says when some baselines could not be read and will be tried again', async () => {
+        mocks.fetchScorecard.mockResolvedValue({ ...withFavoredBase(versusRandom()), baseline_waiting: 3 });
+        render(<ChartAiScorecard active symbol="TMFA7" reloadTick={0} onOpenRecord={vi.fn()} />);
+
+        const waiting = await screen.findByTestId('chart-ai-scorecard-baseline-waiting');
+        expect(waiting.textContent).toBe('有 3 筆的隨機對照這次沒算出來，過一陣子再開成績單會自動再試。');
+        // Pressing refresh would not help these, so the other hint stays away.
+        expect(screen.queryByTestId('chart-ai-scorecard-baseline-pending')).toBeNull();
     });
 
     it('shows each side of a record against its own random entries', async () => {
@@ -242,7 +259,7 @@ describe('ChartAiScorecard', () => {
         const card = await screen.findByTestId('chart-ai-scorecard-item');
         expect(card.textContent).toContain('做多目標先到 +1.25R 隨機對照 72%');
         expect(within(card).getByText(/隨機對照 72%/).getAttribute('title')).toBe(
-            '同樣的停損與目標距離，在隨機時間、多空各進場，共 600 次：目標先到 72%、停損先到 25%、都沒到 3%，平均 −0.02R',
+            '同樣的停損與目標距離，在前幾週同一時段隨機進場、多空各一次，共 600 次：目標先到 72%、停損先到 25%、都沒到 3%，平均 −0.02R',
         );
         // The short side has none yet.
         expect(card.textContent).toContain('做空停損先到 −1.10R');
@@ -250,13 +267,20 @@ describe('ChartAiScorecard', () => {
     });
 
     it('shows no comparison from a server that has no baselines', async () => {
-        const old = { ...withFavoredBase(undefined), baseline_days: undefined, baseline_pending: undefined };
+        const old = {
+            ...withFavoredBase(undefined),
+            baseline_days: undefined,
+            baseline_near: undefined,
+            baseline_pending: undefined,
+            baseline_waiting: undefined,
+        };
         mocks.fetchScorecard.mockResolvedValue(old);
         render(<ChartAiScorecard active symbol="TMFA7" reloadTick={0} onOpenRecord={vi.fn()} />);
 
         const method = await screen.findByTestId('chart-ai-scorecard-method');
-        expect(method.textContent).toContain('分析之前 14 天內（長週期最多 45 天）');
+        expect(method.textContent).toContain('分析之前 30 天內（長週期最多 45 天）、同一時段前後 15 分鐘內');
         expect(screen.queryByTestId('chart-ai-scorecard-baseline-pending')).toBeNull();
+        expect(screen.queryByTestId('chart-ai-scorecard-baseline-waiting')).toBeNull();
         const favored = within(screen.getByRole('table', { name: '方向' })).getByRole('row', { name: /照判讀方向/ });
         expect(within(favored).getAllByRole('cell')[3]?.textContent).toBe('—');
         expect(screen.queryByTestId('chart-ai-scorecard-baseline')).toBeNull();
