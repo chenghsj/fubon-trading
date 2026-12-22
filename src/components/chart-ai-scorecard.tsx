@@ -65,7 +65,7 @@ function points(gap: number): string {
     return `${sign}${value}`;
 }
 
-/** Entry days it takes before the error can be trusted: more when walks last for days and overlap. */
+/** Entry days it takes before the error can be trusted: more when walks run into later days and overlap. */
 function daysNeeded(base: ChartAiScorecardBase): number {
     return Math.ceil(SCORECARD_MIN_DAYS * Math.max(1, base.span || 1));
 }
@@ -75,7 +75,7 @@ function verdictOf(base: ChartAiScorecardBase): string {
     const needed = daysNeeded(base);
     if (base.days < needed) {
         return needed > SCORECARD_MIN_DAYS
-            ? `進場日只有 ${base.days} 天；長週期的判讀一筆要走好幾個交易日、彼此重疊，這一組至少要 ${needed} 天才估得準誤差，先別下結論。`
+            ? `進場日只有 ${base.days} 天；這一組有些判讀一筆會走到之後的交易日、彼此重疊，至少要 ${needed} 天才估得準誤差，先別下結論。`
             : `進場日只有 ${base.days} 天，誤差估不準，先別下結論。`;
     }
     // A gap past its error over a handful of trades is still mostly luck, as the hint below the table says.

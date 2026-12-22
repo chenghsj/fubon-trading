@@ -362,7 +362,9 @@ def test_scorecard_grades_once_and_keeps_final_grades(tmp_path):
     assert by_id[done]["provider_label"] == "Claude CLI"
     assert by_id[later]["status"] == "pending"
     assert first["summary"]["final"] == 1 and first["summary"]["ungraded"] == 1
-    assert first["horizon_bars"] == co.HORIZON_BARS and first["errors"] == []
+    # Half an hour of Monday is too little to set the grade against; its baseline waits and says so.
+    assert first["horizon_bars"] == co.HORIZON_BARS
+    assert first["errors"] == ["TMFA7：分析之前的行情不夠，隨機對照還算不出來"] and _baselines(first) == (0, 0, 1)
 
     again = card.build()
     # The finished grade comes from the store; only the pending one reads bars again.
@@ -1014,18 +1016,69 @@ def test_a_graded_record_that_no_longer_prepares_gets_no_baseline_and_no_read(tm
     assert store.scorecard_rows()[0]["outcome"]["base_v"] == co.BASELINE_VERSION
 
 
-def test_a_grade_with_too_little_history_is_kept_without_a_baseline_and_not_read_again(tmp_path):
+TOO_LITTLE = "TMFA7：分析之前的行情不夠，隨機對照還算不出來"
+
+
+def test_a_read_that_lost_the_weeks_before_the_analysis_is_tried_again(tmp_path):
     store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
     _save(store, generated_at=QUIET_ENTRY)
-    # Only Monday: the analysis is there, but no days before it to enter on.
+    # The broker skips a month of history it cannot find. With only Monday back, then only the
+    # last three sessions, the entry is there but too little before it to enter on.
+    monday = zigzag("2026-12-21T08:45", 106)
+    fetch = FetchSeries(QUIET, monday, [row for row in QUIET if row["time"] >= "2026-12-17"], QUIET)
+    clock = Clock("2026-12-21T10:40")
+    card = co.ChartAnalysisScorecard(store, fetch, clock=clock)
+    for minutes, tries in ((1, 1), (10, 2)):
+        result = card.build()
+        # Taken for all there is, it would be left without a baseline for good.
+        assert _baselines(result) == (0, 0, 1) and result["errors"] == [TOO_LITTLE]
+        tried = store.scorecard_rows()[0]["outcome"]["base_try"]
+        assert (tried["n"], tried["got"]) == (tries, tries)
+        clock.wait(minutes=minutes)
+    last = card.build()
+    assert _baselines(last) == (1, 0, 0) and last["items"][0]["long"]["base"] == QUIET_BASE
+    assert last["errors"] == [] and len(fetch.calls) == 4
+
+
+def test_a_grade_with_too_little_history_ends_without_a_baseline_and_is_not_read_again(tmp_path, monkeypatch):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    _save(store, generated_at=QUIET_ENTRY)
+    # Only Monday, every time: the analysis is there, but no days before it to enter on.
     fetch = FakeFetch(zigzag("2026-12-21T08:45", 106))
-    card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-21T10:40"))
-    first = card.build()
-    item = first["items"][0]
+    clock = Clock("2026-12-21T10:40")
+    card = co.ChartAnalysisScorecard(store, fetch, clock=clock)
+    result = card.build()
+    for _ in range(co.BASELINE_TRIES - 1):
+        assert _baselines(result) == (0, 0, 1) and result["errors"] == [TOO_LITTLE]
+        clock.wait(days=1)
+        result = card.build()
+    item = result["items"][0]
     assert item["status"] == "final" and item["long"]["base"] is None and item["short"]["base"] is None
-    assert _baselines(first) == (1, 0, 0)
-    assert card.build()["summary"]["favored"]["base"] is None
-    assert len(fetch.calls) == 2
+    assert _baselines(result) == (1, 0, 0) and len(fetch.calls) == 1 + co.BASELINE_TRIES
+    clock.wait(days=30)
+    again = card.build()
+    assert again["summary"]["favored"]["base"] is None and again["errors"] == []
+    assert len(fetch.calls) == 1 + co.BASELINE_TRIES
+
+
+def test_a_side_that_has_a_baseline_keeps_it_when_the_other_never_gets_one(tmp_path, monkeypatch):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    _save(store, generated_at=QUIET_ENTRY)
+    baseline = co.baseline
+    # The short side (its stop above the entry) never has enough to enter on.
+    monkeypatch.setattr(co, "baseline", lambda frame, start, entry, stop, target, **more: (
+        None if stop > entry else baseline(frame, start, entry, stop, target, **more)))
+    clock = Clock("2026-12-21T10:40")
+    card = co.ChartAnalysisScorecard(store, FakeFetch(QUIET), clock=clock)
+    result = card.build()
+    for _ in range(co.BASELINE_TRIES - 1):
+        # Until the trying ends neither side shows one: the record is still being worked out.
+        assert _baselines(result) == (0, 0, 1) and "base" not in result["items"][0]["long"]
+        clock.wait(days=1)
+        result = card.build()
+    item = result["items"][0]
+    assert _baselines(result) == (1, 0, 0) and result["errors"] == []
+    assert item["long"]["base"] == QUIET_BASE and item["short"]["base"] is None
 
 
 class Stopwatch:
@@ -1043,13 +1096,13 @@ def test_working_baselines_out_stops_when_it_has_taken_its_seconds(tmp_path, mon
     for minute in ("09:08", "09:20", "09:32"):
         _save(store, generated_at=f"2026-12-21T{minute}:30+08:00")
     watch = Stopwatch()
-    add_baseline = co.add_baseline
+    side_baselines = co.side_baselines
 
     def five_seconds_each(*args):
         watch.seconds += 5
-        return add_baseline(*args)
+        return side_baselines(*args)
 
-    monkeypatch.setattr(co, "add_baseline", five_seconds_each)
+    monkeypatch.setattr(co, "side_baselines", five_seconds_each)
     fetch = FakeFetch(QUIET)
     card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-22T09:00"), timer=watch)
     assert co.BASELINE_SECONDS == 8
@@ -1369,14 +1422,22 @@ def test_one_night_session_counts_as_one_entry_day():
 
 
 @pytest.mark.parametrize(("kind", "interval", "session_mode", "days"), [
+    # An hour, or five, of a chart that trades nineteen hours a day mostly ends where it began.
     ("FUT", "3m", "all", 1),
     ("FUT", "15m", "all", 1),
-    # Twenty hours of a chart that trades nineteen a day run into the next day,
+    # Twenty hours run into the next day, eighty into the fifth.
     ("FUT", "60m", "all", 2),
     ("FUT", "4h", "all", 5),
-    # and without the night session there are five hours a day.
-    ("FUT", "60m", "day", 4),
-    ("FUT", "4h", "day", 16),
+    # Without the night session there are five hours a day: twenty 15m bars are a whole day, so a
+    # walk entered after the open ends on the next one.
+    ("FUT", "5m", "day", 1),
+    ("FUT", "15m", "day", 2),
+    ("FUT", "30m", "day", 3),
+    ("FUT", "60m", "day", 5),
+    ("FUT", "4h", "day", 17),
+    # Two hundred minutes of a stock's 270 more often than not; an hour and forty less often.
+    ("STK", "10m", "all", 2),
+    ("STK", "5m", "all", 1),
     ("STK", "60m", "all", 5),
     # Records that are not graded have no walk to speak of.
     ("FUT", "1d", "all", 1),

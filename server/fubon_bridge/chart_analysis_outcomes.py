@@ -89,8 +89,10 @@ BASELINE_SECONDS = 8.0
 # Minutes before a baseline that could not be worked out is tried again, longer each
 # time, so bars the broker keeps refusing are not asked for on every request. A read
 # that fails says nothing about the record and is tried for as long as it takes. Bars
-# that come back and still give no baseline end the trying after BASELINE_TRIES of
-# them, over a week at the least: longer than the exchange stays closed.
+# that come back and still give no baseline, because they stop short of the entry or
+# hold too little before it, end the trying after BASELINE_TRIES of them, over a week
+# at the least: longer than the exchange stays closed, and long enough for a part of
+# the history that went missing to be served again.
 BASELINE_RETRY_MINUTES = (1, 10, 60, 360, 1440)
 BASELINE_TRIES = 12
 ATR_BARS = 14
@@ -435,17 +437,18 @@ def _tries(outcome: dict, key: str = "n") -> int:
     return count if type(count) is int and count > 0 else 0
 
 
-def _tried(outcome: dict, now: datetime, why: str, *, came_back: bool) -> dict:
+def _tried(outcome: dict, now: datetime, why: str, *, came_back: bool, bases: dict | None = None) -> dict:
     """A final outcome whose baseline could not be worked out just now.
 
     ``why`` is kept in words for the user, to show for as long as the next try
     is put off. ``came_back`` says the bars were read and still gave none: after
-    BASELINE_TRIES of those the grade is left without a baseline. A read that
-    failed says nothing about the record, so it never ends the trying.
+    BASELINE_TRIES of those the grade keeps the ``bases`` the last try did give,
+    and has none for the rest. A read that failed says nothing about the record,
+    so it never ends the trying.
     """
     got = _tries(outcome, "got") + came_back
     if got >= BASELINE_TRIES:
-        return _settled(outcome, {})
+        return _settled(outcome, bases or {})
     return outcome | {"base_try": {"n": _tries(outcome) + 1, "got": got, "at": now.isoformat(), "why": why}}
 
 
@@ -463,24 +466,23 @@ def _retry_at(outcome: dict) -> datetime | None:
     return at + timedelta(minutes=BASELINE_RETRY_MINUTES[min(count, len(BASELINE_RETRY_MINUTES)) - 1])
 
 
-def add_baseline(job: dict, frame: dict, outcome: dict) -> dict | None:
-    """A final outcome with each graded side's baseline; the grade itself is left as it is.
+def side_baselines(job: dict, frame: dict, outcome: dict) -> dict[str, dict | None] | None:
+    """Each graded side's baseline; a side has None when there is too little before the analysis.
 
-    None when the read does not hold the minutes the analysis was entered in.
-    The grade proves there was a bar to enter on, so the read came back short
-    and says nothing about how much there is to enter on.
+    None for them all when the read does not hold the minutes the analysis was
+    entered in. The grade proves there was a bar to enter on, so the read came
+    back short and says nothing about how much there is to enter on.
     """
     bars = frame["bars"]
     start = bisect_left(bars, job["start"], key=lambda bar: bar["time"])
     if start >= len(bars) or bars[start]["time"] - job["entered"] > timedelta(minutes=BASELINE_NEAR):
         return None
-    bases = {
+    return {
         side: baseline(frame, start, outcome["entry"], outcome[side]["stop"], outcome[side]["target"],
                        since=job["since"], seed=str(job["id"]))
         for side in SIDES
         if outcome[side]["result"] in RESULTS
     }
-    return _settled(outcome, bases)
 
 
 def _skip(reason: str | None, **prices: float | None) -> dict:
@@ -512,13 +514,17 @@ def _per_day(kind: str, day_only: bool) -> int:
 
 
 def _walk_days(row: dict) -> int:
-    """Trading days a record's walk can last, its entry day included."""
+    """Trading days a record's walk reaches from a usual entry, its entry day included.
+
+    One more than the days of trading its bars take, to the nearest day: a walk
+    of a whole day entered after the open ends on the next one.
+    """
     kind = row.get("security_type")
     minutes = _interval_minutes(str(row.get("interval") or ""))
     if kind not in SESSION_OPENS or minutes is None or minutes <= 0:
         return 1
     day_only = kind == "STK" or row.get("session_mode") == "day"
-    return max(1, math.ceil(HORIZON_BARS * minutes / _per_day(kind, day_only)))
+    return 1 + math.floor(HORIZON_BARS * minutes / _per_day(kind, day_only) + 0.5)
 
 
 def prepare(row: dict) -> tuple[dict | None, dict | None]:
@@ -849,8 +855,8 @@ class ChartAnalysisScorecard:
         once it has taken that long; what is left waits for the next request.
         Bars that have come back are still used however long the broker took,
         or a slow read would be made again on every request. A grade whose bars
-        cannot be read, or come back without its entry, is tried again later, a
-        little later each time.
+        cannot be read, or come back without its entry or with too little before
+        it, is tried again later, a little later each time.
         """
         due: dict[tuple[str, str], list[dict]] = {}
         for row in rows:
@@ -874,9 +880,12 @@ class ChartAnalysisScorecard:
             due.setdefault((job["kind"], job["code"]), []).append(
                 job | {"since": since, "entered": entered, "first": first, "last": last})
 
-        def put_off(job: dict, why: str, came_back: bool) -> None:
-            _report(errors, why)
-            outcomes[job["id"]] = finals[job["id"]] = _tried(outcomes[job["id"]], now, why, came_back=came_back)
+        def put_off(job: dict, why: str, came_back: bool, bases: dict | None = None) -> None:
+            outcome = _tried(outcomes[job["id"]], now, why, came_back=came_back, bases=bases)
+            # Once the trying has ended there is nothing left to wait for, or to explain.
+            if "base_try" in outcome:
+                _report(errors, why)
+            outcomes[job["id"]] = finals[job["id"]] = outcome
 
         began = self.timer()
         worked = 0.0
@@ -898,21 +907,26 @@ class ChartAnalysisScorecard:
                     key = (job["day_only"], job["minutes"])
                     started = self.timer()
                     problem = f"{code}：讀回的行情不完整"
+                    bases = None
                     try:
                         if key not in frames:
                             if job["day_only"] not in parsed:
                                 parsed[job["day_only"]] = parse_bars(raw, day_only=job["day_only"])
                             frames[key] = baseline_frame(parsed[job["day_only"]], kind, job["minutes"], now)
-                        outcome = add_baseline(job, frames[key], outcomes[job["id"]])
+                        bases = side_baselines(job, frames[key], outcomes[job["id"]])
                     except Exception:
                         LOG.exception("scorecard cannot add a baseline to record %s", job["id"])
-                        outcome, problem = None, f"{code}：隨機對照計算失敗"
+                        problem = f"{code}：隨機對照計算失敗"
                     finally:
                         worked += self.timer() - started
-                    if outcome is None:
-                        put_off(job, problem, True)
-                    else:
-                        outcomes[job["id"]] = finals[job["id"]] = outcome
+                    if bases is not None and all(bases.values()):
+                        outcomes[job["id"]] = finals[job["id"]] = _settled(outcomes[job["id"]], bases)
+                        continue
+                    if bases is not None:
+                        # There may be no more to read, or a part of the history went missing this
+                        # time: the broker's reads skip a month it cannot find.
+                        problem = f"{code}：分析之前的行情不夠，隨機對照還算不出來"
+                    put_off(job, problem, True, bases)
 
     def build(self, *, symbol: str | None = None, limit: int = 300) -> dict:
         with self.building:

@@ -212,10 +212,10 @@ describe('ChartAiScorecard', () => {
         [{ excess_se: 0.05, days: 9 }, '進場日只有 9 天，誤差估不準，先別下結論。'],
         [{ excess_se: 0.05, days: 10 }, '比隨機進場好，不太像運氣；但行情單邊時順勢那一邊也會這樣，請對照上面「全部做多」「全部做空」兩列。'],
         // Walks that last a day and a quarter on average overlap, so ten entry days are not enough: thirteen are.
-        [{ excess_se: 0.05, days: 12, span: 1.25 }, '進場日只有 12 天；長週期的判讀一筆要走好幾個交易日、彼此重疊，這一組至少要 13 天才估得準誤差，先別下結論。'],
+        [{ excess_se: 0.05, days: 12, span: 1.25 }, '進場日只有 12 天；這一組有些判讀一筆會走到之後的交易日、彼此重疊，至少要 13 天才估得準誤差，先別下結論。'],
         [{ excess_se: 0.05, days: 13, span: 1.25 }, '相差超過誤差的兩倍，比隨機進場好，不太像運氣；'],
         [{ excess_se: 0.05, days: 11, span: 1.1 }, '相差超過誤差的兩倍，比隨機進場好，不太像運氣；'],
-        [{ excess_se: 0.05, days: 159, span: 16 }, '進場日只有 159 天；長週期的判讀一筆要走好幾個交易日、彼此重疊，這一組至少要 160 天才估得準誤差，先別下結論。'],
+        [{ excess_se: 0.05, days: 159, span: 16 }, '進場日只有 159 天；這一組有些判讀一筆會走到之後的交易日、彼此重疊，至少要 160 天才估得準誤差，先別下結論。'],
         // A server that does not say how long the walks last is taken at a day each.
         [{ excess_se: 0.05, days: 10, span: undefined }, '相差超過誤差的兩倍，比隨機進場好，不太像運氣；'],
         [{ excess_se: 0.05, days: 9, span: undefined }, '進場日只有 9 天，誤差估不準，先別下結論。'],
