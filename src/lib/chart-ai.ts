@@ -228,6 +228,15 @@ export const UNPINNED_QUOTA_WARN_RATIO = 0.9;
 /** How one side of a saved analysis played out, graded by the scorecard. */
 export type ChartAiOutcomeResult = 'target' | 'stop' | 'open' | 'pending' | 'skip';
 
+/** The same stop and target distances entered long and short at random minutes before the analysis. */
+export interface ChartAiOutcomeBase {
+    n: number;
+    target: number;
+    stop: number;
+    open: number;
+    avg_r: number;
+}
+
 export interface ChartAiOutcomeSide {
     result: ChartAiOutcomeResult;
     /** Why a side was not graded (skip). */
@@ -238,6 +247,8 @@ export interface ChartAiOutcomeSide {
     exit_time: string | null;
     /** Result in multiples of the entry-to-stop distance; for pending, the open result so far. */
     r: number | null;
+    /** Absent until it has been worked out; null when too few random entries finished. */
+    base?: ChartAiOutcomeBase | null;
 }
 
 export interface ChartAiScorecardItem {
@@ -261,6 +272,23 @@ export interface ChartAiScorecardItem {
     short: ChartAiOutcomeSide;
 }
 
+/** A group's sides that have a baseline, set against random entries of the same distances. */
+export interface ChartAiScorecardBase {
+    n: number;
+    /** How many of those sides reached the target. */
+    target: number;
+    /** How many random entries would have, on average. */
+    expected: number;
+    /** Average R of the random entries. */
+    avg_r: number;
+    /** Share that reached the target minus the share random entries reached. */
+    excess: number;
+    /** Standard error of excess, grouped by entry day; null when every entry is on one day. */
+    excess_se: number | null;
+    /** Distinct entry days behind that error; a few make it a poor one. */
+    days: number;
+}
+
 export interface ChartAiScorecardStats {
     n: number;
     target: number;
@@ -268,6 +296,8 @@ export interface ChartAiScorecardStats {
     open: number;
     avg_r: number | null;
     sum_r: number;
+    /** Absent from a server that predates baselines. */
+    base?: ChartAiScorecardBase | null;
 }
 
 export interface ChartAiScorecardGroup extends ChartAiScorecardStats {
@@ -292,9 +322,19 @@ export interface ChartAiScorecardSummary {
 export interface ChartAiScorecardResponse {
     method_version: number;
     horizon_bars: number;
+    /** Days before an analysis that random entries come from: for short intervals, and at most. */
+    baseline_days?: [number, number];
+    /** Final grades still waiting for their random-entry baseline. */
+    baseline_pending?: number;
     items: ChartAiScorecardItem[];
     summary: ChartAiScorecardSummary;
     errors: string[];
+}
+
+/** A share as a whole percentage, e.g. 77%; a dash without a denominator. */
+export function formatShare(part: number, whole: number): string {
+    if (!Number.isFinite(part) || !Number.isFinite(whole) || whole <= 0) return '—';
+    return `${Math.round((part / whole) * 100)}%`;
 }
 
 /** An R multiple with its sign, e.g. +1.20R, −0.85R. */
