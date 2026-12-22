@@ -57,6 +57,10 @@ TRADING_MINUTES = {"FUT": 1140, "FUT_DAY": 300, "STK": 270}
 # The Lunar New Year closes the exchanges for about a week.
 FETCH_BUFFER_DAYS = 10
 MAX_FETCH_DAYS = 62
+# Days after a night session by which its bars are filed. They go under the next trading
+# day, and the night before the Lunar New Year still trades: the exchange then stays
+# closed for eleven days or so.
+NIGHT_FILED_DAYS = 14
 MAX_FETCHES = 40
 
 # A number further than this from the entry is not a price on this chart.
@@ -66,7 +70,7 @@ MIN_RISK_RATIO = 0.0002
 MAX_R = 10.0
 
 # The baseline is kept with the grade; a new version works it out again.
-BASELINE_VERSION = 2
+BASELINE_VERSION = 3
 # Calendar days before an analysis whose minutes serve as random entries. Long
 # intervals look further back, until the window holds about BASELINE_BARS of their bars.
 BASELINE_DAYS = 30
@@ -90,11 +94,11 @@ BASELINE_SECONDS = 8.0
 # time, so bars the broker keeps refusing are not asked for on every request. A read
 # that fails says nothing about the record and is tried for as long as it takes. Bars
 # that come back and still give no baseline, because they stop short of the entry or
-# hold too little before it, end the trying after BASELINE_TRIES of them, over a week
-# at the least: longer than the exchange stays closed, and long enough for a part of
-# the history that went missing to be served again.
+# hold too little before it, end the trying after BASELINE_TRIES of them, over two
+# weeks at the least: longer than the exchange stays closed, and long enough for a
+# part of the history that went missing to be served again.
 BASELINE_RETRY_MINUTES = (1, 10, 60, 360, 1440)
-BASELINE_TRIES = 12
+BASELINE_TRIES = 20
 ATR_BARS = 14
 
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
@@ -319,19 +323,25 @@ def baseline_days(minutes: int, per_day: int) -> int:
     return max(BASELINE_DAYS, min(BASELINE_MAX_DAYS, math.ceil(trading_days * 7 / 5)))
 
 
+def _in_night_session(at: datetime, kind: str) -> bool:
+    """Whether a bar trades in a night session, which is filed under a later day than its own."""
+    return _session_open(at, kind).time() != SESSION_OPENS[kind][0]
+
+
 def baseline_window(job: dict, entered: datetime, today: date) -> tuple[datetime, date, date]:
     """When a record's random entries begin, and the first and last day of bars to read for them.
 
-    With the night session on the chart the read runs past the entry day: night
-    bars are filed under the next trading day, so a read up to an evening
-    entry's own date stops at that afternoon's close. Bars after the entry
-    change nothing, since a walk that counts is over before the analysis. The
-    read also begins before the entries do, so that the first of them has an
-    ATR whatever else is read with it.
+    A bar of the day session is filed under its own day, and the read ends
+    there. One of a night session is filed under the next trading day, so a
+    read up to an evening entry's own date stops at that afternoon's close: it
+    runs on for as long as that day can be away. Bars after the entry change
+    nothing, since a walk that counts is over before the analysis. The read also
+    begins before the entries do, so that the first of them has an ATR whatever
+    else is read with it.
     """
     since = job["start"] - timedelta(days=baseline_days(job["minutes"], job["per_day"]))
     entry_day = max(entered.date(), job["start"].date())
-    pad = 0 if job["day_only"] else FETCH_BUFFER_DAYS
+    pad = NIGHT_FILED_DAYS if _in_night_session(entered, job["kind"]) else 0
     last = max(entry_day, min(entry_day + timedelta(days=pad), today))
     warm = math.ceil((math.ceil(ATR_BARS * job["minutes"] / job["per_day"]) + 1) * 7 / 5) + 2
     first = max(since.date() - timedelta(days=warm), last - timedelta(days=MAX_FETCH_DAYS))
@@ -437,18 +447,17 @@ def _tries(outcome: dict, key: str = "n") -> int:
     return count if type(count) is int and count > 0 else 0
 
 
-def _tried(outcome: dict, now: datetime, why: str, *, came_back: bool, bases: dict | None = None) -> dict:
+def _tried(outcome: dict, now: datetime, why: str, *, came_back: bool) -> dict:
     """A final outcome whose baseline could not be worked out just now.
 
     ``why`` is kept in words for the user, to show for as long as the next try
     is put off. ``came_back`` says the bars were read and still gave none: after
-    BASELINE_TRIES of those the grade keeps the ``bases`` the last try did give,
-    and has none for the rest. A read that failed says nothing about the record,
-    so it never ends the trying.
+    BASELINE_TRIES of those the grade is left without a baseline. A read that
+    failed says nothing about the record, so it never ends the trying.
     """
     got = _tries(outcome, "got") + came_back
     if got >= BASELINE_TRIES:
-        return _settled(outcome, bases or {})
+        return _settled(outcome, {})
     return outcome | {"base_try": {"n": _tries(outcome) + 1, "got": got, "at": now.isoformat(), "why": why}}
 
 
@@ -513,18 +522,34 @@ def _per_day(kind: str, day_only: bool) -> int:
     return TRADING_MINUTES["STK" if kind == "STK" else "FUT_DAY" if day_only else "FUT"]
 
 
-def _walk_days(row: dict) -> int:
-    """Trading days a record's walk reaches from a usual entry, its entry day included.
+def _bar_minutes(kind: str, minutes: int, day_only: bool) -> list[int]:
+    """How long each interval bar of one day lasts, in order.
 
-    One more than the days of trading its bars take, to the nearest day: a walk
-    of a whole day entered after the open ends on the next one.
+    Bars start again at every session's open, so a session's last bar is cut
+    short: five hours of day session hold two 4h bars, of four hours and one.
+    """
+    opens = SESSION_OPENS[kind][:1] if day_only else SESSION_OPENS[kind]
+    return [min(minutes, length - begun)
+            for length in (SESSION_MINUTES[kind][opened] for opened in opens)
+            for begun in range(0, length, minutes)]
+
+
+def _walk_days(row: dict) -> int:
+    """Days a record's walk reaches from a usual entry, its entry day included.
+
+    A walk is over when HORIZON_BARS interval bars have closed, the one it was
+    entered in among them. How many days later that is depends on the bar
+    entered in: this is the average over the minutes of a day, to the nearest
+    day. Twenty 15m bars are a whole day session, so a walk entered after its
+    first bar ends on the next day.
     """
     kind = row.get("security_type")
     minutes = _interval_minutes(str(row.get("interval") or ""))
     if kind not in SESSION_OPENS or minutes is None or minutes <= 0:
         return 1
-    day_only = kind == "STK" or row.get("session_mode") == "day"
-    return 1 + math.floor(HORIZON_BARS * minutes / _per_day(kind, day_only) + 0.5)
+    bars = _bar_minutes(kind, minutes, kind == "STK" or row.get("session_mode") == "day")
+    later = sum(length * ((bar + HORIZON_BARS - 1) // len(bars)) for bar, length in enumerate(bars))
+    return 1 + math.floor(later / sum(bars) + 0.5)
 
 
 def prepare(row: dict) -> tuple[dict | None, dict | None]:
@@ -880,8 +905,8 @@ class ChartAnalysisScorecard:
             due.setdefault((job["kind"], job["code"]), []).append(
                 job | {"since": since, "entered": entered, "first": first, "last": last})
 
-        def put_off(job: dict, why: str, came_back: bool, bases: dict | None = None) -> None:
-            outcome = _tried(outcomes[job["id"]], now, why, came_back=came_back, bases=bases)
+        def put_off(job: dict, why: str, came_back: bool) -> None:
+            outcome = _tried(outcomes[job["id"]], now, why, came_back=came_back)
             # Once the trying has ended there is nothing left to wait for, or to explain.
             if "base_try" in outcome:
                 _report(errors, why)
@@ -919,14 +944,16 @@ class ChartAnalysisScorecard:
                         problem = f"{code}：隨機對照計算失敗"
                     finally:
                         worked += self.timer() - started
-                    if bases is not None and all(bases.values()):
+                    if bases is not None and any(bases.values()):
+                        # A side that has one shows there was enough to enter on; one without it
+                        # has distances that are no price there, and more bars would hardly change that.
                         outcomes[job["id"]] = finals[job["id"]] = _settled(outcomes[job["id"]], bases)
                         continue
                     if bases is not None:
                         # There may be no more to read, or a part of the history went missing this
                         # time: the broker's reads skip a month it cannot find.
                         problem = f"{code}：分析之前的行情不夠，隨機對照還算不出來"
-                    put_off(job, problem, True, bases)
+                    put_off(job, problem, True)
 
     def build(self, *, symbol: str | None = None, limit: int = 300) -> dict:
         with self.building:
