@@ -43,7 +43,7 @@ function stats(
 
 /** 40 favoured sides over 12 entry days, 38 at the target; random entries of the same distances reach 77%. */
 function versusRandom(overrides: Partial<ChartAiScorecardBase> = {}): ChartAiScorecardBase {
-    return { n: 40, target: 38, expected: 30.8, avg_r: -0.02, excess: 0.18, excess_se: 0.12, days: 12, ...overrides };
+    return { n: 40, target: 38, expected: 30.8, avg_r: -0.02, excess: 0.18, excess_se: 0.12, days: 12, span: 1, ...overrides };
 }
 
 function withFavoredBase(base: ChartAiScorecardBase | null | undefined): ChartAiScorecardResponse {
@@ -73,6 +73,7 @@ function item(id: string, overrides: Partial<ChartAiScorecardItem> = {}): ChartA
         reason: null,
         entry: 39855,
         entry_time: '2026-12-21T09:01:00+08:00',
+        walk_days: 1,
         long: side('target', 1.25),
         short: side('stop', -1.1),
         ...overrides,
@@ -158,6 +159,9 @@ describe('ChartAiScorecard', () => {
         expect(mocks.fetchScorecard).toHaveBeenCalledWith({ symbol: 'TMFA7', limit: SCORECARD_LIMIT }, expect.any(AbortSignal));
 
         const direction = screen.getByRole('table', { name: '方向' });
+        expect(within(direction).getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
+            '方向', '筆數', '平均 R', '目標率', '隨機對照', '目標', '停損', '未到',
+        ]);
         const favored = within(direction).getByRole('row', { name: /照判讀方向/ });
         // 平均 R sits next to the count so a narrow panel still shows it; no baseline yet shows a dash.
         expect(within(favored).getAllByRole('cell').map((cell) => cell.textContent)).toEqual([
@@ -207,9 +211,23 @@ describe('ChartAiScorecard', () => {
         // A gap far past its error still gets no verdict from a handful of days.
         [{ excess_se: 0.05, days: 9 }, '進場日只有 9 天，誤差估不準，先別下結論。'],
         [{ excess_se: 0.05, days: 10 }, '比隨機進場好，不太像運氣；但行情單邊時順勢那一邊也會這樣，請對照上面「全部做多」「全部做空」兩列。'],
+        // Walks that last a day and a quarter on average overlap, so ten entry days are not enough: thirteen are.
+        [{ excess_se: 0.05, days: 12, span: 1.25 }, '進場日只有 12 天；長週期的判讀一筆要走好幾個交易日、彼此重疊，這一組至少要 13 天才估得準誤差，先別下結論。'],
+        [{ excess_se: 0.05, days: 13, span: 1.25 }, '相差超過誤差的兩倍，比隨機進場好，不太像運氣；'],
+        [{ excess_se: 0.05, days: 11, span: 1.1 }, '相差超過誤差的兩倍，比隨機進場好，不太像運氣；'],
+        [{ excess_se: 0.05, days: 159, span: 16 }, '進場日只有 159 天；長週期的判讀一筆要走好幾個交易日、彼此重疊，這一組至少要 160 天才估得準誤差，先別下結論。'],
+        // A server that does not say how long the walks last is taken at a day each.
+        [{ excess_se: 0.05, days: 10, span: undefined }, '相差超過誤差的兩倍，比隨機進場好，不太像運氣；'],
+        [{ excess_se: 0.05, days: 9, span: undefined }, '進場日只有 9 天，誤差估不準，先別下結論。'],
+        // Ten entry days are the least, whatever the server says.
+        [{ excess_se: 0.05, days: 9, span: 0.5 }, '進場日只有 9 天，誤差估不準，先別下結論。'],
         [{ target: 18, excess: -0.32, excess_se: 0.1 }, '相差超過誤差的兩倍，比隨機進場差。'],
         // Days enough and a gap far past its error, but over a handful of trades: no verdict either.
         [{ n: 22, target: 21, expected: 16.94, excess_se: 0.05 }, '有對照的只有 22 筆，少於 30 筆，先別下結論。'],
+        [{ n: 29, target: 28, expected: 22.33, excess: 0.2, excess_se: 0.05 }, '有對照的只有 29 筆，少於 30 筆，先別下結論。'],
+        [{ n: 30, target: 29, expected: 23.1, excess: 0.2, excess_se: 0.05 }, '相差超過誤差的兩倍，比隨機進場好，不太像運氣；'],
+        // A gap of exactly twice its error is not past it.
+        [{ target: 36, expected: 28, excess: 0.2, excess_se: 0.1 }, '相差不到誤差的兩倍，還分不出是判讀有用還是運氣。'],
         // No gap at all is not a gap past its error, even when the days agree exactly.
         [{ excess: 0, excess_se: 0 }, '相差不到誤差的兩倍，還分不出是判讀有用還是運氣。'],
     ])('says how far the gap is from luck: %o', async (overrides, verdict) => {
@@ -229,7 +247,7 @@ describe('ChartAiScorecard', () => {
         render(<ChartAiScorecard active symbol="TMFA7" reloadTick={0} onOpenRecord={vi.fn()} />);
 
         const pending = await screen.findByTestId('chart-ai-scorecard-baseline-pending');
-        expect(pending.textContent).toBe('還有 7 筆的隨機對照沒算完，按上方的重新整理鈕會接著補上。');
+        expect(pending.textContent).toBe('還有 7 筆的隨機對照沒算完，按上方的「重新評分」鈕會接著補上。');
         const favored = within(screen.getByRole('table', { name: '方向' })).getByRole('row', { name: /照判讀方向/ });
         const cells = within(favored).getAllByRole('cell');
         // 目標率 is for all 40 sides; the baseline only for the 20 that have one.

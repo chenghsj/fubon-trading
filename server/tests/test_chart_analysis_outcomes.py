@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 import json
+import math
 import threading
 from time import sleep
 from types import SimpleNamespace as NS
@@ -324,10 +325,11 @@ def test_summarize_splits_the_favoured_side_from_the_other():
 
 # --- scorecard over the store ---------------------------------------------------------
 
-def _save(store, *, symbol="TMFA7", security_type="FUT", generated_at="2026-12-21T09:00:30+08:00", **extra):
+def _save(store, *, symbol="TMFA7", security_type="FUT", generated_at="2026-12-21T09:00:30+08:00", plan=None,
+          **extra):
     body = ChartAnalysisRecordCreate(
         symbol=symbol, security_type=security_type, interval="3m", provider="claude",
-        provider_label="Claude CLI", summary=summary(), generated_at=generated_at, **extra,
+        provider_label="Claude CLI", summary=plan or summary(), generated_at=generated_at, **extra,
     )
     return store.save_manual(body)["id"]
 
@@ -353,8 +355,8 @@ def test_scorecard_grades_once_and_keeps_final_grades(tmp_path):
     fetch = FakeFetch(rows)
     card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-21T09:40"))
     first = card.build()
-    # The grade reads from the analysis on; its baseline then reads the days before, once.
-    assert fetch.calls == [("FUT", "TMFA7", "2026-12-21", "2026-12-21"), ("FUT", "TMFA7", "2026-11-21", "2026-12-21")]
+    # The grade reads from the analysis on; its baseline then reads the weeks before, once.
+    assert fetch.calls == [("FUT", "TMFA7", "2026-12-21", "2026-12-21"), ("FUT", "TMFA7", "2026-11-16", "2026-12-21")]
     by_id = {item["id"]: item for item in first["items"]}
     assert by_id[done]["status"] == "final" and by_id[done]["long"]["result"] == "target"
     assert by_id[done]["provider_label"] == "Claude CLI"
@@ -625,6 +627,11 @@ def test_the_baseline_enters_the_same_distances_both_ways_at_the_same_time_of_da
     assert co.baseline(frame, start, entry, entry + 3, entry - 6, since=since, seed="a1") == base
     # Minutes before `since` are left out,
     assert co.baseline(frame, start, entry, entry - 3, entry + 6, since=bars[2 * 300]["time"], seed="a1")["n"] == 2 * 5 * 31
+    # the minute that opens exactly at `since` is the first one in,
+    third_day = bars[2 * 300 + 40]["time"]  # 09:25, ten minutes into the 09:15 to 09:45 band
+    assert co.baseline(frame, start, entry, entry - 3, entry + 6, since=third_day, seed="a1")["n"] == 2 * (21 + 4 * 31)
+    late = third_day + timedelta(seconds=30)
+    assert co.baseline(frame, start, entry, entry - 3, entry + 6, since=late, seed="a1")["n"] == 2 * (20 + 4 * 31)
     # and fewer than BASELINE_MIN_SESSIONS days to enter on are too few.
     assert co.BASELINE_MIN_SESSIONS == 5
     assert co.baseline(frame, start, entry, entry - 3, entry + 6, since=bars[3 * 300]["time"], seed="a1") is None
@@ -698,6 +705,37 @@ def test_the_baseline_scales_the_distances_to_the_atr_at_each_entry():
     assert (base["n"], base["target"], base["open"]) == (2 * (19 + 6 * 31), 19 + 6 * 31, 0)
 
 
+def test_the_baseline_needs_enough_entries(monkeypatch):
+    bars, frame = climbing_frame()
+    start = MONDAY + 45
+    entry = bars[start]["open"]
+    # A minute either side of 09:30 on seven days: 42 results.
+    monkeypatch.setattr(co, "BASELINE_NEAR", 1)
+
+    def run():
+        return co.baseline(frame, start, entry, entry - 3, entry + 6, since=bars[0]["time"], seed="a1")
+
+    monkeypatch.setattr(co, "BASELINE_MIN_ENTRIES", 42)
+    assert run()["n"] == 42
+    monkeypatch.setattr(co, "BASELINE_MIN_ENTRIES", 43)
+    assert run() is None
+
+
+def test_the_baseline_skips_entries_whose_stop_or_target_would_not_be_a_price():
+    # A point up a minute from 3: the first two days trade below 600.
+    rows = [row for number, day in enumerate(EARLIER + ("2026-12-21",))
+            for row in climb(f"{day}T08:45", 300, 3 + 300 * number)]
+    bars = co.parse_bars(rows, day_only=True)
+    frame = co.baseline_frame(bars, "FUT", 3, LATER)
+    start = MONDAY + 45
+    entry = bars[start]["open"]
+    # A stop 600 points off, 200 ATRs: entered long below 600 it would sit at or under zero.
+    base = co.baseline(frame, start, entry, entry - 600, entry + 3, since=bars[0]["time"], seed="a1")
+    # Every short entry counts and ends open; long ones only from the third day on, each at its target.
+    shorts, longs = 19 + 6 * 31, 5 * 31
+    assert (base["n"], base["target"], base["stop"], base["open"]) == (shorts + longs, longs, 0, shorts)
+
+
 def test_no_baseline_without_an_atr():
     bars, frame = climbing_frame()
     entry = bars[30]["open"]
@@ -712,7 +750,16 @@ QUIET = [row for day in EARLIER for row in zigzag(f"{day}T08:45", 300)] + zigzag
 QUIET_ENTRY = "2026-12-21T09:08:30+08:00"
 # Entered at 09:09: 08:54 to 09:24 on six of the days before; the first has no ATR that early.
 QUIET_BASE = {"n": 372, "target": 0, "stop": 0, "open": 372, "avg_r": 0.0}
-QUIET_READ = ("FUT", "TMFA7", "2026-11-21", "2026-12-21")
+# Thirty days of entries and five more before them for the ATR; today is as far as a read goes.
+QUIET_READ = ("FUT", "TMFA7", "2026-11-16", "2026-12-21")
+# What METHOD_VERSION 1 stored for that analysis before baselines existed.
+QUIET_GRADE = {
+    "v": 1, "status": "final", "reason": None, "entry": 1000.0, "entry_time": "2026-12-21T09:09:00+08:00",
+    "long": {"reason": None, "target": 1010.0, "stop": 990.0, "result": "open", "exit": 1001.0,
+             "exit_time": "2026-12-21T10:08:00+08:00", "r": 0.1},
+    "short": {"reason": None, "target": 990.0, "stop": 1010.0, "result": "open", "exit": 1001.0,
+              "exit_time": "2026-12-21T10:08:00+08:00", "r": -0.1},
+}
 
 
 def test_the_baseline_takes_a_repeatable_sample_and_fewer_entries_on_long_walks(monkeypatch):
@@ -776,15 +823,16 @@ def test_scorecard_adds_a_baseline_once_from_the_days_before(tmp_path):
     fetch = FakeFetch(QUIET)
     card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-21T10:40"))
     first = card.build()
-    # A 3m chart reads thirty days back, up to the day of the entry.
     assert fetch.calls == [("FUT", "TMFA7", "2026-12-21", "2026-12-21"), QUIET_READ]
     assert first["baseline_days"] == [co.BASELINE_DAYS, co.BASELINE_MAX_DAYS] == [30, 45]
     assert first["baseline_near"] == co.BASELINE_NEAR == 15
     item = first["items"][0]
     assert (item["status"], item["entry"], item["long"]["result"]) == ("final", 1000, "open")
     assert item["long"]["base"] == item["short"]["base"] == QUIET_BASE
+    # An hour of a 3m chart ends on the day it began.
+    assert item["walk_days"] == 1
     assert first["summary"]["favored"]["base"] == {
-        "n": 1, "target": 0, "expected": 0.0, "avg_r": 0.0, "excess": 0.0, "excess_se": None, "days": 1,
+        "n": 1, "target": 0, "expected": 0.0, "avg_r": 0.0, "excess": 0.0, "excess_se": None, "days": 1, "span": 1.0,
     }
     assert _baselines(first) == (1, 0, 0)
     assert store.scorecard_rows()[0]["outcome"]["base_v"] == co.BASELINE_VERSION
@@ -797,20 +845,13 @@ def test_scorecard_adds_a_baseline_once_from_the_days_before(tmp_path):
 def test_a_grade_saved_before_baselines_keeps_its_result_and_gains_one(tmp_path, monkeypatch):
     store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
     record = _save(store, generated_at=QUIET_ENTRY)
-    # What METHOD_VERSION 1 stored for this analysis before baselines existed.
-    saved = {
-        "v": 1, "status": "final", "reason": None, "entry": 1000.0, "entry_time": "2026-12-21T09:09:00+08:00",
-        "long": {"reason": None, "target": 1010.0, "stop": 990.0, "result": "open", "exit": 1001.0,
-                 "exit_time": "2026-12-21T10:08:00+08:00", "r": 0.1},
-        "short": {"reason": None, "target": 990.0, "stop": 1010.0, "result": "open", "exit": 1001.0,
-                  "exit_time": "2026-12-21T10:08:00+08:00", "r": -0.1},
-    }
+    saved = QUIET_GRADE
     store.save_outcomes({record: saved})
     monkeypatch.setattr(co, "grade", lambda *args, **kwargs: 1 / 0)  # it is not graded again
     fetch = FakeFetch(QUIET)
     card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-22T09:00"))
     item = card.build()["items"][0]
-    assert fetch.calls == [QUIET_READ]
+    assert fetch.calls == [("FUT", "TMFA7", "2026-11-16", "2026-12-22")]
     for side in co.SIDES:
         assert {key: item[side][key] for key in saved[side]} == saved[side]
         assert item[side]["base"] == QUIET_BASE
@@ -835,7 +876,7 @@ def test_a_baseline_that_cannot_be_read_leaves_the_grade_and_is_tried_again_late
                                            "base": None}
     kept = store.scorecard_rows()[0]["outcome"]
     assert "base_v" not in kept
-    assert kept["base_try"] == {"n": 1, "at": "2026-12-21T10:40:00+08:00", "why": "TMFA7：富邦尚未連線"}
+    assert kept["base_try"] == {"n": 1, "got": 0, "at": "2026-12-21T10:40:00+08:00", "why": "TMFA7：富邦尚未連線"}
 
     # Asked again at once, the bars that just failed are left alone; why they failed is still said.
     again = card.build()
@@ -847,55 +888,103 @@ def test_a_baseline_that_cannot_be_read_leaves_the_grade_and_is_tried_again_late
     assert "base_try" not in store.scorecard_rows()[0]["outcome"]
 
 
-def test_a_baseline_that_keeps_failing_waits_longer_each_time_and_is_given_up(tmp_path):
+def test_bars_that_cannot_be_read_are_tried_a_little_later_each_time_and_never_given_up(tmp_path):
     store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
     _save(store, generated_at=QUIET_ENTRY)
-    assert (co.BASELINE_RETRY_MINUTES, co.BASELINE_TRIES) == ((1, 10, 60, 360, 1440), 8)
-    fetch = FetchSeries(QUIET, *[ValueError("歷史行情查詢失敗；請確認行情權限、連線與日期")] * 8)
+    assert (co.BASELINE_RETRY_MINUTES, co.BASELINE_TRIES) == ((1, 10, 60, 360, 1440), 12)
+    refused = "TMFA7：歷史行情查詢失敗；請確認行情權限、連線與日期"
+    waits = (1, 10, 60, 360) + (1440,) * 10
+    fetch = FetchSeries(QUIET, *[ValueError(refused.partition("：")[2])] * len(waits), QUIET)
     clock = Clock("2026-12-21T10:40")
     card = co.ChartAnalysisScorecard(store, fetch, clock=clock)
     result = card.build()
     reads = 2
-    for minutes in (1, 10, 60, 360, 1440, 1440, 1440):
-        assert _baselines(result) == (0, 0, 1)
-        # A second short of the wait, nothing is read.
+    for minutes in waits[:-1]:
+        assert _baselines(result) == (0, 0, 1) and result["errors"] == [refused]
+        # A second short of the wait, nothing is read; why the last read failed is still said.
         clock.wait(minutes=minutes, seconds=-1)
         early = card.build()
-        assert _baselines(early) == (0, 0, 1) and len(fetch.calls) == reads
-        assert early["errors"] == ["TMFA7：歷史行情查詢失敗；請確認行情權限、連線與日期"]
+        assert _baselines(early) == (0, 0, 1) and early["errors"] == [refused] and len(fetch.calls) == reads
         clock.wait(seconds=1)
         result = card.build()
         reads += 1
         assert len(fetch.calls) == reads
-        assert result["errors"] == ["TMFA7：歷史行情查詢失敗；請確認行情權限、連線與日期"]
-    # The eighth failure is the last: the grade stays, without a baseline, and is not read for again.
+    # More reads have failed than BASELINE_TRIES and the record is still tried: a broker that
+    # is away says nothing about it.
+    tried = store.scorecard_rows()[0]["outcome"]["base_try"]
+    assert (tried["n"], tried["got"]) == (len(waits), 0) and len(waits) > co.BASELINE_TRIES
+    assert _baselines(result) == (0, 0, 1)
+    # The first read that works gives it its baseline.
+    clock.wait(minutes=waits[-1])
+    result = card.build()
+    assert _baselines(result) == (1, 0, 0) and result["items"][0]["long"]["base"] == QUIET_BASE
+    assert result["errors"] == [] and len(fetch.calls) == reads + 1
+
+
+def test_bars_that_keep_coming_back_without_the_entry_end_the_trying(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    _save(store, generated_at=QUIET_ENTRY)
+    cut = [row for row in QUIET if row["time"] < "2026-12-21"]
+    # Twelve reads come back without Monday; the one that is refused in between does not count.
+    fetch = FetchSeries(QUIET, *[cut] * 5, ValueError("富邦尚未連線"), *[cut] * 7)
+    clock = Clock("2026-12-21T10:40")
+    card = co.ChartAnalysisScorecard(store, fetch, clock=clock)
+    result = card.build()
+    for minutes in (1, 10, 60, 360) + (1440,) * 8:
+        assert _baselines(result) == (0, 0, 1)
+        clock.wait(minutes=minutes)
+        result = card.build()
+    # Thirteen tries in all: the grade stays, without a baseline, and is not read for again.
+    assert len(fetch.calls) == 1 + 13
     assert _baselines(result) == (1, 0, 0) and result["items"][0]["long"]["base"] is None
     kept = store.scorecard_rows()[0]["outcome"]
     assert kept["base_v"] == co.BASELINE_VERSION and "base_try" not in kept
     assert (kept["status"], kept["long"]["result"]) == ("final", "open")
     clock.wait(days=30)
-    assert card.build()["errors"] == [] and len(fetch.calls) == reads
+    assert card.build()["errors"] == [] and len(fetch.calls) == 1 + 13
 
 
-def test_a_read_that_stops_before_the_analysis_is_not_taken_for_too_little_history(tmp_path):
+def test_a_read_that_does_not_hold_the_entry_is_not_taken_for_too_little_history(tmp_path):
     store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
     _save(store, generated_at=QUIET_ENTRY)
-    # The broker answers the baseline read without Monday, then with nothing at all, then in full.
-    fetch = FetchSeries(QUIET, [row for row in QUIET if row["time"] < "2026-12-21"], [], QUIET)
+    # The broker answers the baseline read with a hole where Monday's open should be, then
+    # without Monday, then with nothing at all, then in full.
+    assert co.BASELINE_NEAR == 15
+    hole = [row for row in QUIET if not "2026-12-21T08:45" <= row["time"] < "2026-12-21T09:25"]
+    fetch = FetchSeries(QUIET, hole, [row for row in QUIET if row["time"] < "2026-12-21"], [], QUIET)
     clock = Clock("2026-12-21T10:40")
     card = co.ChartAnalysisScorecard(store, fetch, clock=clock)
     first = card.build()
-    # The grade proves there were bars after the analysis, so the read is tried again
-    # instead of leaving the grade without a baseline for good.
+    # The grade proves there was a bar to enter on, so each of these is tried again instead of
+    # leaving the grade without a baseline for good.
     assert first["errors"] == ["TMFA7：讀回的行情不完整"] and _baselines(first) == (0, 0, 1)
     assert "base_v" not in store.scorecard_rows()[0]["outcome"]
-    clock.wait(minutes=1)
-    assert _baselines(card.build()) == (0, 0, 1)
-    assert store.scorecard_rows()[0]["outcome"]["base_try"]["n"] == 2
-    clock.wait(minutes=10)
-    third = card.build()
-    assert _baselines(third) == (1, 0, 0) and third["items"][0]["long"]["base"] == QUIET_BASE
-    assert third["errors"] == [] and len(fetch.calls) == 4
+    for minutes, tries in ((1, 2), (10, 3)):
+        clock.wait(minutes=minutes)
+        again = card.build()
+        # A read that ends before the entry, or holds nothing, is short in the same way.
+        assert _baselines(again) == (0, 0, 1) and again["errors"] == ["TMFA7：讀回的行情不完整"]
+        tried = store.scorecard_rows()[0]["outcome"]["base_try"]
+        assert (tried["n"], tried["got"]) == (tries, tries)
+    clock.wait(minutes=60)
+    last = card.build()
+    assert _baselines(last) == (1, 0, 0) and last["items"][0]["long"]["base"] == QUIET_BASE
+    assert last["errors"] == [] and len(fetch.calls) == 5
+
+
+def test_a_read_without_the_entry_minute_itself_still_gives_a_baseline(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    _save(store, generated_at=QUIET_ENTRY)
+    # Entered at 09:09. The later read has no bar until 09:24, a quarter of an hour on: near enough.
+    gap = [row for row in QUIET if not "2026-12-21T09:09" <= row["time"] < "2026-12-21T09:24"]
+    fetch = FetchSeries(QUIET, gap)
+    result = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-21T10:40")).build()
+    assert result["items"][0]["entry_time"] == "2026-12-21T09:09:00+08:00"
+    assert _baselines(result) == (1, 0, 0) and result["errors"] == []
+    # It is set against the minutes around 09:24, the nearest bar there is: 09:09 to 09:39, where the
+    # first day has an ATR from 09:27 on and so counts for thirteen minutes.
+    entries = 2 * (6 * 31 + 13)
+    assert result["items"][0]["long"]["base"] == {"n": entries, "target": 0, "stop": 0, "open": entries, "avg_r": 0.0}
 
 
 def test_a_baseline_that_cannot_be_worked_out_is_put_off_without_failing_the_scorecard(tmp_path, monkeypatch):
@@ -906,6 +995,8 @@ def test_a_baseline_that_cannot_be_worked_out_is_put_off_without_failing_the_sco
     result = card.build()
     assert result["items"][0]["status"] == "final" and _baselines(result) == (0, 0, 1)
     assert result["errors"] == ["TMFA7：隨機對照計算失敗"]
+    tried = store.scorecard_rows()[0]["outcome"]["base_try"]
+    assert (tried["n"], tried["got"]) == (1, 1)
 
 
 def test_a_graded_record_that_no_longer_prepares_gets_no_baseline_and_no_read(tmp_path, monkeypatch):
@@ -1025,7 +1116,31 @@ def test_a_second_request_waits_for_the_first_and_reads_nothing_again(tmp_path):
     assert [_baselines(result) for result in results] == [(1, 0, 0), (1, 0, 0)]
 
 
-def test_the_baseline_read_ends_on_the_entry_day_and_fits_one_request(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("start", "minutes", "per_day", "entered", "today", "window"), [
+    # A 3m chart enters on thirty days and reads five more before them; today is as far as a read goes.
+    ("2026-12-21T09:00:30", 3, 1140, "2026-12-21T09:01", "2026-12-21", ("2026-11-21", "2026-11-16", "2026-12-21")),
+    # Read weeks later, it runs ten days past the entry and no further.
+    ("2026-12-21T09:00:30", 3, 1140, "2026-12-21T09:01", "2027-02-01", ("2026-11-21", "2026-11-16", "2026-12-31")),
+    # Monday evening belongs to Tuesday's trading day: the read goes on past Monday.
+    ("2026-12-14T21:00:30", 3, 1140, "2026-12-14T21:01", "2026-12-16", ("2026-11-14", "2026-11-09", "2026-12-16")),
+    # A 4h chart asks for 45 days and eight before them: with ten after, a day more than one read holds.
+    ("2026-12-21T09:00:30", 240, 1140, "2026-12-21T09:01", "2027-02-01", ("2026-11-06", "2026-10-30", "2026-12-31")),
+    # Without the night session every bar is filed under its own day, so the read ends on the entry day:
+    # here on the Monday after an analysis made once Friday had closed,
+    ("2026-12-18T14:00:00", 15, 300, "2026-12-21T08:45", "2026-12-22", ("2026-11-18", "2026-11-13", "2026-12-21")),
+    # and a day-only 4h chart keeps seventeen of the three weeks it asks for before its entries.
+    ("2026-12-21T09:00:30", 240, 300, "2026-12-21T09:01", "2027-02-01", ("2026-11-06", "2026-10-20", "2026-12-21")),
+])
+def test_the_baseline_read_starts_before_its_entries_and_runs_past_the_entry_day(
+        start, minutes, per_day, entered, today, window):
+    record = {"start": at(start), "minutes": minutes, "per_day": per_day, "day_only": per_day != 1140}
+    since, first, last = co.baseline_window(record, at(entered), date.fromisoformat(today))
+    assert since == at(start) - timedelta(days=co.baseline_days(minutes, per_day))
+    assert (since.date().isoformat(), first.isoformat(), last.isoformat()) == window
+    assert (last - first).days <= co.MAX_FETCH_DAYS
+
+
+def test_the_baseline_read_fits_one_request_however_far_back_it_asks(tmp_path, monkeypatch):
     store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
     # Made on Saturday after the night session: the entry is Monday's first bar.
     _save(store, generated_at="2026-12-19T06:00:00+08:00")
@@ -1033,7 +1148,7 @@ def test_the_baseline_read_ends_on_the_entry_day_and_fits_one_request(tmp_path, 
     card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-22T09:00"))
     item = card.build()["items"][0]
     assert (item["status"], item["entry_time"]) == ("final", "2026-12-21T08:45:00+08:00")
-    assert fetch.calls[-1] == ("FUT", "TMFA7", "2026-11-19", "2026-12-21")
+    assert fetch.calls[-1] == ("FUT", "TMFA7", "2026-11-14", "2026-12-22")
     # The first quarter of an hour of six earlier sessions: nothing comes before a session's open.
     assert item["long"]["base"] == {"n": 2 * 6 * 16, "target": 0, "stop": 0, "open": 2 * 6 * 16, "avg_r": 0.0}
 
@@ -1041,7 +1156,178 @@ def test_the_baseline_read_ends_on_the_entry_day_and_fits_one_request(tmp_path, 
     monkeypatch.setattr(co, "BASELINE_VERSION", co.BASELINE_VERSION + 1)
     monkeypatch.setattr(co, "baseline_days", lambda minutes, per_day: 90)
     card.build()
-    assert fetch.calls[-1] == ("FUT", "TMFA7", "2026-10-20", "2026-12-21")
+    assert fetch.calls[-1] == ("FUT", "TMFA7", "2026-10-21", "2026-12-22")
+
+
+def trading_date(row: dict) -> date:
+    """The exchange day the broker files a bar under: a night session belongs to the next trading day."""
+    opened = datetime.fromisoformat(row["time"])
+    day = opened.date()
+    if row["session"] == "afterhours" and opened.hour >= 15:
+        day += timedelta(days=1)
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    return day
+
+
+class DatedFetch(FakeFetch):
+    """Answers as the broker's history does: only the trading days asked for."""
+
+    def __call__(self, kind, code, start, end):
+        self.calls.append((kind, code, start, end))
+        return [row for row in self.rows if start <= trading_date(row).isoformat() <= end]
+
+
+@pytest.mark.parametrize(("opens", "nights", "generated_at", "entry_time", "read"), [
+    # Monday evening is filed under Tuesday,
+    ("20:00", EARLIER + ("2026-12-21",), "2026-12-21T20:59:30+08:00", "2026-12-21T21:00:00+08:00",
+     ("2026-11-16", "2026-12-23")),
+    # Friday evening under Monday,
+    ("20:00", EARLIER, "2026-12-18T20:59:30+08:00", "2026-12-18T21:00:00+08:00", ("2026-11-13", "2026-12-23")),
+    # and so is the rest of that night session, after midnight on Saturday.
+    ("23:40", EARLIER, "2026-12-19T00:39:30+08:00", "2026-12-19T00:40:00+08:00", ("2026-11-14", "2026-12-23")),
+])
+def test_an_entry_in_the_night_session_gets_its_baseline_on_a_later_day(
+        tmp_path, opens, nights, generated_at, entry_time, read):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    _save(store, generated_at=generated_at)
+    # Two and a half quiet hours of each night session; the analysis is an hour into the last.
+    fetch = DatedFetch([row for day in nights for row in zigzag(f"{day}T{opens}", 150, "afterhours")])
+    card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-23T10:00"))
+    result = card.build()
+    item = result["items"][0]
+    assert (item["status"], item["entry_time"], item["entry"]) == ("final", entry_time, 1000)
+    # A read that ended on the entry's own date would stop at that afternoon's close.
+    assert fetch.calls[-1] == ("FUT", "TMFA7", *read)
+    assert result["errors"] == [] and _baselines(result) == (1, 0, 0)
+    # A quarter of an hour either side of the same minute, on every night before.
+    entries = 2 * 31 * (len(nights) - 1)
+    assert item["long"]["base"] == {"n": entries, "target": 0, "stop": 0, "open": entries, "avg_r": 0.0}
+
+
+def test_the_first_entries_of_the_window_have_an_atr_whatever_else_is_read_with_them(tmp_path, monkeypatch):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    _save(store, generated_at=QUIET_ENTRY)
+    # Entries from Saturday the 12th on: the five sessions of the week before, and no more.
+    monkeypatch.setattr(co, "baseline_days", lambda minutes, per_day: 9)
+    fetch = DatedFetch(QUIET)
+    card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-21T10:40"))
+    item = card.build()["items"][0]
+    # The read starts five days before them, so Monday the 14th has an ATR from its first minute
+    # and counts: read from the 12th, its first 42 minutes would have none and four sessions are too few.
+    assert fetch.calls[-1] == ("FUT", "TMFA7", "2026-12-07", "2026-12-21")
+    assert item["long"]["base"] == {"n": 2 * 5 * 31, "target": 0, "stop": 0, "open": 2 * 5 * 31, "avg_r": 0.0}
+
+
+def test_a_baseline_of_an_earlier_version_is_worked_out_again(tmp_path, monkeypatch):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    record = _save(store, generated_at=QUIET_ENTRY)
+    # What the first version of baselines kept: entries from any hour of the two weeks before,
+    # and none at all for a side whose read came back short.
+    any_hour = {"n": 600, "target": 212, "stop": 371, "open": 17, "avg_r": -0.03}
+    store.save_outcomes({record: QUIET_GRADE | {
+        "long": QUIET_GRADE["long"] | {"base": any_hour}, "short": QUIET_GRADE["short"] | {"base": None}, "base_v": 1,
+    }})
+    monkeypatch.setattr(co, "grade", lambda *args, **kwargs: 1 / 0)  # the grade itself stays
+    fetch = FakeFetch(QUIET)
+    card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-22T09:00"))
+    item = card.build()["items"][0]
+    assert len(fetch.calls) == 1 and co.BASELINE_VERSION == 2
+    assert item["long"]["base"] == item["short"]["base"] == QUIET_BASE
+    assert {key: item["long"][key] for key in QUIET_GRADE["long"]} == QUIET_GRADE["long"]
+    assert store.scorecard_rows()[0]["outcome"]["base_v"] == co.BASELINE_VERSION
+    card.build()
+    assert len(fetch.calls) == 1
+
+
+def test_a_side_that_was_not_graded_gets_no_baseline(tmp_path, monkeypatch):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    _save(store, generated_at=QUIET_ENTRY, plan=summary(short_target=""))
+    worked = []
+    baseline = co.baseline
+    monkeypatch.setattr(co, "baseline", lambda *args, **kwargs: worked.append(args[2:5]) or baseline(*args, **kwargs))
+    card = co.ChartAnalysisScorecard(store, FakeFetch(QUIET), clock=lambda: at("2026-12-21T10:40"))
+    item = card.build()["items"][0]
+    assert (item["status"], item["short"]["result"], item["short"]["reason"]) == ("final", "skip", "缺目標價")
+    assert item["long"]["base"] == QUIET_BASE and item["short"]["base"] is None
+    # Only the graded side was worked out: entry, stop, target.
+    assert worked == [(1000, 990, 1010)]
+
+
+@pytest.mark.parametrize("when", ["2026-12-22T08:59:30", "soon", None])
+def test_a_retry_time_that_cannot_be_read_does_not_hold_the_baseline_back(tmp_path, when):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    record = _save(store, generated_at=QUIET_ENTRY)
+    # No time zone, or no time at all: taken as Taipei time the first would wait six hours more.
+    store.save_outcomes({record: QUIET_GRADE | {
+        "base_try": {"n": 4, "got": 1, "at": when, "why": "TMFA7：讀回的行情不完整"},
+    }})
+    fetch = FakeFetch(QUIET)
+    card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-22T09:00"))
+    result = card.build()
+    assert len(fetch.calls) == 1 and _baselines(result) == (1, 0, 0) and result["errors"] == []
+
+
+@pytest.mark.parametrize("odd", [
+    {"n": 0, "target": 0, "stop": 0, "open": 0, "avg_r": 0.0},
+    {"n": 600},
+    {"n": 600, "target": 700, "stop": 0, "open": 0, "avg_r": 0.0},
+    {"n": 600, "target": 300, "stop": 300, "open": 0, "avg_r": "x"},
+    {"n": True, "target": 1, "stop": 0, "open": 0, "avg_r": 0.0},
+    "odd",
+])
+def test_an_odd_stored_baseline_reads_as_none_and_does_not_fail_the_scorecard(tmp_path, odd):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    record = _save(store, generated_at=QUIET_ENTRY)
+    store.save_outcomes({record: QUIET_GRADE | {
+        "long": QUIET_GRADE["long"] | {"base": odd}, "short": QUIET_GRADE["short"] | {"base": QUIET_BASE},
+        "base_v": co.BASELINE_VERSION,
+    }})
+    fetch = FakeFetch(QUIET)
+    result = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-22T09:00")).build()
+    item = result["items"][0]
+    assert item["long"]["base"] is None and item["short"]["base"] == QUIET_BASE
+    # The analysis favoured the long side; the short side still has its comparison.
+    assert result["summary"]["favored"]["base"] is None and result["summary"]["short"]["base"]["n"] == 1
+    assert fetch.calls == [] and result["errors"] == []
+
+
+def test_baselines_share_the_request_s_limit_on_reads(tmp_path, monkeypatch):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    for symbol in ("TMFA7", "TXFA7"):
+        _save(store, symbol=symbol, generated_at=QUIET_ENTRY)
+    monkeypatch.setattr(co, "MAX_FETCHES", 2)
+    fetch = FakeFetch(QUIET)
+    card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-22T09:00"))
+    # Grading took both reads, so the baselines wait for the next request, which has them to spare.
+    assert _baselines(card.build()) == (0, 2, 0) and len(fetch.calls) == 2
+    assert _baselines(card.build()) == (2, 0, 0) and len(fetch.calls) == 4
+
+
+def test_a_baseline_whose_wait_is_over_but_was_not_reached_is_taken_up_next(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    for symbol in ("TMFA7", "TXFA7"):
+        _save(store, symbol=symbol, generated_at=QUIET_ENTRY)
+    watch = Stopwatch()
+
+    class SlowSeries(FetchSeries):
+        seconds = 0
+
+        def __call__(self, kind, code, start, end):
+            watch.seconds += self.seconds
+            return super().__call__(kind, code, start, end)
+
+    refused = ValueError("富邦尚未連線")
+    fetch = SlowSeries(QUIET, QUIET, refused, refused, QUIET, QUIET)
+    clock = Clock("2026-12-22T09:00")
+    card = co.ChartAnalysisScorecard(store, fetch, clock=clock, timer=watch)
+    assert _baselines(card.build()) == (0, 0, 2)
+    clock.wait(minutes=1)
+    fetch.seconds = 9
+    # Both waits are over, but the first read takes all the request's seconds. The other record
+    # was not tried, so it failed nothing: the next request takes it up, it is not put off again.
+    assert _baselines(card.build()) == (1, 1, 0) and len(fetch.calls) == 5
+    assert _baselines(card.build()) == (2, 0, 0) and len(fetch.calls) == 6
 
 
 def _based(day, result, r, target, n=100, avg=0.0, bias="bullish", clock="09:01"):
@@ -1080,6 +1366,82 @@ def test_one_night_session_counts_as_one_entry_day():
     assert co.summarize(night)["favored"]["base"]["days"] == 1
     # Tuesday's day session is another day.
     assert co.summarize(night + [_based("2026-12-22", "stop", -1.0, 50)])["favored"]["base"]["days"] == 2
+
+
+@pytest.mark.parametrize(("kind", "interval", "session_mode", "days"), [
+    ("FUT", "3m", "all", 1),
+    ("FUT", "15m", "all", 1),
+    # Twenty hours of a chart that trades nineteen a day run into the next day,
+    ("FUT", "60m", "all", 2),
+    ("FUT", "4h", "all", 5),
+    # and without the night session there are five hours a day.
+    ("FUT", "60m", "day", 4),
+    ("FUT", "4h", "day", 16),
+    ("STK", "60m", "all", 5),
+    # Records that are not graded have no walk to speak of.
+    ("FUT", "1d", "all", 1),
+    ("OPT", "5m", "all", 1),
+])
+def test_how_many_trading_days_a_walk_can_last(kind, interval, session_mode, days):
+    row = {"security_type": kind, "interval": interval, "session_mode": session_mode}
+    assert co._walk_days(row) == days
+
+
+WEEK = ("2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21")
+
+
+def _error(walks, days=WEEK):
+    """The baseline gap's error for one side a day: the first half reach the target, the rest do not."""
+    half = len(days) // 2
+    items = [_based(day, "target" if number < half else "stop", 0.5 if number < half else -1.0, 50)
+             | {"walk_days": walks.get(number)} for number, day in enumerate(days)]
+    base = co.summarize(items)["favored"]["base"]
+    assert (base["n"], base["excess"], base["days"]) == (len(days), 0.0, len(days))
+    return base["excess_se"], base["span"]
+
+
+def test_a_walk_that_lasts_past_its_entry_day_shares_its_error_with_the_days_it_runs_into():
+    # Random entries reach half; each day is half a side over or under: sqrt(6 * 0.25 * 6 / 5) / 6.
+    assert _error({}) == (0.2236, 1.0)
+    # Monday's walk lasts into Tuesday, which went the same way: twice a quarter more.
+    assert _error({0: 2}) == (0.2582, 1.17)
+    # Lasting into Wednesday as well, another quarter twice. A walk of three days stops short of Thursday,
+    assert _error({0: 3}) == (0.2887, 1.33)
+    # which went the other way and takes a quarter back.
+    assert _error({0: 4}) == (0.2582, 1.5)
+    # Friday's walk runs into the Monday after the weekend.
+    assert _error({4: 2}) == (0.2582, 1.17)
+    # A walk says nothing about the days before it: Tuesday's lasting two days adds Wednesday, not Monday.
+    assert _error({1: 2}) == (0.2582, 1.17)
+    # Two walks of the same length entered on one day both run on. With two sides on the first two
+    # and the last two days, those days are a whole side over or under and the middle two half a side:
+    # 4 * 1 + 2 * 0.25 on their own, and twice Monday's 1 times Tuesday's 1 more.
+    pairs = [_based(day, "target" if number < 3 else "stop", 0.5, 50) | {"walk_days": 2 if number == 0 else 1}
+             for number, day in enumerate(WEEK) for _ in range(2 if number in (0, 1, 4, 5) else 1)]
+    assert co.summarize(pairs)["favored"]["base"]["excess_se"] == round(math.sqrt((4.5 + 2) * 6 / 5) / 10, 4)
+    # Walks of different lengths entered on one day each reach as far as they last.
+    two = [_based("2026-12-14", "target", 0.5, 50) | {"walk_days": 3}]
+    items = two + [_based(day, "target" if number < 3 else "stop", 0.5, 50) | {"walk_days": 2 if number == 0 else 1}
+                   for number, day in enumerate(WEEK)]
+    base = co.summarize(items)["favored"]["base"]
+    # Gaps are +0.5 four times and -0.5 three times, 1/14 each off the mean; Monday holds two of them.
+    mean = 0.5 / 7
+    monday, up, down = 2 * (0.5 - mean), 0.5 - mean, -0.5 - mean
+    spread = monday ** 2 + 2 * up ** 2 + 3 * down ** 2 + 2 * (monday * up + up * up)
+    assert base["excess_se"] == pytest.approx(math.sqrt(spread * 6 / 5) / 7, abs=1e-4)
+    assert base["span"] == round((3 + 2 + 5) / 7, 2)
+
+
+def test_days_a_walk_runs_into_never_make_the_error_smaller():
+    # Wednesday's walk lasts into Thursday and Friday, which went the other way.
+    assert _error({2: 3}) == (0.2236, 1.33)
+    # A day nobody entered on is not there to share with: without Tuesday, Monday's two days end
+    # alone, and Wednesday is not taken for the day after. sqrt(4 * 0.25 * 4 / 3) / 4.
+    assert _error({0: 2}, WEEK[:1] + WEEK[2:5]) == (0.2887, 1.25)
+    # An entry day that cannot be read is a day of its own and shares nothing.
+    odd = [_based("2026-12-14", "target", 0.5, 50) | {"walk_days": 9, "entry_time": "soon"},
+           _based("2026-12-15", "stop", -1.0, 50)]
+    assert co.summarize(odd)["favored"]["base"]["excess_se"] == round(math.sqrt(2 * 0.25 * 2) / 2, 4)
 
 
 # --- route ------------------------------------------------------------------------------

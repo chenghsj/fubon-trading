@@ -268,6 +268,8 @@ export interface ChartAiScorecardItem {
     reason: string | null;
     entry: number | null;
     entry_time: string | null;
+    /** Trading days this record's walk can last, its entry day included. */
+    walk_days: number;
     long: ChartAiOutcomeSide;
     short: ChartAiOutcomeSide;
 }
@@ -287,6 +289,11 @@ export interface ChartAiScorecardBase {
     excess_se: number | null;
     /** Distinct entry days behind that error; a few make it a poor one. */
     days: number;
+    /**
+     * Trading days a walk can last, averaged over those sides. Walks that last past their entry day
+     * overlap the next days' entries, so it takes that many times more entry days to trust the error.
+     */
+    span: number;
 }
 
 export interface ChartAiScorecardStats {

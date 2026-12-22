@@ -65,9 +65,19 @@ function points(gap: number): string {
     return `${sign}${value}`;
 }
 
+/** Entry days it takes before the error can be trusted: more when walks last for days and overlap. */
+function daysNeeded(base: ChartAiScorecardBase): number {
+    return Math.ceil(SCORECARD_MIN_DAYS * Math.max(1, base.span || 1));
+}
+
 function verdictOf(base: ChartAiScorecardBase): string {
     if (base.excess_se === null) return '這些分析都在同一天進場，沒辦法估計誤差，先別下結論。';
-    if (base.days < SCORECARD_MIN_DAYS) return `進場日只有 ${base.days} 天，誤差估不準，先別下結論。`;
+    const needed = daysNeeded(base);
+    if (base.days < needed) {
+        return needed > SCORECARD_MIN_DAYS
+            ? `進場日只有 ${base.days} 天；長週期的判讀一筆要走好幾個交易日、彼此重疊，這一組至少要 ${needed} 天才估得準誤差，先別下結論。`
+            : `進場日只有 ${base.days} 天，誤差估不準，先別下結論。`;
+    }
     // A gap past its error over a handful of trades is still mostly luck, as the hint below the table says.
     if (base.n < SCORECARD_MIN_SAMPLE) return `有對照的只有 ${base.n} 筆，少於 ${SCORECARD_MIN_SAMPLE} 筆，先別下結論。`;
     if (Math.abs(base.excess) <= 2 * base.excess_se) return '相差不到誤差的兩倍，還分不出是判讀有用還是運氣。';
@@ -312,7 +322,7 @@ export function ChartAiScorecard({
                     {summary.favored.base && <BaselineNote base={summary.favored.base} />}
                     {baselinePending > 0 && (
                         <div className={s.intro} data-testid="chart-ai-scorecard-baseline-pending">
-                            還有 {baselinePending} 筆的隨機對照沒算完，按上方的重新整理鈕會接著補上。
+                            還有 {baselinePending} 筆的隨機對照沒算完，按上方的「重新評分」鈕會接著補上。
                         </div>
                     )}
                     {baselineWaiting > 0 && (
