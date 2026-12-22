@@ -806,13 +806,20 @@ def _base(value: Any) -> dict | None:
     return value
 
 
-def _side(value: Any) -> dict:
+def _side(value: Any, based: bool) -> dict:
     side = value if isinstance(value, dict) and value else _skip(None)
+    if "base" not in side:
+        return side
+    if not based:
+        # A baseline of an earlier version is being worked out again: until it is, the side has
+        # none to show, or the totals would mix two methods and count a record that still waits.
+        return {key: kept for key, kept in side.items() if key != "base"}
     # One odd stored baseline must not take the whole scorecard down; it reads as none.
-    return side | {"base": _base(side["base"])} if "base" in side else side
+    return side | {"base": _base(side["base"])}
 
 
 def _item(row: dict, outcome: dict) -> dict:
+    based = outcome.get("base_v") == BASELINE_VERSION
     return {
         "id": row["id"],
         "created_at": row["created_at"],
@@ -831,8 +838,8 @@ def _item(row: dict, outcome: dict) -> dict:
         "entry": outcome.get("entry"),
         "entry_time": outcome.get("entry_time"),
         "walk_days": _walk_days(row),
-        "long": _side(outcome.get("long")),
-        "short": _side(outcome.get("short")),
+        "long": _side(outcome.get("long"), based),
+        "short": _side(outcome.get("short"), based),
     }
 
 

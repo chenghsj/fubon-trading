@@ -1182,6 +1182,8 @@ def test_a_second_request_waits_for_the_first_and_reads_nothing_again(tmp_path):
     ("2026-12-14T21:00:30", 3, 1140, "2026-12-14T21:01", "2026-12-16", ("2026-11-14", "2026-11-09", "2026-12-16")),
     # and two weeks at the most, further than the Lunar New Year puts the next trading day off.
     ("2026-12-14T21:00:30", 3, 1140, "2026-12-14T21:01", "2027-02-01", ("2026-11-14", "2026-11-09", "2026-12-28")),
+    # An analysis made between the two sessions enters on the night's first bar, at 15:00.
+    ("2026-12-14T14:00:00", 3, 1140, "2026-12-14T15:00", "2027-02-01", ("2026-11-14", "2026-11-09", "2026-12-28")),
     # The rest of that night session, after midnight, is filed the same way.
     ("2026-12-15T02:00:30", 3, 1140, "2026-12-15T02:01", "2027-02-01", ("2026-11-15", "2026-11-10", "2026-12-29")),
     # A 4h chart asks for 45 days and eight before them,
@@ -1327,6 +1329,27 @@ def test_a_baseline_of_an_earlier_version_is_worked_out_again(tmp_path, monkeypa
     assert store.scorecard_rows()[0]["outcome"]["base_v"] == co.BASELINE_VERSION
     card.build()
     assert len(fetch.calls) == 1
+
+
+def test_a_baseline_of_an_earlier_version_is_not_shown_while_it_waits_to_be_worked_out_again(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    record = _save(store, generated_at=QUIET_ENTRY)
+    old = {"n": 600, "target": 212, "stop": 371, "open": 17, "avg_r": -0.03}
+    store.save_outcomes({record: QUIET_GRADE | {
+        "long": QUIET_GRADE["long"] | {"base": old}, "short": QUIET_GRADE["short"] | {"base": old},
+        "base_v": co.BASELINE_VERSION - 1,
+    }})
+    fetch = FetchSeries(ValueError("富邦尚未連線"), QUIET)
+    clock = Clock("2026-12-22T09:00")
+    card = co.ChartAnalysisScorecard(store, fetch, clock=clock)
+    waiting = card.build()
+    # The bars could not be read: the record waits, and what the earlier method worked out is not
+    # counted as its baseline in the meantime.
+    assert _baselines(waiting) == (0, 0, 1) and waiting["errors"] == ["TMFA7：富邦尚未連線"]
+    assert "base" not in waiting["items"][0]["short"] and waiting["summary"]["long"]["base"] is None
+    clock.wait(minutes=1)
+    done = card.build()
+    assert _baselines(done) == (1, 0, 0) and done["items"][0]["long"]["base"] == QUIET_BASE
 
 
 def test_a_side_that_was_not_graded_gets_no_baseline(tmp_path, monkeypatch):
