@@ -18,6 +18,7 @@ const scale = vi.hoisted(() => ({
     getVisibleLogicalRange: vi.fn((): { from: number; to: number } | null => null),
     setVisibleLogicalRange: vi.fn(),
     scrollToRealTime: vi.fn(),
+    scrollToPosition: vi.fn(),
 }));
 vi.mock('lightweight-charts', async () => {
     const { lwMock } = await import('./chart-session.test-harness');
@@ -545,5 +546,67 @@ describe('interval viewport', () => {
         act(() => r.update(createElement(CandleChart, { contract: { ...stk, code: '2317' } })));
         await flush();
         expect(scale.setVisibleLogicalRange).toHaveBeenCalledTimes(1);
+    });
+
+    // 手動縮放過價格軸後換商品：價格軸停在上一檔的範圍，新商品的 K 棒整個在畫面外
+    const zoomedSwitch = async () => {
+        setNow('2026-09-25T13:31:00');
+        saveInstances([]);
+        fetchMock.mockResolvedValueOnce(BARS);
+        const r = mount({ contract: stk, interval: '5m' });
+        await flush();
+        const options = { autoScale: false };
+        const price = {
+            options: () => options,
+            applyOptions: (o: object) => Object.assign(options, o),
+            getVisibleRange: () => ({ from: 575, to: 825 }),
+            setVisibleRange: vi.fn(),
+        };
+        (created.find(s => s.kind === 'Candlestick') as any).priceScale = () => price;
+        scale.scrollToPosition.mockClear();
+        return { r, options, price };
+    };
+    const show = (r: ReactTestRenderer, contract: object) =>
+        act(() => r.update(createElement(CandleChart, { contract, interval: '5m' } as any)));
+
+    it('refits the price axis when the new symbol reloads before its history arrives', async () => {
+        const { r, options, price } = await zoomedSwitch();
+        fetchMock.mockReturnValueOnce(new Promise(() => {})).mockResolvedValue(BARS);
+        const next = { ...stk, code: '2317' };
+        show(r, next);
+        // 載入中又動到價格軸，且合約物件換了一份（內容相同）→ 重新載入
+        options.autoScale = false;
+        show(r, { ...next });
+        await flush();
+        expect(options.autoScale).toBe(true);
+        expect(scale.scrollToPosition).toHaveBeenCalledWith(0, false);
+        expect(price.setVisibleRange).not.toHaveBeenCalled();
+        // 載入完成後手動縮放，同商品再載入不得被重設
+        options.autoScale = false;
+        scale.scrollToPosition.mockClear();
+        show(r, { ...next });
+        await flush();
+        expect(options.autoScale).toBe(false);
+        expect(scale.scrollToPosition).not.toHaveBeenCalled();
+    });
+
+    it.each(['failed', 'empty'])('refits once when the first history is %s, then keeps a later zoom', async kind => {
+        const { r, options } = await zoomedSwitch();
+        if (kind === 'failed') fetchMock.mockRejectedValue(new Error('timeout'));
+        else fetchMock.mockResolvedValue(kbars([]));
+        const next = { ...stk, code: '2317' };
+        show(r, next);
+        await flush();
+        expect(options.autoScale).toBe(true);
+        expect(scale.scrollToPosition).toHaveBeenCalledWith(0, false);
+        // 只有 live K 棒時使用者調過視圖，補抓成功後要保留
+        options.autoScale = false;
+        scale.scrollToPosition.mockClear();
+        fetchMock.mockReset().mockResolvedValue(BARS);
+        show(r, { ...next });
+        await flush();
+        expect(created.find(s => s.kind === 'Candlestick')!.last.length).toBeGreaterThan(0);
+        expect(options.autoScale).toBe(false);
+        expect(scale.scrollToPosition).not.toHaveBeenCalled();
     });
 });
