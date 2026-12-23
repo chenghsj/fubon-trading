@@ -529,3 +529,13 @@ def test_index_subscribe_returns_real_quote_baseline_without_waiting_for_socket_
     result = native.adapter.subscribe_index(lease())
     assert result['baseline'] is not None
     assert '40000.25' in str(result['baseline'])
+
+
+def test_broken_sdk_refuses_a_native_action_before_any_sdk_write(native):
+    native.broker.sdk_broken = True
+    with pytest.raises(HTTPException) as raised:
+        native.adapter.action(action(native, 'condition_create'))
+    assert raised.value.status_code == 503 and '沒有送出' in raised.value.detail
+    for client in (native.stock, native.futopt):
+        for method in METHODS:
+            getattr(client, method).assert_not_called()
