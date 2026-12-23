@@ -1112,6 +1112,16 @@ def test_a_baseline_already_worked_out_stays_on_show_and_is_never_lost_to_a_shor
     assert (kept["long"]["base"], kept["short"]["base"]) == (TIGHT_BASE, QUIET_BASE) and "base_try" not in kept
 
 
+def test_a_grade_whose_baseline_is_of_an_earlier_version_still_waits_for_its_baseline(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    record = _save(store, generated_at=QUIET_ENTRY, plan=summary(levels=[TIGHT, SHORT_STOP]))
+    store.save_outcomes({record: BEFORE_RISKS | {"base_v": co.BASELINE_VERSION - 1}})
+    card = co.ChartAnalysisScorecard(store, FakeFetch(TWO_DAYS_BACK), clock=lambda: at("2026-12-22T09:00"))
+    result = card.build()
+    # The baseline it has is of no use, so that is what it says it waits for.
+    assert _baselines(result) == (0, 0, 1) and result["errors"] == [TOO_LITTLE]
+
+
 @pytest.mark.parametrize("short_result, reason", [("target", None), ("open", "資料不足 20 根，以最後一根收盤計")])
 def test_what_is_said_of_the_last_bar_goes_with_the_side_it_was_said_of(tmp_path, short_result, reason):
     store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))

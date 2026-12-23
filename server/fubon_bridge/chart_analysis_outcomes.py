@@ -86,8 +86,9 @@ MAX_R = 10.0
 # The baseline is kept with the grade; a new version works it out again.
 BASELINE_VERSION = 3
 # So is each graded stop's distance in ATRs, measured from the same bars; a new version
-# measures it again. A grade settled before any was measured goes through once more, and
-# keeps the baseline it has.
+# measures it again, and until it has, the distance a grade has is still what its sides are
+# held to. A grade settled before any was measured goes through once more, and keeps the
+# baseline it has.
 RISK_VERSION = 1
 # Calendar days before an analysis whose minutes serve as random entries. Long
 # intervals look further back, until the window holds about BASELINE_BARS of their bars.
