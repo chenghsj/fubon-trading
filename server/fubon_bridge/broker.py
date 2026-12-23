@@ -27,6 +27,9 @@ _EMPTY_ORDER_REPLIES = frozenset({"查無資料", "無資料", "無此資料", "
 MUTATION_LOG = logging.getLogger("fubon_bridge.mutations")
 LOG = logging.getLogger(__name__)
 
+# Seconds Broker.close() waits for the market-data sockets to finish closing.
+MARKET_CLOSE_WAIT = 1.0
+
 
 class OrderNotSent(ValueError):
     """An order this service refused before calling the SDK: it was certainly not sent."""
@@ -143,15 +146,28 @@ class Broker:
             self.close()
 
     def close(self):
-        for socket in self.sockets.values():
-            try:
-                socket.disconnect()
-            except Exception:
-                pass
+        # fugle-marketdata's disconnect() waits up to three seconds per socket for the
+        # server to answer the close handshake. Nothing is read after this point, so the
+        # feeds close side by side and a slow answer is not waited for: it finishes on
+        # its own thread or ends with the process.
+        closers = [threading.Thread(target=self._drop_socket, args=(socket,), name='fubon-market-close', daemon=True)
+                   for socket in self.sockets.values()]
+        for closer in closers:
+            closer.start()
+        deadline = time.monotonic() + MARKET_CLOSE_WAIT
+        for closer in closers:
+            closer.join(max(0.0, deadline - time.monotonic()))
         self.connected_sockets.clear()
         if self.sdk:
             self.sdk.shutdown()
         self.sdk = None
+
+    @staticmethod
+    def _drop_socket(socket):
+        try:
+            socket.disconnect()
+        except Exception:
+            pass
 
     def ready(self):
         if self.config.mode != "demo" and (self.error or not self.sdk):

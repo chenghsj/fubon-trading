@@ -283,7 +283,7 @@ def test_cli_rebuilds_only_for_mode_restart(monkeypatch, tmp_path, signal_exit):
                 if signal_exit:
                     self._captured_signals.append(signal.SIGTERM)
     monkeypatch.setattr(cli, 'create_app', factory)
-    monkeypatch.setattr(cli.uvicorn, 'Server', Server)
+    monkeypatch.setattr(cli, 'BridgeServer', Server)
     cli.main()
     assert len(apps) == (1 if signal_exit else 2)
     if not signal_exit:

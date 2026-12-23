@@ -205,7 +205,7 @@ def test_cli_injects_checkout_watchlist_file_without_starting_a_real_server(tmp_
             self.config = config
         def run(self):
             pass
-    monkeypatch.setattr(cli.uvicorn, 'Server', Server)
+    monkeypatch.setattr(cli, 'BridgeServer', Server)
     cli.main()
     assert factory.call_args.kwargs['watchlist_store'].path == tmp_path / 'server' / '.watchlists.json'
     assert not (tmp_path / 'server' / '.watchlists.json').exists()
