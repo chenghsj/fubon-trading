@@ -10,11 +10,12 @@ from urllib.parse import urlparse
 import uuid
 
 from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from .broker import MUTATION_LOG, Broker, OrderNotSent
+from .broker import MUTATION_LOG, SDK_BROKEN_MESSAGE, Broker, OrderNotSent, is_sdk_panic
 from .config import Config, ROOT
 from .data_dir import data_paths
 from .mapping import now
@@ -69,6 +70,33 @@ class AutoHeartbeat(BaseModel):
     run_id: str
     entries_allowed: bool
     execution_allowed: bool
+
+
+class SdkPanic(Exception):
+    """The Fubon SDK's native code panicked while this request ran."""
+
+
+class SdkGuardedRoute(APIRoute):
+    """Turns a panic of the SDK's native code into `SdkPanic`.
+
+    pyo3 raises the panic as a BaseException. Left alone it passes every
+    exception handler, tears through the middleware's task group and the
+    client gets a bare HTTP 500 that says nothing about the cause. It is
+    caught here, where the endpoint returns, before it reaches any of that.
+    """
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def guarded(request: Request):
+            try:
+                return await handler(request)
+            except BaseException as error:
+                if not is_sdk_panic(error):
+                    raise
+                raise SdkPanic() from None
+
+        return guarded
 
 
 class ClientGone(Exception):
@@ -206,6 +234,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
             await asyncio.to_thread(broker.close)
 
     app = FastAPI(title="Fubon Trading local bridge", lifespan=lifespan)
+    app.router.route_class = SdkGuardedRoute
     app.state.broker = broker
     app.state.native_panels = native_panels
     app.state.session = session
@@ -326,6 +355,23 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     async def not_sent(_, error):
         # the front end reads error_code: refused before the SDK, certainly not sent
         return JSONResponse({"detail": str(error), "error_code": "OrderNotSent"}, status_code=400)
+
+    # Requests that send, change or cancel an order: a panic inside one of them
+    # leaves the outcome unknown, the front end reads 409 OrderOutcomeUnknown.
+    order_mutation_paths = {"/api/v1/order/place_order", "/api/v1/order/cancel_order",
+                            "/api/v1/order/update_price", "/api/v1/order/update_qty", "/api/v1/native/action"}
+
+    @app.exception_handler(SdkPanic)
+    async def sdk_panicked(request: Request, _):
+        if not broker.sdk_broken:
+            # Later SDK calls panic too (poisoned locks): orders are refused before the SDK from here on.
+            broker.sdk_broken = True
+            logging.getLogger("uvicorn.error").error("Fubon SDK panicked; it stays unusable until this service restarts.")
+        if request.url.path in order_mutation_paths:
+            MUTATION_LOG.error("SDK panic during %s: outcome unknown", request.url.path)
+            return JSONResponse({"detail": SDK_BROKEN_MESSAGE + "；這筆委託結果不確定，請先到券商核對，勿直接重送",
+                                 "error_code": "OrderOutcomeUnknown"}, status_code=409)
+        return JSONResponse({"detail": SDK_BROKEN_MESSAGE, "error_code": "SdkBroken"}, status_code=503)
 
     @app.exception_handler(FeatureUnavailable)
     async def unsupported_feature(_, error):

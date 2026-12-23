@@ -68,6 +68,23 @@ class OrderNotSent(ValueError):
     """An order this service refused before calling the SDK: it was certainly not sent."""
 
 
+SDK_BROKEN_MESSAGE = "富邦 SDK 內部發生錯誤，已無法使用（常見原因是磁碟空間不足）；請騰出空間後重新啟動服務"
+
+
+def is_sdk_panic(error):
+    """True for a panic raised from the Fubon SDK's native code.
+
+    pyo3 raises it as `pyo3_runtime.PanicException`, a BaseException, so no
+    `except Exception` sees it; a thread-pool endpoint may wrap it in a group.
+    After the first one the SDK's internal locks stay poisoned: every later
+    call panics too, until the process is restarted.
+    """
+    if isinstance(error, BaseExceptionGroup):
+        return any(is_sdk_panic(inner) for inner in error.exceptions)
+    kind = type(error)
+    return kind.__name__ == "PanicException" and kind.__module__.startswith("pyo3_runtime")
+
+
 
 def _masked_trade_id(ident):
     """broker:account:date:seq with only the account's last 3 characters kept."""
@@ -86,6 +103,8 @@ class Broker:
         self.emit = emit
         self.sdk_factory = sdk_factory
         self.sdk = None
+        # Set once the SDK has panicked; cleared only by building a new SDK object.
+        self.sdk_broken = False
         self.lock = threading.RLock()
         self.accounts_raw = {}
         self.catalog = {}
@@ -138,6 +157,7 @@ class Broker:
             if factory is None:
                 from fubon_neo.sdk import FubonSDK
                 factory = FubonSDK
+            self.sdk_broken = False
             if cfg.mode == "sandbox":
                 self.sdk = factory(30, 2, url=SANDBOX_URL)
                 accounts = unwrap(self.sdk.login(cfg.personal_id, "12345678", cfg.cert_path, cfg.cert_password))
@@ -1517,6 +1537,11 @@ class Broker:
             # refused here, before the SDK was called: certainly not sent
             raise OrderNotSent(str(error)) from error
 
+    def _refuse_if_sdk_broken(self):
+        """Called right before an order, change or cancel goes to the SDK."""
+        if self.sdk_broken:
+            raise OrderNotSent(SDK_BROKEN_MESSAGE + "；這次要求沒有送出")
+
     def _place(self, contract_key, order, account, *, client_tag=None, paper_cost=None, strategy_day=None, reached=None):
         reached = reached if reached is not None else [False]
         with self.lock:
@@ -1583,6 +1608,7 @@ class Broker:
                 obj = Order(**shared, quantity=order["quantity"]*(1000 if lot == "Common" else 1),
                     market_type=getattr(MarketType, {"Common": "Common", "IntradayOdd": "IntradayOdd", "Odd": "Odd"}[lot]),
                     price_type=getattr(PriceType, {"LMT": "Limit", "MKT": "Market"}[order["price_type"]]), order_type=OrderType.Stock)
+                self._refuse_if_sdk_broken()
                 reached[0] = True
                 row = unwrap(self.sdk.stock.place_order(self.raw_account(account), obj))
             else:
@@ -1592,6 +1618,7 @@ class Broker:
                 obj = FutOptOrder(**shared, lot=order["quantity"], market_type=getattr(FutOptMarketType, market),
                     price_type=getattr(FutOptPriceType, {"LMT": "Limit", "MKT": "Market", "MKP": "RangeMarket"}[order["price_type"]]),
                     order_type=getattr(FutOptOrderType, {"New": "New", "Cover": "Close", "Auto": "Auto", "DayTrade": "FdayTrade"}[order.get("octype", "Auto")]))
+                self._refuse_if_sdk_broken()
                 reached[0] = True
                 row = unwrap(self.sdk.futopt.place_order(self.raw_account(account), obj))
             trade = self._remember(row, contract, account)
@@ -1712,6 +1739,7 @@ class Broker:
             if current["status"]["status"] not in ACTIVE:
                 raise ValueError("此委託已無可改刪數量")
             raw = self.raw_orders[ident]
+            self._refuse_if_sdk_broken()
             client = self.sdk.futopt if account["account_type"] == "F" else self.sdk.stock
             if action == "cancel":
                 row = unwrap(client.cancel_order(self.raw_account(account), raw))

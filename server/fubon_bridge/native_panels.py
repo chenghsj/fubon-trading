@@ -23,6 +23,7 @@ from fastapi import HTTPException
 from .account_rate import ACCOUNT_READS
 from .history_cache import cached_read
 from .feature_errors import FeatureUnavailable
+from .broker import SDK_BROKEN_MESSAGE
 from .mapping import field, now, unwrap
 from .native_models import NativeQuery
 
@@ -1054,6 +1055,8 @@ class NativePanels:
             cfg = self.broker.config
             if cfg.mode not in {'sandbox','live'} or cfg.mode=='live' and not cfg.live_enabled:
                 raise HTTPException(409, 'Paper／展示模式不會送出或取消券商條件單、批次及複式委託；可先檢核草稿')
+            if self.broker.sdk_broken:
+                raise HTTPException(503, SDK_BROKEN_MESSAGE + '；這次要求沒有送出')
             fingerprint = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
             if body.request_id in self.actions:
                 old = self.actions[body.request_id]
