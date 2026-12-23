@@ -974,8 +974,19 @@ export function ChartAiWorkspace({
                         }}
                     />
                     {analyzing ? (
-                        <Button size="sm" variant="outline" onClick={cancelAnalysis}>
-                            取消
+                        // 進度併在取消鈕上：控制列不隨結果捲動，往下看報告時仍看得到
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            aria-label="取消"
+                            title={`正在以 ${activeEngineLabel} 分析 ${symbol}`}
+                            onClick={cancelAnalysis}
+                        >
+                            <Loader2 size={13} className="animate-spin" aria-hidden />
+                            <span className="tabular-nums">取消（{elapsedSec}s）</span>
+                            <span className="sr-only" role="status">
+                                {`正在以 ${activeEngineLabel} 分析 ${symbol}…`}
+                            </span>
                         </Button>
                     ) : (
                         <Button
@@ -999,19 +1010,12 @@ export function ChartAiWorkspace({
             </div>
 
             <div className={cn(styles.body, compact && styles.panelBody, expanded && styles.expandedBody)}>
-                {(loadingProviders || analyzing) && (
+                {loadingProviders && !analyzing && (
                     <div className={styles.statusBar} role="status">
                         <span className={styles.statusLeft}>
                             <Loader2 size={14} className={`${styles.spinner} animate-spin`} aria-hidden />
-                            {loadingProviders && !analyzing
-                                ? '正在檢查本機 AI 引擎…'
-                                : `正在以 ${activeEngineLabel} 分析 ${symbol}（${elapsedSec}s）…`}
+                            正在檢查本機 AI 引擎…
                         </span>
-                        {analyzing && (
-                            <Button size="compact" variant="ghost" onClick={cancelAnalysis}>
-                                停止
-                            </Button>
-                        )}
                     </div>
                 )}
 

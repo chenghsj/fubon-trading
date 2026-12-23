@@ -1138,8 +1138,19 @@ privMoney ? (
                         }}
                     />
                     {analyzing ? (
-                        <Button size="sm" variant="outline" onClick={cancelReview}>
-                            取消
+                        // 進度併在取消鈕上：控制列不隨結果捲動，往下看報告時仍看得到
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            aria-label="取消"
+                            title={`正在以 ${activeEngineLabel} 分析 ${periodText} 交易紀錄`}
+                            onClick={cancelReview}
+                        >
+                            <Loader2 size={13} className="animate-spin" aria-hidden />
+                            <span className="tabular-nums">取消（{elapsedSec}s）</span>
+                            <span className="sr-only" role="status">
+                                {`正在以 ${activeEngineLabel} 分析 ${periodText} 交易紀錄…`}
+                            </span>
                         </Button>
                     ) : (
                         <Button
@@ -1166,21 +1177,12 @@ privMoney ? (
             </div>
 
             <div className={cn(dialogStyles.body, compact && dialogStyles.panelBody, expanded && dialogStyles.expandedBody)}>
-                {(loadingSummary || analyzing || loadingProviders) && (
+                {!analyzing && (loadingSummary || loadingProviders) && (
                     <div className={dialogStyles.statusBar} role="status">
                         <span className={dialogStyles.statusLeft}>
                             <Loader2 size={14} className={`${dialogStyles.spinner} animate-spin`} aria-hidden />
-                            {analyzing
-                                ? `正在以 ${activeEngineLabel} 分析 ${periodText} 交易紀錄（${elapsedSec}s）…`
-                                : loadingSummary
-                                    ? `正在讀取 ${periodText} 交易資料…`
-                                    : '正在檢查本機 AI 引擎…'}
+                            {loadingSummary ? `正在讀取 ${periodText} 交易資料…` : '正在檢查本機 AI 引擎…'}
                         </span>
-                        {analyzing && (
-                            <Button size="compact" variant="ghost" onClick={cancelReview}>
-                                停止
-                            </Button>
-                        )}
                     </div>
                 )}
 

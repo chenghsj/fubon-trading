@@ -573,6 +573,10 @@ describe('ChartAiDialog', () => {
         });
         await user.click(screen.getByRole('button', { name: '重新分析' }));
         const cancelBtn = await screen.findByRole('button', { name: '取消' });
+        // 進度顯示在不隨結果捲動的取消鈕上，結果區不再另有一條分析中狀態列
+        expect(cancelBtn.textContent).toMatch(/取消（\d+s）/);
+        expect(within(cancelBtn).getByRole('status').textContent).toMatch(/^正在以 .+ 分析 .+…$/);
+        expect(screen.queryByRole('button', { name: '停止' })).toBeNull();
         await user.click(cancelBtn);
         expect(capturedSignal?.aborted).toBe(true);
     });
