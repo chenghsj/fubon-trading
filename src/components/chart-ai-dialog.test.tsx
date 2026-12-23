@@ -573,6 +573,11 @@ describe('ChartAiDialog', () => {
         });
         await user.click(screen.getByRole('button', { name: '重新分析' }));
         const cancelBtn = await screen.findByRole('button', { name: '取消' });
+        // 進度顯示在不隨結果捲動的取消鈕上，結果區不再另有一條分析中狀態列
+        expect(cancelBtn.textContent).toMatch(/取消（\d+s）/);
+        // 已有結果：結果區不再放會被捲走的分析中狀態列
+        expect(screen.getByRole('status').className).toContain('sr-only');
+        expect(screen.queryByRole('button', { name: '停止' })).toBeNull();
         await user.click(cancelBtn);
         expect(capturedSignal?.aborted).toBe(true);
     });
@@ -598,6 +603,8 @@ describe('ChartAiDialog', () => {
         render(<Harness daySessions={new Promise(() => {})} />);
         await waitFor(() => expect(mocks.fetchProviders).toHaveBeenCalledTimes(1));
         await user.click(screen.getByRole('button', { name: '開始分析' }));
+        // 還沒有結果：結果區是空的，分析中的說明留在結果區
+        expect((await screen.findByRole('status')).textContent).toMatch(/^正在以 .+ 分析 .+…$/);
         await user.click(await screen.findByRole('button', { name: '取消' }));
         expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
         expect(mocks.requestAnalysis).not.toHaveBeenCalled();
