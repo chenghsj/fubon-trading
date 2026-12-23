@@ -163,6 +163,26 @@ describe.skipIf(!supported)('dev service commands with real isolated processes',
         expect((await f.command('status')).stdout).toContain('未執行');
     }, 30000);
 
+    it('still says the services have not stopped when an earlier look failed and later ones worked', async () => {
+        const f = await fixture();
+        const script = path.join(f.root, 'scripts/dev-fubon-processes.mjs');
+        const source = await readFile(script, 'utf8');
+        expect(source).toContain('const STOP_WAIT_MS = 100000;');
+        await writeFile(script, source.replace('const STOP_WAIT_MS = 100000;', 'const STOP_WAIT_MS = 3000;'));
+        const marker = path.join(f.root, 'lsof-fails');
+        await writeFile(path.join(f.root, 'bin/lsof'), `#!/bin/sh\nif [ -f "$FUBON_TEST_LSOF_FAILS" ]; then rm -f "$FUBON_TEST_LSOF_FAILS"; exit 2; fi\nPATH="\${PATH#*:}" exec lsof "$@"\n`);
+        await chmod(path.join(f.root, 'bin/lsof'), 0o700);
+        // The bridge outlasts the shortened wait, so the last looks work and show it still there.
+        f.start('start', { FUBON_TEST_STOP_SECONDS: '6', FUBON_TEST_LSOF_FAILS: marker });
+        await f.ready();
+        const stopped = await f.command('stop', 20000, { FUBON_TEST_LSOF_FAILS: marker });
+        expect(stopped.code).toBe(1);
+        expect(existsSync(marker)).toBe(false);
+        expect(stopped.stderr).toContain('服務尚未完成停止');
+        for (let i = 0; i < 100 && !(await f.command('status')).stdout.includes('未執行'); i++) await delay(100);
+        expect((await f.command('status')).stdout).toContain('未執行');
+    }, 40000);
+
     it('refuses to stop services from a different checkout even on explicitly selected ports', async () => {
         const first = await fixture();
         first.start();
