@@ -86,6 +86,7 @@ function response(overrides: Partial<ChartAiScorecardResponse> = {}): ChartAiSco
         horizon_bars: 20,
         baseline_days: [30, 45],
         baseline_near: 15,
+        min_risk_atr: 0.25,
         baseline_pending: 0,
         baseline_waiting: 0,
         errors: [],
@@ -154,6 +155,8 @@ describe('ChartAiScorecard', () => {
         const method = await screen.findByTestId('chart-ai-scorecard-method');
         expect(method.textContent).toContain('收盤越過才出場');
         expect(method.textContent).toContain('第 20 根的收盤');
+        expect(method.textContent).toContain('停損離進場價不到當時平均波動（該週期的 ATR）的 0.25 倍時，那一邊不評');
+        expect(method.textContent).toContain('這要讀到分析之前的行情才量得出來，和隨機對照同時算。');
         expect(method.textContent).toContain('改在分析之前 30 天內（長週期最多 45 天）、同一時段前後 15 分鐘內的隨機時間，多空各進場一次');
         expect(method.textContent).toContain('目標近、停損遠時這個比例本來就高，開盤前後也比盤中高');
         expect(mocks.fetchScorecard).toHaveBeenCalledWith({ symbol: 'TMFA7', limit: SCORECARD_LIMIT }, expect.any(AbortSignal));
@@ -247,7 +250,7 @@ describe('ChartAiScorecard', () => {
         render(<ChartAiScorecard active symbol="TMFA7" reloadTick={0} onOpenRecord={vi.fn()} />);
 
         const pending = await screen.findByTestId('chart-ai-scorecard-baseline-pending');
-        expect(pending.textContent).toBe('還有 7 筆的隨機對照沒算完，按上方的「重新評分」鈕會接著補上。');
+        expect(pending.textContent).toBe('還有 7 筆的隨機對照或停損距離沒算完，按上方的「重新評分」鈕會接著補上。');
         const favored = within(screen.getByRole('table', { name: '方向' })).getByRole('row', { name: /照判讀方向/ });
         const cells = within(favored).getAllByRole('cell');
         // 目標率 is for all 40 sides; the baseline only for the 20 that have one.
@@ -261,9 +264,21 @@ describe('ChartAiScorecard', () => {
         render(<ChartAiScorecard active symbol="TMFA7" reloadTick={0} onOpenRecord={vi.fn()} />);
 
         const waiting = await screen.findByTestId('chart-ai-scorecard-baseline-waiting');
-        expect(waiting.textContent).toBe('有 3 筆的隨機對照這次沒算出來，過一陣子再開成績單會自動再試。');
+        expect(waiting.textContent).toBe('有 3 筆的隨機對照或停損距離這次沒算出來，過一陣子再開成績單會自動再試。');
         // Pressing refresh would not help these, so the other hint stays away.
         expect(screen.queryByTestId('chart-ai-scorecard-baseline-pending')).toBeNull();
+    });
+
+    it('speaks only of baselines for a server that does not measure stops', async () => {
+        const old = { ...withFavoredBase(versusRandom()), min_risk_atr: undefined, baseline_pending: 7, baseline_waiting: 3 };
+        mocks.fetchScorecard.mockResolvedValue(old);
+        render(<ChartAiScorecard active symbol="TMFA7" reloadTick={0} onOpenRecord={vi.fn()} />);
+
+        const pending = await screen.findByTestId('chart-ai-scorecard-baseline-pending');
+        expect(pending.textContent).toBe('還有 7 筆的隨機對照沒算完，按上方的「重新評分」鈕會接著補上。');
+        expect(screen.getByTestId('chart-ai-scorecard-baseline-waiting').textContent)
+            .toBe('有 3 筆的隨機對照這次沒算出來，過一陣子再開成績單會自動再試。');
+        expect(screen.getByTestId('chart-ai-scorecard-method').textContent).not.toContain('那一邊不評');
     });
 
     it('shows each side of a record against its own random entries', async () => {
@@ -289,6 +304,7 @@ describe('ChartAiScorecard', () => {
             ...withFavoredBase(undefined),
             baseline_days: undefined,
             baseline_near: undefined,
+            min_risk_atr: undefined,
             baseline_pending: undefined,
             baseline_waiting: undefined,
         };
@@ -297,6 +313,8 @@ describe('ChartAiScorecard', () => {
 
         const method = await screen.findByTestId('chart-ai-scorecard-method');
         expect(method.textContent).toContain('分析之前 30 天內（長週期最多 45 天）、同一時段前後 15 分鐘內');
+        // It grades every stop, however close, so the rule is not claimed for it.
+        expect(method.textContent).not.toContain('那一邊不評');
         expect(screen.queryByTestId('chart-ai-scorecard-baseline-pending')).toBeNull();
         expect(screen.queryByTestId('chart-ai-scorecard-baseline-waiting')).toBeNull();
         const favored = within(screen.getByRole('table', { name: '方向' })).getByRole('row', { name: /照判讀方向/ });

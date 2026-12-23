@@ -269,6 +269,11 @@ export function ChartAiScorecard({
     const horizon = data?.horizon_bars ?? 20;
     const [baselineDays, baselineMaxDays] = data?.baseline_days ?? [30, 45];
     const baselineNear = data?.baseline_near ?? 15;
+    // Said only when the server applies it: an older one grades every stop, however close.
+    const minRiskAtr = data?.min_risk_atr;
+    // What a record still waits for: such a server measures its stops along with the baseline,
+    // and a record may lack either.
+    const awaited = minRiskAtr === undefined ? '隨機對照' : '隨機對照或停損距離';
     const baselinePending = data?.baseline_pending ?? 0;
     const baselineWaiting = data?.baseline_waiting ?? 0;
 
@@ -303,6 +308,9 @@ export function ChartAiScorecard({
                         {[
                             '假設分析一完成就照該方向進場：停損用失效價，要該週期 K 棒收盤越過才出場；目標用目標價，碰到就出場。',
                             `之後 ${horizon} 根 K 棒內都沒到，就用第 ${horizon} 根的收盤計算。R 是賺賠除以進場到停損的距離。`,
+                            minRiskAtr === undefined
+                                ? ''
+                                : `停損離進場價不到當時平均波動（該週期的 ATR）的 ${minRiskAtr} 倍時，那一邊不評：停損要等 K 棒收盤才認定，離得這麼近，一越過往往已是好幾 R，R 失去意義。這要讀到分析之前的行情才量得出來，和隨機對照同時算。`,
                             '隨機進場平均約 0R，但行情單邊時，順勢的一邊本來就偏正，所以也分開列出做多、做空。',
                             `「隨機對照」是把同樣的停損與目標距離（依當時的波動換算），改在分析之前 ${baselineDays} 天內（長週期最多 ${baselineMaxDays} 天）、同一時段前後 ${baselineNear} 分鐘內的隨機時間，多空各進場一次，目標先到的比例。`,
                             '目標近、停損遠時這個比例本來就高，開盤前後也比盤中高，目標率要跟它比，才看得出判讀有沒有幫助。',
@@ -322,12 +330,12 @@ export function ChartAiScorecard({
                     {summary.favored.base && <BaselineNote base={summary.favored.base} />}
                     {baselinePending > 0 && (
                         <div className={s.intro} data-testid="chart-ai-scorecard-baseline-pending">
-                            還有 {baselinePending} 筆的隨機對照沒算完，按上方的「重新評分」鈕會接著補上。
+                            還有 {baselinePending} 筆的{awaited}沒算完，按上方的「重新評分」鈕會接著補上。
                         </div>
                     )}
                     {baselineWaiting > 0 && (
                         <div className={s.intro} data-testid="chart-ai-scorecard-baseline-waiting">
-                            有 {baselineWaiting} 筆的隨機對照這次沒算出來，過一陣子再開成績單會自動再試。
+                            有 {baselineWaiting} 筆的{awaited}這次沒算出來，過一陣子再開成績單會自動再試。
                         </div>
                     )}
                     {summary.favored.n < SCORECARD_MIN_SAMPLE && (

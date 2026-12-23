@@ -333,9 +333,11 @@ export interface ChartAiScorecardResponse {
     baseline_days?: [number, number];
     /** Random entries are this many minutes either side of the analysis's own time of day. */
     baseline_near?: number;
-    /** Final grades whose random-entry baseline the next request takes up. */
+    /** A side whose stop was measured nearer the entry than this many ATRs of its interval reads as not graded. */
+    min_risk_atr?: number;
+    /** Final grades whose random-entry baseline, or stop distances, the next request takes up. */
     baseline_pending?: number;
-    /** Final grades whose baseline could not be read and is tried again later. */
+    /** Final grades for which those could not be worked out and are tried again later. */
     baseline_waiting?: number;
     items: ChartAiScorecardItem[];
     summary: ChartAiScorecardSummary;
