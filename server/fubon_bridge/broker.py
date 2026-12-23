@@ -28,7 +28,7 @@ MUTATION_LOG = logging.getLogger("fubon_bridge.mutations")
 LOG = logging.getLogger(__name__)
 
 
-# Reads to Fubon's market-data service that one chart may have in flight at once.
+# Chart reads to Fubon's market-data service in flight at once, over all charts.
 _CANDLE_READS = threading.BoundedSemaphore(8)
 
 
@@ -45,7 +45,7 @@ def _side_by_side(calls):
         with _CANDLE_READS:
             try:
                 results[index] = (function(*args), None)
-            except BaseException as error:
+            except Exception as error:
                 results[index] = (None, error)
 
     threads = [threading.Thread(target=run, args=(index, function, args), name="fubon-candles", daemon=True)
