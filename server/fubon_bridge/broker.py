@@ -1726,6 +1726,8 @@ class Broker:
             self.ready()
             if self.config.mode == "live" and not self.config.live_enabled:
                 raise ValueError("正式改刪單未啟用")
+            # Before the fresh order read below: with a broken SDK that read panics too.
+            self._refuse_if_sdk_broken()
             trade = self.trades.get(ident)
             if not trade:
                 raise ValueError("請先重新整理委託，無法辨識此委託")
@@ -1739,7 +1741,6 @@ class Broker:
             if current["status"]["status"] not in ACTIVE:
                 raise ValueError("此委託已無可改刪數量")
             raw = self.raw_orders[ident]
-            self._refuse_if_sdk_broken()
             client = self.sdk.futopt if account["account_type"] == "F" else self.sdk.stock
             if action == "cancel":
                 row = unwrap(client.cancel_order(self.raw_account(account), raw))

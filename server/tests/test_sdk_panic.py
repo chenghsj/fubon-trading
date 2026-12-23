@@ -130,14 +130,16 @@ def test_a_healthy_sdk_still_receives_the_order():
 
 
 def test_broken_sdk_refuses_a_cancel_before_the_sdk():
-    from test_bridge import fake_live_broker, night_order_results
+    from test_bridge import fake_live_broker
     broker, row, captured = fake_live_broker("afterhours")
     account = broker.account_rows()[0]
     trade = broker._remember(row, broker.catalog["TXFK6"], account)
-    broker.sdk.futopt.get_order_results = night_order_results([], [row])
+    # every SDK call panics once it is broken, the order read before a cancel included
+    broker.sdk.futopt.get_order_results = Mock(side_effect=PanicException(POISONED))
     broker.sdk_broken = True
     with pytest.raises(OrderNotSent, match='沒有送出'):
         broker.mutate(trade["order"]["id"], "cancel")
+    broker.sdk.futopt.get_order_results.assert_not_called()
     assert not captured
 
 
