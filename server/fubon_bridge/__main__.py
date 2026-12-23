@@ -31,16 +31,12 @@ def log_mutation_refusals(folder):
     logger.setLevel(logging.INFO)
 
 
-# Once a stop is requested, requests already running get this long to finish. Without a
-# limit uvicorn waits for every one of them, so a single request that does not return,
-# such as a subscription waiting for a market connection, holds the whole stop.
-SHUTDOWN_GRACE_SECONDS = 5
-
-
 class BridgeServer(uvicorn.Server):
     async def shutdown(self, sockets=None):
         # uvicorn waits for open connections before it shuts the application down, and an
         # event stream ends only when its reader leaves. Hang up first, on every kind of stop.
+        # Requests in flight are still waited for, with no limit of ours: cancelling them
+        # would close the broker under an order that is only half sent.
         try:
             self.config.app.state.end_streams()
         finally:
@@ -51,8 +47,7 @@ def server_config(app, port):
     log_config = deepcopy(uvicorn.config.LOGGING_CONFIG)
     # With the time on every line, a slow start or stop shows which step took it.
     log_config["formatters"]["default"]["fmt"] = "%(asctime)s %(levelprefix)s %(message)s"
-    return uvicorn.Config(app, host='127.0.0.1', port=port, access_log=False,
-                          timeout_graceful_shutdown=SHUTDOWN_GRACE_SECONDS, log_config=log_config)
+    return uvicorn.Config(app, host='127.0.0.1', port=port, access_log=False, log_config=log_config)
 
 
 def main():

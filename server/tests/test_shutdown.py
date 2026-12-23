@@ -1,8 +1,8 @@
-"""停止服務時的收尾必須有上限。
+"""停止服務時，該放手的馬上放手，該等的等完。
 
 `pnpm stop` 與啟動器只送 SIGTERM、不強制終止；橋接服務若為了等一條不會自己結束的
-連線、一個不會回來的請求，或逐一等行情 socket 關閉而遲遲不退出，停止就會被回報為
-失敗，重新啟動也停在一半。全程離線。
+即時串流，或逐一等行情 socket 關閉而遲遲不退出，停止就會被回報為失敗，重新啟動也
+停在一半。進行中的請求則相反：要等它做完才關閉券商連線，不能取消。全程離線。
 """
 import logging
 import re
@@ -119,9 +119,9 @@ def test_a_client_holding_the_event_stream_cannot_hold_a_stop(tmp_path):
             assert chunk, received
             received += chunk
         assert b' 200 ' in received.split(b'\r\n', 1)[0]
-        # The stop arrives while the client still reads and never hangs up. It ends well
-        # inside the grace period, and with the stream's own ending rather than a cancel.
-        assert bridge.stops_within(cli.SHUTDOWN_GRACE_SECONDS - 2)
+        # The stop arrives while the client still reads and never hangs up. The stream
+        # ends by itself, and nothing has to be cancelled for the stop to go on.
+        assert bridge.stops_within(3)
         while chunk := client.recv(4096):
             received += chunk
         assert received.endswith(b'0\r\n\r\n')
@@ -144,25 +144,30 @@ def test_a_stream_opened_after_the_hang_up_ends_at_once(tmp_path):
         assert received.endswith(b'0\r\n\r\n')
 
 
-def test_a_request_that_does_not_finish_cannot_hold_a_stop(tmp_path, monkeypatch):
-    """Such as a subscription waiting for a market connection that is not coming."""
-    monkeypatch.setattr(cli, 'SHUTDOWN_GRACE_SECONDS', 1)
+def test_a_stop_waits_for_a_request_in_flight_and_closes_the_broker_after_it(tmp_path, monkeypatch):
+    """Cancelling it would close the broker under an order that is only half sent."""
     entered, release = threading.Event(), threading.Event()
 
-    def stuck(*_):
+    def slow(*_):
         entered.set()
         release.wait(30)
 
     with Bridge(tmp_path) as bridge:
-        monkeypatch.setattr(bridge.app.state.broker, 'subscribe', stuck)
+        monkeypatch.setattr(bridge.app.state.broker, 'subscribe', slow)
         try:
-            bridge.send('POST', '/api/v1/stream/subscribe', b'{"contract":{"code":"2330","security_type":"STK"},"quote_type":"Tick"}')
+            client = bridge.send('POST', '/api/v1/stream/subscribe', b'{"contract":{"code":"2330","security_type":"STK"},"quote_type":"Tick"}')
             assert entered.wait(5)
-            assert bridge.stops_within(4)
-            assert not release.is_set()
+            assert not bridge.stops_within(1.5)
+            assert 'Shutting down' in bridge.log and 'Closing broker connections.' not in bridge.log
         finally:
             release.set()
-    assert any(line.startswith('Cancel 1 running task') for line in bridge.log)
+        assert bridge.stops_within(5)
+        answer = b''
+        while chunk := client.recv(4096):
+            answer += chunk
+        # The caller gets the real answer, not an error for something the broker did.
+        assert b' 200 ' in answer.split(b'\r\n', 1)[0] and b'"success":true' in answer
+    assert 'Closing broker connections.' in bridge.log and not any(line.startswith('Cancel') for line in bridge.log)
 
 
 def test_server_log_lines_carry_the_time():
@@ -173,7 +178,7 @@ def test_server_log_lines_carry_the_time():
     assert re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} .*Shutting down', line)
 
 
-def test_the_cli_serves_with_the_bounded_stop(tmp_path, monkeypatch):
+def test_the_cli_serves_with_no_limit_on_requests_in_flight(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, 'ROOT', tmp_path)
     monkeypatch.setattr('sys.argv', ['bridge', '--no-browser'])
     monkeypatch.setattr(cli.Config, 'from_env', lambda: Config())
@@ -181,4 +186,5 @@ def test_the_cli_serves_with_the_bounded_stop(tmp_path, monkeypatch):
     served = Mock(return_value=Mock(force_exit=False, _captured_signals=[]))
     monkeypatch.setattr(cli, 'BridgeServer', served)
     cli.main()
-    assert served.call_args.args[0].timeout_graceful_shutdown == cli.SHUTDOWN_GRACE_SECONDS
+    # When such a limit ends, uvicorn cancels whatever still runs, an order included.
+    assert served.call_args.args[0].timeout_graceful_shutdown is None
