@@ -144,6 +144,25 @@ describe.skipIf(!supported)('dev service commands with real isolated processes',
         expect((await f.command('status')).stdout).toContain('未執行');
     }, 30000);
 
+    it('says that it could not look, not that the services are still up, when the looks keep failing', async () => {
+        const f = await fixture();
+        // The real wait is 100 seconds; this copy of the script gives up after three.
+        const script = path.join(f.root, 'scripts/dev-fubon-processes.mjs');
+        const source = await readFile(script, 'utf8');
+        expect(source).toContain('const STOP_WAIT_MS = 100000;');
+        await writeFile(script, source.replace('const STOP_WAIT_MS = 100000;', 'const STOP_WAIT_MS = 3000;'));
+        const marker = path.join(f.root, 'lsof-fails');
+        await writeFile(path.join(f.root, 'bin/lsof'), `#!/bin/sh\nif [ -f "$FUBON_TEST_LSOF_FAILS" ]; then exit 2; fi\nPATH="\${PATH#*:}" exec lsof "$@"\n`);
+        await chmod(path.join(f.root, 'bin/lsof'), 0o700);
+        f.start('start', { FUBON_TEST_STOP_SECONDS: '1', FUBON_TEST_LSOF_FAILS: marker });
+        await f.ready();
+        const stopped = await f.command('stop', 20000, { FUBON_TEST_LSOF_FAILS: marker });
+        expect(stopped.code).toBe(1);
+        expect(stopped.stderr).toContain('無法確認服務是否已停止');
+        await rm(marker);
+        expect((await f.command('status')).stdout).toContain('未執行');
+    }, 30000);
+
     it('refuses to stop services from a different checkout even on explicitly selected ports', async () => {
         const first = await fixture();
         first.start();

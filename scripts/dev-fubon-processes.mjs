@@ -274,6 +274,7 @@ export async function stopServices(root, config) {
         catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
     const started = Date.now();
+    let looked = true;
     while (Date.now() - started < STOP_WAIT_MS) {
         try {
             const [ui, api, owner] = await Promise.all([listeners(config.uiPort), listeners(config.apiPort), recordOwner(status.root, status.record)]);
@@ -281,12 +282,15 @@ export async function stopServices(root, config) {
                 console.log('目前專案的前端與 API 已停止。');
                 return;
             }
+            looked = true;
         } catch {
             // The signal is already sent. An lsof or ps that fails or times out on a busy
             // machine says nothing about the services, so look again instead of giving up.
+            looked = false;
         }
         // Each look runs lsof and ps: keep an ordinary stop quick, a long wait light.
         await pause(Date.now() - started < 5000 ? 100 : 500);
     }
+    if (!looked) throw new Error('無法確認服務是否已停止（程序查詢失敗），未強制終止；請執行 pnpm status 檢查。');
     throw new Error('服務尚未完成停止，未強制終止；請執行 pnpm status 檢查。');
 }
