@@ -37,13 +37,13 @@ async function fixture(ports?: [number, number]) {
     await writeFile(path.join(root, '.env'), 'FUBON_MODE=demo\n');
     await writeFile(path.join(root, 'node_modules/vite/bin/vite.js'), `require('node:http').createServer((q,s)=>{s.setHeader('Content-Type','application/json');s.end(JSON.stringify({pid:process.pid}));}).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1');`);
     const python = execFileSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim();
-    await writeFile(path.join(root, 'server/.venv/bin/fubon-bridge'), `import os,signal,sys,json,time\nfrom http.server import HTTPServer,BaseHTTPRequestHandler\nclass Handler(BaseHTTPRequestHandler):\n def do_GET(self):\n  data={'enrolled':True,'origin':sys.argv[sys.argv.index('--ui-url')+1],'pid':os.getpid()}\n  if not os.environ.get('FUBON_LEGACY_TEST'):data['mode']=os.environ.get('FUBON_MODE','demo')\n  self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(json.dumps(data).encode())\n def log_message(self,*args):pass\nserver=HTTPServer(('127.0.0.1',int(os.environ['FUBON_PORT'])),Handler)\ndef linger(*_):\n server.socket.close();time.sleep(float(os.environ['FUBON_TEST_STOP_SECONDS']));os._exit(0)\nif os.environ.get('FUBON_TEST_STOP_SECONDS'):signal.signal(signal.SIGTERM,linger)\nserver.serve_forever()\n`);
+    await writeFile(path.join(root, 'server/.venv/bin/fubon-bridge'), `import os,signal,sys,json,time\nfrom http.server import HTTPServer,BaseHTTPRequestHandler\nclass Handler(BaseHTTPRequestHandler):\n def do_GET(self):\n  data={'enrolled':True,'origin':sys.argv[sys.argv.index('--ui-url')+1],'pid':os.getpid()}\n  if not os.environ.get('FUBON_LEGACY_TEST'):data['mode']=os.environ.get('FUBON_MODE','demo')\n  self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(json.dumps(data).encode())\n def log_message(self,*args):pass\nserver=HTTPServer(('127.0.0.1',int(os.environ['FUBON_PORT'])),Handler)\ndef linger(*_):\n server.socket.close()\n if os.environ.get('FUBON_TEST_LSOF_FAILS'):open(os.environ['FUBON_TEST_LSOF_FAILS'],'w').close()\n time.sleep(float(os.environ['FUBON_TEST_STOP_SECONDS']));os._exit(0)\nif os.environ.get('FUBON_TEST_STOP_SECONDS'):signal.signal(signal.SIGTERM,linger)\nserver.serve_forever()\n`);
     await writeFile(path.join(root, 'bin/uv'), `#!${python}\nimport json,os,sys\nroot=os.path.dirname(os.path.dirname(os.path.realpath(__file__)))\nwith open(root+'/uv-args.json','w') as out: json.dump(sys.argv[1:],out)\nos.chdir(root+'/server')\nos.execv(sys.executable,[sys.executable,root+'/server/.venv/bin/fubon-bridge']+sys.argv[sys.argv.index('fubon-bridge')+1:])\n`);
     await chmod(path.join(root, 'bin/uv'), 0o700);
     const [uiPort, apiPort] = ports ?? [await freePort(), await freePort()];
     const args = ['--ui-port', String(uiPort), '--api-port', String(apiPort), '--no-browser'];
     const env = { ...process.env, PATH: `${root}/bin:${process.env.PATH}`, FUBON_MODE: 'demo' };
-    const command = (action: string, timeout = 12000) => exec(process.execPath, ['scripts/dev-fubon.mjs', ...(action === 'start' ? [] : [action]), ...args], { cwd: root, env, timeout }).then(r => ({ ...r, code: 0 })).catch(e => ({ stdout: e.stdout as string, stderr: e.stderr as string, code: e.code as number }));
+    const command = (action: string, timeout = 12000, extra: NodeJS.ProcessEnv = {}) => exec(process.execPath, ['scripts/dev-fubon.mjs', ...(action === 'start' ? [] : [action]), ...args], { cwd: root, env: { ...env, ...extra }, timeout }).then(r => ({ ...r, code: 0 })).catch(e => ({ stdout: e.stdout as string, stderr: e.stderr as string, code: e.code as number }));
     cleanup.stop = () => command('stop');
     const packageCommand = (action: string) => exec('pnpm', [action, '--', ...args], { cwd: root, env, timeout: 12000 }).then(r => ({ ...r, code: 0 })).catch(e => ({ stdout: e.stdout as string, stderr: e.stderr as string, code: e.code as number }));
     const packageStart = (action: string) => {
@@ -128,6 +128,21 @@ describe.skipIf(!supported)('dev service commands with real isolated processes',
         expect(Date.now() - began).toBeGreaterThan(8500);
         expect((await f.command('status')).stdout).toContain('未執行');
     }, 40000);
+
+    it('keeps waiting when one look at the processes fails', async () => {
+        const f = await fixture();
+        // Stands in for an lsof that times out on a busy machine: the first call made while
+        // the marker exists fails. The bridge creates the marker when the stop signal arrives.
+        const marker = path.join(f.root, 'lsof-fails');
+        await writeFile(path.join(f.root, 'bin/lsof'), `#!/bin/sh\nif [ -f "$FUBON_TEST_LSOF_FAILS" ]; then rm -f "$FUBON_TEST_LSOF_FAILS"; exit 2; fi\nPATH="\${PATH#*:}" exec lsof "$@"\n`);
+        await chmod(path.join(f.root, 'bin/lsof'), 0o700);
+        f.start('start', { FUBON_TEST_STOP_SECONDS: '2', FUBON_TEST_LSOF_FAILS: marker });
+        await f.ready();
+        const stopped = await f.command('stop', 20000, { FUBON_TEST_LSOF_FAILS: marker });
+        expect(stopped.code, stopped.stderr).toBe(0);
+        expect(existsSync(marker)).toBe(false);
+        expect((await f.command('status')).stdout).toContain('未執行');
+    }, 30000);
 
     it('refuses to stop services from a different checkout even on explicitly selected ports', async () => {
         const first = await fixture();

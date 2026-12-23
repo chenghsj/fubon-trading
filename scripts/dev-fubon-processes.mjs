@@ -253,11 +253,12 @@ export async function claimServices(inputRoot, config) {
     } finally { unlock(); }
 }
 
-// Nothing here is forced, so the wait has to outlast the slowest stop that still ends
-// by itself; giving up sooner only reported a failure and left `restart` half done.
-// An ordinary stop takes one to three seconds. The slow one is a bridge whose broker
-// SDK is waiting for an answer: the SDK holds the whole Python process for up to about
-// 90 seconds, and the bridge cannot even notice the signal until that call returns.
+// Nothing here is forced, and giving up early only reported a failure and left
+// `restart` half done. An ordinary stop takes one to three seconds. The wait covers
+// one broker request that gets no answer: the SDK holds the whole Python process for
+// about 90 seconds, and the bridge cannot even notice the signal until it returns.
+// A stop that needs longer (several such requests in a row, a strategy or research
+// step that has to finish first) is still reported as not finished.
 const STOP_WAIT_MS = 100000;
 
 export async function stopServices(root, config) {
@@ -274,10 +275,15 @@ export async function stopServices(root, config) {
     }
     const started = Date.now();
     while (Date.now() - started < STOP_WAIT_MS) {
-        const [ui, api, owner] = await Promise.all([listeners(config.uiPort), listeners(config.apiPort), recordOwner(status.root, status.record)]);
-        if (!ui.length && !api.length && !owner) {
-            console.log('目前專案的前端與 API 已停止。');
-            return;
+        try {
+            const [ui, api, owner] = await Promise.all([listeners(config.uiPort), listeners(config.apiPort), recordOwner(status.root, status.record)]);
+            if (!ui.length && !api.length && !owner) {
+                console.log('目前專案的前端與 API 已停止。');
+                return;
+            }
+        } catch {
+            // The signal is already sent. An lsof or ps that fails or times out on a busy
+            // machine says nothing about the services, so look again instead of giving up.
         }
         // Each look runs lsof and ps: keep an ordinary stop quick, a long wait light.
         await pause(Date.now() - started < 5000 ? 100 : 500);
