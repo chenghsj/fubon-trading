@@ -35,8 +35,10 @@ class BridgeServer(uvicorn.Server):
     async def shutdown(self, sockets=None):
         # uvicorn waits for open connections before it shuts the application down, and an
         # event stream ends only when its reader leaves. Hang up first, on every kind of stop.
-        # Requests in flight are still waited for, with no limit of ours: cancelling them
-        # would close the broker under an order that is only half sent.
+        # A reader that has stopped reading is the exception: its stream is stuck in a send
+        # and still ends only when that reader leaves.
+        # Requests in flight are waited for, with no limit of ours: cancelling them would
+        # close the broker under an order that is only half sent.
         try:
             self.config.app.state.end_streams()
         finally:

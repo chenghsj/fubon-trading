@@ -109,7 +109,7 @@ class Bridge:
         return not self.thread.is_alive()
 
 
-def test_a_client_holding_the_event_stream_cannot_hold_a_stop(tmp_path):
+def test_a_client_reading_the_event_stream_cannot_hold_a_stop(tmp_path):
     """uvicorn waits for open connections, and the stream never ends by itself."""
     with Bridge(tmp_path) as bridge:
         client = bridge.send('GET', '/api/v1/stream/data')
