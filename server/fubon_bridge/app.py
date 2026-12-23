@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 import json
 import hashlib
+import logging
 import threading
 from pathlib import Path
 from urllib.parse import urlparse
@@ -127,6 +128,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     }
     agent_clis = agent_cli_auth if agent_cli_auth is not None else AgentCliAuth()
     clients = set()
+    streams_ended = False
     loop = None
 
     def publish(event, data):
@@ -142,6 +144,16 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
                     queue.put_nowait((event, data))
         if loop and not loop.is_closed():
             loop.call_soon_threadsafe(deliver)
+
+    def end_streams():
+        # An event stream ends only when its reader leaves, and uvicorn waits for every
+        # open connection before it shuts the application down. Runs on the event loop.
+        nonlocal streams_ended
+        streams_ended = True
+        for queue in list(clients):
+            while not queue.empty():
+                queue.get_nowait()
+            queue.put_nowait(None)
 
     research = research_store or ResearchStore(data_paths(ROOT).research)
     broker = Broker(cfg,publish,sdk_factory,paper_store=PaperStore(research) if cfg.mode=='paper' else None)
@@ -189,6 +201,8 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
                     await pending
                 except asyncio.CancelledError:
                     pass
+            # Marks in the server log where the broker's share of a stop begins.
+            logging.getLogger("uvicorn.error").info("Closing broker connections.")
             await asyncio.to_thread(broker.close)
 
     app = FastAPI(title="Fubon Trading local bridge", lifespan=lifespan)
@@ -201,6 +215,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     app.state.chart_analysis_store = analysis_store
     app.state.trade_reviewer = reviewer
     app.state.ai_key_settings = ai_keys
+    app.state.end_streams = end_streams
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -348,12 +363,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     def restart_response():
         def restart():
             # End long-lived SSE before uvicorn waits for graceful shutdown.
-            def disconnect():
-                for queue in list(clients):
-                    while not queue.empty():
-                        queue.get_nowait()
-                    queue.put_nowait(None)
-            loop.call_soon_threadsafe(disconnect)
+            loop.call_soon_threadsafe(end_streams)
             on_restart()
         return JSONResponse(dict(restarting=True), background=BackgroundTask(restart))
 
@@ -878,7 +888,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         async def events():
             try:
                 yield 'retry: 2000\n\n'
-                while not switching and session.authorize(request.headers.get("authorization", "")) and not await request.is_disconnected():
+                while not switching and not streams_ended and session.authorize(request.headers.get("authorization", "")) and not await request.is_disconnected():
                     needed = {sub["kind"] for sub in list(broker.subscriptions.values())} | getattr(broker,'extra_socket_requirements',set())
                     if cfg.mode != "demo" and needed and not needed.issubset(broker.connected_sockets):
                         yield 'event: fubon_connection_status\ndata: {"market_connected":false}\n\n'

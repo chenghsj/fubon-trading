@@ -3,6 +3,7 @@ import logging
 import secrets
 import sqlite3
 import webbrowser
+from copy import deepcopy
 from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -28,6 +29,27 @@ def log_mutation_refusals(folder):
     logger = logging.getLogger("fubon_bridge.mutations")
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
+
+
+class BridgeServer(uvicorn.Server):
+    async def shutdown(self, sockets=None):
+        # uvicorn waits for open connections before it shuts the application down, and an
+        # event stream ends only when its reader leaves. Hang up first, on every kind of stop.
+        # A reader that has stopped reading is the exception: its stream is stuck in a send
+        # and still ends only when that reader leaves.
+        # Requests in flight are waited for, with no limit of ours: cancelling them would
+        # close the broker under an order that is only half sent.
+        try:
+            self.config.app.state.end_streams()
+        finally:
+            await super().shutdown(sockets=sockets)
+
+
+def server_config(app, port):
+    log_config = deepcopy(uvicorn.config.LOGGING_CONFIG)
+    # With the time on every line, a slow start or stop shows which step took it.
+    log_config["formatters"]["default"]["fmt"] = "%(asctime)s %(levelprefix)s %(message)s"
+    return uvicorn.Config(app, host='127.0.0.1', port=port, access_log=False, log_config=log_config)
 
 
 def main():
@@ -77,7 +99,7 @@ def main():
                          on_ready=open_terminal if first and not args.no_browser else None,
                          public_origin=target.rstrip('/'), mode_store=settings, on_restart=restart,
                          watchlist_store=WatchlistStore(paths.watchlists))
-        server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=config.port, access_log=False))
+        server = BridgeServer(server_config(app, config.port))
         server.run()
         # A process signal always wins over a requested mode restart.
         if not restart_requested or server.force_exit or getattr(server, '_captured_signals', []):

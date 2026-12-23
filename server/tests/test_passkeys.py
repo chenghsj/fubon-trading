@@ -211,7 +211,7 @@ def test_cli_accepts_explicit_localhost_worktree_ui_port(monkeypatch, tmp_path):
     factory, server = Mock(), Mock(force_exit=False, _captured_signals=[])
     monkeypatch.setattr(cli, 'create_app', factory)
     server_factory = Mock(return_value=server)
-    monkeypatch.setattr(cli.uvicorn, 'Server', server_factory)
+    monkeypatch.setattr(cli, 'BridgeServer', server_factory)
     cli.main()
     assert factory.call_args.kwargs['public_origin'] == 'http://localhost:5189'
     assert server_factory.call_args.args[0].port == 21429

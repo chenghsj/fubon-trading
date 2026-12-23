@@ -253,6 +253,14 @@ export async function claimServices(inputRoot, config) {
     } finally { unlock(); }
 }
 
+// Nothing here is forced, and giving up early only reported a failure and left
+// `restart` half done. An ordinary stop takes one to three seconds. The wait covers
+// one broker request that gets no answer: the SDK holds the whole Python process for
+// about 90 seconds, and the bridge cannot even notice the signal until it returns.
+// A stop that needs longer (several such requests in a row, a strategy or research
+// step that has to finish first) is still reported as not finished.
+const STOP_WAIT_MS = 100000;
+
 export async function stopServices(root, config) {
     const status = await inspectServices(root, config);
     const processes = [...status.ui.processes, ...status.api.processes];
@@ -265,14 +273,24 @@ export async function stopServices(root, config) {
         try { process.kill(target.pid, 'SIGTERM'); }
         catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-        const [ui, api, owner] = await Promise.all([listeners(config.uiPort), listeners(config.apiPort), recordOwner(status.root, status.record)]);
-        if (!ui.length && !api.length && !owner) {
-            console.log('目前專案的前端與 API 已停止。');
-            return;
+    const started = Date.now();
+    let looked = true;
+    while (Date.now() - started < STOP_WAIT_MS) {
+        try {
+            const [ui, api, owner] = await Promise.all([listeners(config.uiPort), listeners(config.apiPort), recordOwner(status.root, status.record)]);
+            if (!ui.length && !api.length && !owner) {
+                console.log('目前專案的前端與 API 已停止。');
+                return;
+            }
+            looked = true;
+        } catch {
+            // The signal is already sent. An lsof or ps that fails or times out on a busy
+            // machine says nothing about the services, so look again instead of giving up.
+            looked = false;
         }
-        await pause(100);
+        // Each look runs lsof and ps: keep an ordinary stop quick, a long wait light.
+        await pause(Date.now() - started < 5000 ? 100 : 500);
     }
+    if (!looked) throw new Error('無法確認服務是否已停止（程序查詢失敗），未強制終止；請執行 pnpm status 檢查。');
     throw new Error('服務尚未完成停止，未強制終止；請執行 pnpm status 檢查。');
 }
