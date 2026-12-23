@@ -253,6 +253,13 @@ export async function claimServices(inputRoot, config) {
     } finally { unlock(); }
 }
 
+// Nothing here is forced, so the wait has to outlast the slowest stop that still ends
+// by itself; giving up sooner only reported a failure and left `restart` half done.
+// An ordinary stop takes one to three seconds. The slow one is a bridge whose broker
+// SDK is waiting for an answer: the SDK holds the whole Python process for up to about
+// 90 seconds, and the bridge cannot even notice the signal until that call returns.
+const STOP_WAIT_MS = 100000;
+
 export async function stopServices(root, config) {
     const status = await inspectServices(root, config);
     const processes = [...status.ui.processes, ...status.api.processes];
@@ -265,14 +272,15 @@ export async function stopServices(root, config) {
         try { process.kill(target.pid, 'SIGTERM'); }
         catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
+    const started = Date.now();
+    while (Date.now() - started < STOP_WAIT_MS) {
         const [ui, api, owner] = await Promise.all([listeners(config.uiPort), listeners(config.apiPort), recordOwner(status.root, status.record)]);
         if (!ui.length && !api.length && !owner) {
             console.log('目前專案的前端與 API 已停止。');
             return;
         }
-        await pause(100);
+        // Each look runs lsof and ps: keep an ordinary stop quick, a long wait light.
+        await pause(Date.now() - started < 5000 ? 100 : 500);
     }
     throw new Error('服務尚未完成停止，未強制終止；請執行 pnpm status 檢查。');
 }
