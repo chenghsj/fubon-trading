@@ -35,7 +35,8 @@ _CANDLE_READS = threading.BoundedSemaphore(8)
 def _side_by_side(calls):
     """Run `(function, args)` calls at the same time; their results, in order.
 
-    Daemon threads: a read the service never answers must not hold up a stop.
+    Daemon threads: a read the service never answers does not keep the process alive.
+    The caller still waits for it, as it did when the reads ran one by one.
     """
     if len(calls) < 2:
         return [function(*args) for function, args in calls]
