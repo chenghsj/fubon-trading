@@ -829,6 +829,7 @@ def test_scorecard_adds_a_baseline_once_from_the_days_before(tmp_path):
     assert fetch.calls == [("FUT", "TMFA7", "2026-12-21", "2026-12-21"), QUIET_READ]
     assert first["baseline_days"] == [co.BASELINE_DAYS, co.BASELINE_MAX_DAYS] == [30, 45]
     assert first["baseline_near"] == co.BASELINE_NEAR == 15
+    assert first["min_risk_atr"] == co.MIN_RISK_ATR
     item = first["items"][0]
     assert (item["status"], item["entry"], item["long"]["result"]) == ("final", 1000, "open")
     assert item["long"]["base"] == item["short"]["base"] == QUIET_BASE
@@ -845,6 +846,297 @@ def test_scorecard_adds_a_baseline_once_from_the_days_before(tmp_path):
     assert again["items"][0]["long"]["base"] == QUIET_BASE
 
 
+# Half a point from an entry at 1,000 passes grade()'s own floor (0.2 points). The true
+# ranges of that zigzag's 3m bars go 3, 2, 3, 2, and its ATR at the entry is 68/27 points,
+# so the stop is a fifth of an ATR away: an interval close beyond it would lose several R.
+TIGHT = {"kind": "invalidation", "price": 999.5, "side": "long", "label": "收盤跌破"}
+SHORT_STOP = {"kind": "invalidation", "price": 1010, "side": "short", "label": "收盤站上"}
+REFUSED = co._skip("停損距離太近", target=1010.0, stop=999.5) | {"base": None}
+# Entered at random with that stop, three in four are stopped and lose 2R on average, in a
+# market going nowhere: what such a distance does by itself.
+TIGHT_BASE = {"n": 372, "target": 0, "stop": 282, "open": 90, "avg_r": -2.08}
+# Thursday on: the entry has its ATR, and there are too few days before it to enter on.
+TWO_DAYS_BACK = QUIET[5 * 300:]
+TOO_LITTLE = "TMFA7：分析之前的行情不夠，隨機對照還算不出來"
+# What a grade settled by today's code carries.
+SETTLED = {"base_v": co.BASELINE_VERSION, "risk_v": co.RISK_VERSION}
+# What one settled before stops were measured kept for that analysis: baselines, and no distances.
+BEFORE_RISKS = QUIET_GRADE | {
+    "long": QUIET_GRADE["long"] | {"stop": 999.5, "base": TIGHT_BASE},
+    "short": QUIET_GRADE["short"] | {"base": QUIET_BASE},
+    "base_v": co.BASELINE_VERSION,
+}
+
+
+def test_stop_risks_are_the_graded_stops_distances_in_atrs_at_the_entry():
+    bars, frame = climbing_frame()
+    start = MONDAY + 45
+    entry = bars[start]["open"]
+    placed = {"id": "a1", "start": bars[start]["time"], "entered": bars[start]["time"], "since": bars[0]["time"]}
+    outcome = {"entry": entry, "long": {"result": "target", "stop": entry - 0.74, "target": entry + 6},
+               "short": {"result": "stop", "stop": entry + 6, "target": entry - 6}}
+    # The 3m ATR on that climb is 3 points.
+    assert co.stop_risks(placed, frame, outcome) == {"long": 0.2467, "short": 2.0}
+    # A side that was not graded has no stop to measure.
+    assert co.stop_risks(placed, frame, outcome | {"short": co._skip("缺失效價")}) == {"long": 0.2467}
+    # Ten minutes into the first day no ATR is known, and there is nothing to hold a stop against.
+    assert frame["atr"][10] is None
+    assert co.stop_risks(placed | {"start": bars[10]["time"], "entered": bars[10]["time"]}, frame, outcome) == {}
+    # Nor when the read does not hold the minute of the entry.
+    assert co.stop_risks(placed | {"start": LATER, "entered": LATER}, frame, outcome) == {}
+
+
+def test_stop_risks_take_the_atr_of_the_minute_the_analysis_was_entered_in():
+    bars = co.parse_bars(QUIET, day_only=False)
+    frame = co.baseline_frame(bars, "FUT", 3, LATER)
+    # 09:08 is the last minute of a 3m bar: the bar that closes with it is not yet in its ATR.
+    start = MONDAY + 23
+    assert frame["atr"][start] == pytest.approx(67 / 27) and frame["atr"][start + 1] == pytest.approx(68 / 27)
+    entry = bars[start]["open"]
+    placed = {"id": "a1", "start": bars[start]["time"], "entered": bars[start]["time"], "since": bars[0]["time"]}
+    # A side that was not graded is not measured, though it has a stop.
+    outcome = {"entry": entry, "long": {"result": "open", "stop": entry - 0.5, "target": entry + 10},
+               "short": co._skip("缺目標價", stop=entry + 0.5)}
+    assert co.stop_risks(placed, frame, outcome) == {"long": 0.2015}
+    # A read that lacks the minutes of the entry says nothing, though it holds later ones.
+    holed = co.baseline_frame(bars[:start] + bars[start + 30:], "FUT", 3, LATER)
+    assert co.stop_risks(placed, holed, outcome) == {} and co.side_baselines(placed, holed, outcome) is None
+
+
+@pytest.mark.parametrize("risk, refused", [
+    (0.2499, True), (0.0, True), (0.25, False), (4.0, False),
+    # Not a distance: nothing was measured, and nothing is refused.
+    (None, False), (-0.1, False), (True, False), ("0.1", False), (float("nan"), False), (float("inf"), False),
+])
+def test_a_side_reads_as_refused_when_its_stop_was_under_a_quarter_of_an_atr(risk, refused):
+    assert co.MIN_RISK_ATR == 0.25
+    graded = {"reason": None, "target": 1010.0, "stop": 999.5, "result": "stop", "exit": 990.0,
+              "exit_time": "2026-12-21T09:30:00+08:00", "r": -10.0, "base": QUIET_BASE}
+    shown = co._side(graded | {"risk_atr": risk}, True)
+    assert shown == (REFUSED if refused else graded)
+    # A side that was not graded is never measured, whatever is kept with it.
+    skipped = co._skip("缺目標價", stop=999.5) | {"base": None}
+    assert co._side(skipped | {"risk_atr": 0.1}, True) == skipped
+
+
+def test_a_stop_a_small_part_of_an_atr_away_reads_as_refused_and_its_grade_is_kept(tmp_path, monkeypatch):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    _save(store, generated_at=QUIET_ENTRY, plan=summary(levels=[TIGHT, SHORT_STOP]))
+    fetch = FakeFetch(QUIET)
+    card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-21T10:40"))
+    first = card.build()
+    item = first["items"][0]
+    # It reads as a side grade() refused, with its prices; the other side is untouched.
+    assert item["status"] == "final" and item["long"] == REFUSED
+    assert item["short"]["result"] == "open" and item["short"]["base"] == QUIET_BASE
+    # The analysis leaned long, so nothing of it is left on its own side of the scorecard.
+    assert first["summary"]["favored"]["n"] == 0 and first["summary"]["short"]["n"] == 1
+    saved = store.scorecard_rows()[0]["outcome"]
+    assert (saved["long"]["result"], saved["long"]["r"], saved["long"]["risk_atr"]) == ("open", 2.0, 0.1985)
+    assert saved["long"]["base"] == TIGHT_BASE and saved["short"]["risk_atr"] == 3.9706
+    assert {key: saved[key] for key in SETTLED} == SETTLED
+    assert _baselines(card.build()) == (1, 0, 0) and len(fetch.calls) == 2  # settled: nothing is read again
+    # The line is drawn when the scorecard is put together, so moving it takes no read.
+    monkeypatch.setattr(co, "MIN_RISK_ATR", 0.15)
+    moved = card.build()
+    assert moved["items"][0]["long"] == {key: value for key, value in saved["long"].items() if key != "risk_atr"}
+    assert moved["summary"]["favored"]["n"] == 1 and moved["min_risk_atr"] == 0.15 and len(fetch.calls) == 2
+
+
+def test_a_record_with_no_graded_side_left_reads_as_ungraded(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    _save(store, generated_at=QUIET_ENTRY, plan=summary(levels=[TIGHT]))
+    fetch = FakeFetch(QUIET)
+    card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-21T10:40"))
+    first = card.build()
+    item = first["items"][0]
+    assert (item["status"], item["reason"]) == ("ungraded", "多空兩邊都缺可用的目標價或失效價")
+    assert (item["long"]["result"], item["long"]["reason"]) == ("skip", "停損距離太近")
+    assert (item["short"]["result"], item["short"]["reason"]) == ("skip", "缺失效價")
+    assert first["summary"]["ungraded"] == 1 and first["summary"]["final"] == 0
+    # Nothing is left to wait for, so nothing is put off or said about it.
+    assert _baselines(first)[1:] == (0, 0) and first["errors"] == []
+    assert store.scorecard_rows()[0]["outcome"]["status"] == "final"
+    card.build()
+    assert len(fetch.calls) == 2
+
+
+def test_a_stop_is_not_measured_from_bars_too_few_to_enter_on(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    _save(store, generated_at=QUIET_ENTRY, plan=summary(levels=[TIGHT, SHORT_STOP]))
+    # The broker skips a month it cannot find: such bars may be a part of the history, and
+    # an ATR from a part of it is not one to refuse a side by.
+    fetch = FetchSeries(QUIET, TWO_DAYS_BACK, QUIET)
+    clock = Clock("2026-12-21T10:40")
+    card = co.ChartAnalysisScorecard(store, fetch, clock=clock)
+    first = card.build()
+    item = first["items"][0]
+    assert item["long"]["result"] == "open" and first["summary"]["favored"]["n"] == 1
+    assert _baselines(first) == (0, 0, 1) and first["errors"] == [TOO_LITTLE]
+    saved = store.scorecard_rows()[0]["outcome"]
+    assert "risk_atr" not in saved["long"] and "risk_v" not in saved and saved["base_try"]["n"] == 1
+
+    clock.wait(minutes=1)
+    last = card.build()
+    item = last["items"][0]
+    assert item["long"] == REFUSED and item["short"]["base"] == QUIET_BASE
+    assert _baselines(last) == (1, 0, 0) and last["errors"] == [] and len(fetch.calls) == 3
+
+
+def test_when_the_trying_ends_the_last_bars_are_all_there_is_for_the_stops_too(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    _save(store, generated_at=QUIET_ENTRY, plan=summary(levels=[TIGHT, SHORT_STOP]))
+    clock = Clock("2026-12-21T10:40")
+    card = co.ChartAnalysisScorecard(store, FakeFetch(TWO_DAYS_BACK), clock=clock)
+    result = card.build()
+    for _ in range(co.BASELINE_TRIES - 1):
+        assert _baselines(result) == (0, 0, 1) and result["items"][0]["long"]["result"] == "open"
+        clock.wait(days=1)
+        result = card.build()
+    item = result["items"][0]
+    assert _baselines(result) == (1, 0, 0) and item["status"] == "final"
+    assert item["long"] == REFUSED
+    assert item["short"]["result"] == "open" and item["short"]["base"] is None
+    assert store.scorecard_rows()[0]["outcome"]["long"]["risk_atr"] == 0.1985
+
+
+def test_a_baseline_that_fails_does_not_take_the_measured_stops_along(tmp_path, monkeypatch):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    _save(store, generated_at=QUIET_ENTRY, plan=summary(levels=[TIGHT, SHORT_STOP]))
+    monkeypatch.setattr(co, "baseline", lambda *args, **kwargs: 1 / 0)
+    clock = Clock("2026-12-21T10:40")
+    card = co.ChartAnalysisScorecard(store, FakeFetch(QUIET), clock=clock)
+    result = card.build()
+    for _ in range(co.BASELINE_TRIES - 1):
+        assert result["errors"] == ["TMFA7：隨機對照計算失敗"] and result["items"][0]["long"]["result"] == "open"
+        clock.wait(days=1)
+        result = card.build()
+    assert result["items"][0]["long"] == REFUSED and result["errors"] == []
+
+
+def test_a_grade_settled_before_stops_were_measured_goes_through_once_more(tmp_path, monkeypatch):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    record = _save(store, generated_at=QUIET_ENTRY, plan=summary(levels=[TIGHT, SHORT_STOP]))
+    # Its short baseline came from a read that held more than this one will; its long one is
+    # no baseline at all.
+    fuller = QUIET_BASE | {"n": 434, "open": 434}
+    before = BEFORE_RISKS | {
+        "long": BEFORE_RISKS["long"] | {"base": {"n": 600}}, "short": BEFORE_RISKS["short"] | {"base": fuller},
+    }
+    store.save_outcomes({record: before})
+    monkeypatch.setattr(co, "grade", lambda *args, **kwargs: 1 / 0)  # the grade itself stays
+    fetch = FakeFetch(QUIET)
+    card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-22T09:00"))
+    result = card.build()
+    item = result["items"][0]
+    assert fetch.calls == [QUIET_READ] and _baselines(result) == (1, 0, 0)
+    assert item["long"] == REFUSED and item["short"]["base"] == fuller
+    kept = store.scorecard_rows()[0]["outcome"]
+    # The baseline it had stays, the one it lacked is worked out, and both stops are measured.
+    assert kept == before | {
+        "long": before["long"] | {"base": TIGHT_BASE, "risk_atr": 0.1985},
+        "short": before["short"] | {"risk_atr": 3.9706},
+    } | SETTLED
+    card.build()
+    assert len(fetch.calls) == 1
+
+
+def test_a_new_baseline_version_drops_the_old_baseline_and_keeps_the_measured_stops(tmp_path, monkeypatch):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    record = _save(store, generated_at=QUIET_ENTRY, plan=summary(levels=[TIGHT, SHORT_STOP]))
+    store.save_outcomes({record: BEFORE_RISKS | SETTLED | {
+        "long": BEFORE_RISKS["long"] | {"risk_atr": 0.1985}, "short": BEFORE_RISKS["short"] | {"risk_atr": 3.9706},
+    }})
+    monkeypatch.setattr(co, "BASELINE_VERSION", co.BASELINE_VERSION + 1)
+    clock = Clock("2026-12-22T09:00")
+    # Every read comes back without Monday: nothing to enter on, and no ATR at the entry.
+    card = co.ChartAnalysisScorecard(store, FakeFetch(QUIET[:MONDAY]), clock=clock)
+    waiting = {key: value for key, value in REFUSED.items() if key != "base"}
+    result = card.build()
+    for _ in range(co.BASELINE_TRIES - 1):
+        assert _baselines(result) == (0, 0, 1) and result["items"][0]["long"] == waiting
+        clock.wait(days=1)
+        result = card.build()
+    item = result["items"][0]
+    assert _baselines(result) == (1, 0, 0) and item["long"] == REFUSED and item["short"]["base"] is None
+    kept = store.scorecard_rows()[0]["outcome"]
+    assert (kept["long"]["base"], kept["long"]["risk_atr"], kept["short"]["risk_atr"]) == (None, 0.1985, 3.9706)
+    assert kept["base_v"] == co.BASELINE_VERSION == 4
+
+
+@pytest.mark.parametrize("version, stored, risks, refused", [
+    # A new risk version measures the stops again,
+    ("RISK_VERSION", (0.9, 0.1), (0.1985, 3.9706), "long"),
+    # and a new baseline version leaves them as they were measured,
+    ("BASELINE_VERSION", (0.9, 0.1), (0.9, 0.1), "short"),
+    # unless what is stored is no distance at all.
+    ("BASELINE_VERSION", ("0.9", -1), (0.1985, 3.9706), "long"),
+])
+def test_only_a_new_risk_version_measures_the_stops_again(tmp_path, monkeypatch, version, stored, risks, refused):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    record = _save(store, generated_at=QUIET_ENTRY, plan=summary(levels=[TIGHT, SHORT_STOP]))
+    # A read with a hole in it once gave these stops the wrong ATR.
+    store.save_outcomes({record: BEFORE_RISKS | SETTLED | {
+        "long": BEFORE_RISKS["long"] | {"risk_atr": stored[0]}, "short": BEFORE_RISKS["short"] | {"risk_atr": stored[1]},
+    }})
+    monkeypatch.setattr(co, version, getattr(co, version) + 1)
+    fetch = FakeFetch(QUIET)
+    item = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-22T09:00")).build()["items"][0]
+    other = "short" if refused == "long" else "long"
+    assert fetch.calls == [QUIET_READ]
+    assert (item[refused]["result"], item[refused]["reason"], item[other]["result"]) == ("skip", "停損距離太近", "open")
+    kept = store.scorecard_rows()[0]["outcome"]
+    assert (kept["long"]["risk_atr"], kept["short"]["risk_atr"]) == risks
+    assert (kept["base_v"], kept["risk_v"]) == (co.BASELINE_VERSION, co.RISK_VERSION)
+
+
+def test_a_baseline_already_worked_out_stays_on_show_and_is_never_lost_to_a_short_read(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    record = _save(store, generated_at=QUIET_ENTRY, plan=summary(levels=[TIGHT, SHORT_STOP]))
+    store.save_outcomes({record: BEFORE_RISKS})
+    clock = Clock("2026-12-22T09:00")
+    card = co.ChartAnalysisScorecard(store, FakeFetch(TWO_DAYS_BACK), clock=clock)
+    result = card.build()
+    for _ in range(co.BASELINE_TRIES - 1):
+        item = result["items"][0]
+        # Its stops still wait to be measured, and it says so; what it has is shown meanwhile.
+        assert _baselines(result) == (1, 0, 1) and result["errors"] == ["TMFA7：分析之前的行情不夠，停損距離還量不出來"]
+        assert item["long"]["result"] == "open" and item["long"]["base"] == TIGHT_BASE
+        assert item["short"]["base"] == QUIET_BASE and result["summary"]["favored"]["base"]["n"] == 1
+        clock.wait(days=1)
+        result = card.build()
+    item = result["items"][0]
+    assert _baselines(result) == (1, 0, 0) and result["errors"] == []
+    assert item["long"] == REFUSED and item["short"]["base"] == QUIET_BASE
+    kept = store.scorecard_rows()[0]["outcome"]
+    assert (kept["long"]["base"], kept["short"]["base"]) == (TIGHT_BASE, QUIET_BASE) and "base_try" not in kept
+
+
+def test_a_grade_whose_baseline_is_of_an_earlier_version_still_waits_for_its_baseline(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    record = _save(store, generated_at=QUIET_ENTRY, plan=summary(levels=[TIGHT, SHORT_STOP]))
+    store.save_outcomes({record: BEFORE_RISKS | {"base_v": co.BASELINE_VERSION - 1}})
+    card = co.ChartAnalysisScorecard(store, FakeFetch(TWO_DAYS_BACK), clock=lambda: at("2026-12-22T09:00"))
+    result = card.build()
+    # The baseline it has is of no use, so that is what it says it waits for.
+    assert _baselines(result) == (0, 0, 1) and result["errors"] == [TOO_LITTLE]
+
+
+@pytest.mark.parametrize("short_result, reason", [("target", None), ("open", "資料不足 20 根，以最後一根收盤計")])
+def test_what_is_said_of_the_last_bar_goes_with_the_side_it_was_said_of(tmp_path, short_result, reason):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    record = _save(store, generated_at=QUIET_ENTRY, plan=summary(levels=[TIGHT, SHORT_STOP]))
+    store.save_outcomes({record: BEFORE_RISKS | SETTLED | {
+        "reason": "資料不足 20 根，以最後一根收盤計",
+        "long": BEFORE_RISKS["long"] | {"risk_atr": 0.2},
+        "short": BEFORE_RISKS["short"] | {"result": short_result, "risk_atr": 4.0},
+    }})
+    fetch = FakeFetch(QUIET)
+    item = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-22T09:00")).build()["items"][0]
+    assert fetch.calls == [] and item["long"] == REFUSED
+    assert (item["status"], item["reason"], item["short"]["result"]) == ("final", reason, short_result)
+
+
 def test_a_grade_saved_before_baselines_keeps_its_result_and_gains_one(tmp_path, monkeypatch):
     store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
     record = _save(store, generated_at=QUIET_ENTRY)
@@ -859,9 +1151,8 @@ def test_a_grade_saved_before_baselines_keeps_its_result_and_gains_one(tmp_path,
         assert {key: item[side][key] for key in saved[side]} == saved[side]
         assert item[side]["base"] == QUIET_BASE
     kept = store.scorecard_rows()[0]["outcome"]
-    assert kept == saved | {side: saved[side] | {"base": QUIET_BASE} for side in co.SIDES} | {
-        "base_v": co.BASELINE_VERSION,
-    }
+    # Ten points of risk on either side, with a 3m ATR of 68/27 points.
+    assert kept == saved | {side: saved[side] | {"base": QUIET_BASE, "risk_atr": 3.9706} for side in co.SIDES} | SETTLED
     card.build()
     assert len(fetch.calls) == 1
 
@@ -1017,9 +1308,6 @@ def test_a_graded_record_that_no_longer_prepares_gets_no_baseline_and_no_read(tm
     assert len(fetch.calls) == 1 and _baselines(result) == (1, 0, 0)
     assert result["items"][0]["status"] == "final" and result["items"][0]["long"]["base"] is None
     assert store.scorecard_rows()[0]["outcome"]["base_v"] == co.BASELINE_VERSION
-
-
-TOO_LITTLE = "TMFA7：分析之前的行情不夠，隨機對照還算不出來"
 
 
 def test_a_read_that_lost_the_weeks_before_the_analysis_is_tried_again(tmp_path):
@@ -1393,8 +1681,7 @@ def test_an_odd_stored_baseline_reads_as_none_and_does_not_fail_the_scorecard(tm
     record = _save(store, generated_at=QUIET_ENTRY)
     store.save_outcomes({record: QUIET_GRADE | {
         "long": QUIET_GRADE["long"] | {"base": odd}, "short": QUIET_GRADE["short"] | {"base": QUIET_BASE},
-        "base_v": co.BASELINE_VERSION,
-    }})
+    } | SETTLED})
     fetch = FakeFetch(QUIET)
     result = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-22T09:00")).build()
     item = result["items"][0]

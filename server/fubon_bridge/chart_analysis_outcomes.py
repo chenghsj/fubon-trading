@@ -12,6 +12,12 @@ so on a random walk the average result is about 0R.
 The plans themselves wait for pullbacks or confirmations; this does not
 simulate those entry conditions, only the direction, invalidation and target.
 
+A stop a small part of the interval's ATR from the entry is no trade whose R
+says anything: the close that takes it out lies several times that distance
+away. Each graded stop's distance in ATRs is measured where the baseline is
+worked out and kept with the grade; a side under MIN_RISK_ATR then reads as one
+that was refused, whenever the scorecard is put together.
+
 A near target and a far stop reach the target first most of the time wherever
 they are entered. So each graded side also gets a baseline: the same stop and
 target distances, in multiples of the interval's ATR, entered long and short at
@@ -67,10 +73,23 @@ MAX_FETCHES = 40
 MAX_TARGET_MOVE = 0.25
 # Stops closer than this make R meaningless (a one-tick stop turns noise into ±50R).
 MIN_RISK_RATIO = 0.0002
+# A stop is acted on only when an interval bar closes beyond it, and such a bar ranges about
+# one ATR: a stop a small part of an ATR away is passed by several times its own distance
+# before that close. A 44-point stop on a four-hour chart was graded -10R for a fall that
+# cost the analysis next to it 1.2R. The grade itself is kept: this is applied to the
+# measured distance each time the scorecard is put together, so it can change at no cost.
+MIN_RISK_ATR = 0.25
+TOO_CLOSE = "停損距離太近"
+NOTHING_GRADED = "多空兩邊都缺可用的目標價或失效價"
 MAX_R = 10.0
 
 # The baseline is kept with the grade; a new version works it out again.
 BASELINE_VERSION = 3
+# So is each graded stop's distance in ATRs, measured from the same bars; a new version
+# measures it again, and until it has, the distance a grade has is still what its sides are
+# held to. A grade settled before any was measured goes through once more, and keeps the
+# baseline it has.
+RISK_VERSION = 1
 # Calendar days before an analysis whose minutes serve as random entries. Long
 # intervals look further back, until the window holds about BASELINE_BARS of their bars.
 BASELINE_DAYS = 30
@@ -433,11 +452,28 @@ def baseline(
     }
 
 
-def _settled(outcome: dict, bases: dict[str, dict | None]) -> dict:
-    """A final outcome whose baselines are decided, each side's or none; it is not read for again."""
+def _decided(outcome: dict) -> bool:
+    """Whether a final outcome has had all that the weeks before its analysis are read for."""
+    return outcome.get("base_v") == BASELINE_VERSION and outcome.get("risk_v") == RISK_VERSION
+
+
+def _settled(outcome: dict, bases: dict[str, dict | None], risks: dict[str, float] | None = None) -> dict:
+    """A final outcome whose baselines and stop distances are decided; it is not read for again.
+
+    Each side has its baseline or none, and its stop's distance in ATRs or none.
+    What it already has of today's versions stays: a later read may hold less
+    of the history, and is not let to replace or to lose it.
+    """
     kept = {key: value for key, value in outcome.items() if key != "base_try"}
-    sides = {side: (outcome.get(side) or _skip(None)) | {"base": bases.get(side)} for side in SIDES}
-    return kept | sides | {"base_v": BASELINE_VERSION}
+    based = outcome.get("base_v") == BASELINE_VERSION
+    measured = outcome.get("risk_v") == RISK_VERSION
+    sides = {}
+    for side in SIDES:
+        graded = outcome.get(side) or _skip(None)
+        base = (_base(graded.get("base")) if based else None) or bases.get(side)
+        risk = _risk(graded.get("risk_atr")) if measured else None
+        sides[side] = graded | {"base": base, "risk_atr": (risks or {}).get(side) if risk is None else risk}
+    return kept | sides | {"base_v": BASELINE_VERSION, "risk_v": RISK_VERSION}
 
 
 def _tries(outcome: dict, key: str = "n") -> int:
@@ -447,17 +483,23 @@ def _tries(outcome: dict, key: str = "n") -> int:
     return count if type(count) is int and count > 0 else 0
 
 
-def _tried(outcome: dict, now: datetime, why: str, *, came_back: bool) -> dict:
+def _tried(
+    outcome: dict, now: datetime, why: str, *, came_back: bool, risks: dict[str, float] | None = None
+) -> dict:
     """A final outcome whose baseline could not be worked out just now.
 
     ``why`` is kept in words for the user, to show for as long as the next try
     is put off. ``came_back`` says the bars were read and still gave none: after
     BASELINE_TRIES of those the grade is left without a baseline. A read that
     failed says nothing about the record, so it never ends the trying.
+
+    ``risks`` are the stop distances those bars gave. They are kept only when
+    the trying ends, for bars too few to enter on may be a part of the history,
+    and their ATR another than the whole would give.
     """
     got = _tries(outcome, "got") + came_back
     if got >= BASELINE_TRIES:
-        return _settled(outcome, {})
+        return _settled(outcome, {}, risks)
     return outcome | {"base_try": {"n": _tries(outcome) + 1, "got": got, "at": now.isoformat(), "why": why}}
 
 
@@ -475,6 +517,28 @@ def _retry_at(outcome: dict) -> datetime | None:
     return at + timedelta(minutes=BASELINE_RETRY_MINUTES[min(count, len(BASELINE_RETRY_MINUTES)) - 1])
 
 
+def _entered(job: dict, frame: dict) -> int | None:
+    """Where the frame holds the minute the analysis was entered in; None when it does not."""
+    bars = frame["bars"]
+    start = bisect_left(bars, job["start"], key=lambda bar: bar["time"])
+    if start >= len(bars) or bars[start]["time"] - job["entered"] > timedelta(minutes=BASELINE_NEAR):
+        return None
+    return start
+
+
+def stop_risks(job: dict, frame: dict, outcome: dict) -> dict[str, float]:
+    """Each graded side's stop distance in ATRs of its interval at the entry; none while that ATR is unknown."""
+    start = _entered(job, frame)
+    own = frame["atr"][start] if start is not None else None
+    if not own:
+        return {}
+    return {
+        side: round(abs(outcome["entry"] - outcome[side]["stop"]) / own, 4)
+        for side in SIDES
+        if outcome[side]["result"] in RESULTS
+    }
+
+
 def side_baselines(job: dict, frame: dict, outcome: dict) -> dict[str, dict | None] | None:
     """Each graded side's baseline; a side has None when there is too little before the analysis.
 
@@ -482,9 +546,8 @@ def side_baselines(job: dict, frame: dict, outcome: dict) -> dict[str, dict | No
     entered in. The grade proves there was a bar to enter on, so the read came
     back short and says nothing about how much there is to enter on.
     """
-    bars = frame["bars"]
-    start = bisect_left(bars, job["start"], key=lambda bar: bar["time"])
-    if start >= len(bars) or bars[start]["time"] - job["entered"] > timedelta(minutes=BASELINE_NEAR):
+    start = _entered(job, frame)
+    if start is None:
         return None
     return {
         side: baseline(frame, start, outcome["entry"], outcome[side]["stop"], outcome[side]["target"],
@@ -617,14 +680,14 @@ def grade(job: dict, bars: list[dict], *, now: datetime, data_complete: bool) ->
         elif target is None:
             sides[side] = _skip("缺目標價", stop=stop)
         elif abs(entry - stop) < entry * MIN_RISK_RATIO:
-            sides[side] = _skip("停損距離太近", target=target, stop=stop)
+            sides[side] = _skip(TOO_CLOSE, target=target, stop=stop)
         else:
             graded = grade_side(bars, flags, start, entry, stop, target, side)
             sides[side] = {"reason": None, "target": target, "stop": stop} | graded
     fields = {"entry": entry, "entry_time": bars[start]["time"].isoformat(), **sides}
     graded_sides = [result for result in sides.values() if result["result"] != "skip"]
     if not graded_sides:
-        return _outcome("ungraded", "多空兩邊都缺可用的目標價或失效價", **fields)
+        return _outcome("ungraded", NOTHING_GRADED, **fields)
     if any(result["result"] == "pending" for result in graded_sides):
         if not data_complete:
             return _outcome("pending", None, **fields)
@@ -806,8 +869,27 @@ def _base(value: Any) -> dict | None:
     return value
 
 
+def _risk(value: Any) -> float | None:
+    """A stored stop distance in ATRs, or None when it is not one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return None
+    return value
+
+
+def _too_close(value: Any) -> bool:
+    """Whether a graded side's stop was measured nearer the entry than MIN_RISK_ATR ATRs."""
+    if not isinstance(value, dict) or value.get("result") not in RESULTS:
+        return False
+    risk = _risk(value.get("risk_atr"))
+    return risk is not None and risk < MIN_RISK_ATR
+
+
 def _side(value: Any, based: bool) -> dict:
     side = value if isinstance(value, dict) and value else _skip(None)
+    if _too_close(side):
+        # Its grade stays as it was kept; it reads as a side grade() refused, with its prices.
+        side = _skip(TOO_CLOSE, target=side.get("target"), stop=side.get("stop")) | {"base": None}
+    side = {key: kept for key, kept in side.items() if key != "risk_atr"}
     if "base" not in side:
         return side
     if not based:
@@ -820,6 +902,16 @@ def _side(value: Any, based: bool) -> dict:
 
 def _item(row: dict, outcome: dict) -> dict:
     based = outcome.get("base_v") == BASELINE_VERSION
+    sides = {side: _side(outcome.get(side), based) for side in SIDES}
+    status, reason = outcome["status"], outcome.get("reason")
+    if status == "final" and any(_too_close(outcome.get(side)) for side in SIDES):
+        results = [sides[side]["result"] for side in SIDES]
+        if all(result == "skip" for result in results):
+            status, reason = "ungraded", NOTHING_GRADED
+        elif "open" not in results:
+            # What is said of a final record is that a side was closed at the last bar
+            # there was, and no such side is left.
+            reason = None
     return {
         "id": row["id"],
         "created_at": row["created_at"],
@@ -833,13 +925,12 @@ def _item(row: dict, outcome: dict) -> dict:
         "provider_label": row.get("provider_label") or "",
         "model": row.get("model") or "",
         "bias": row.get("bias") or "neutral",
-        "status": outcome["status"],
-        "reason": outcome.get("reason"),
+        "status": status,
+        "reason": reason,
         "entry": outcome.get("entry"),
         "entry_time": outcome.get("entry_time"),
         "walk_days": _walk_days(row),
-        "long": _side(outcome.get("long"), based),
-        "short": _side(outcome.get("short"), based),
+        **sides,
     }
 
 
@@ -879,7 +970,7 @@ class ChartAnalysisScorecard:
         return raw if isinstance(raw, list) else message
 
     def _add_baselines(self, rows, outcomes, finals, errors, fetches, now) -> None:
-        """Give final grades that lack one a baseline, from the weeks before each analysis.
+        """Give final grades that lack them a baseline and their stops' distances, from the weeks before each analysis.
 
         Those weeks are read only here, once per record, so a scorecard that is
         waiting on today's analyses keeps reading just today. No read starts
@@ -889,11 +980,17 @@ class ChartAnalysisScorecard:
         or a slow read would be made again on every request. A grade whose bars
         cannot be read, or come back without its entry or with too little before
         it, is tried again later, a little later each time.
+
+        The same bars give the ATR at the entry, so each graded stop's distance
+        in ATRs is measured here too, and kept once the bars have proved enough
+        to enter on or are all there will be. Bars with a hole in them still
+        pass for enough, and give the stops a wrong ATR as they give the
+        baseline one; the grade is kept, so a new RISK_VERSION mends it.
         """
         due: dict[tuple[str, str], list[dict]] = {}
         for row in rows:
             outcome = outcomes[row["id"]]
-            if outcome.get("status") != "final" or outcome.get("base_v") == BASELINE_VERSION:
+            if outcome.get("status") != "final" or _decided(outcome):
                 continue
             again = _retry_at(outcome)
             if again is not None and now < again:
@@ -912,8 +1009,8 @@ class ChartAnalysisScorecard:
             due.setdefault((job["kind"], job["code"]), []).append(
                 job | {"since": since, "entered": entered, "first": first, "last": last})
 
-        def put_off(job: dict, why: str, came_back: bool) -> None:
-            outcome = _tried(outcomes[job["id"]], now, why, came_back=came_back)
+        def put_off(job: dict, why: str, came_back: bool, risks: dict[str, float] | None = None) -> None:
+            outcome = _tried(outcomes[job["id"]], now, why, came_back=came_back, risks=risks)
             # Once the trying has ended there is nothing left to wait for, or to explain.
             if "base_try" in outcome:
                 _report(errors, why)
@@ -940,11 +1037,14 @@ class ChartAnalysisScorecard:
                     started = self.timer()
                     problem = f"{code}：讀回的行情不完整"
                     bases = None
+                    risks: dict[str, float] = {}
                     try:
                         if key not in frames:
                             if job["day_only"] not in parsed:
                                 parsed[job["day_only"]] = parse_bars(raw, day_only=job["day_only"])
                             frames[key] = baseline_frame(parsed[job["day_only"]], kind, job["minutes"], now)
+                        # Measured first, so that a baseline that fails does not take it along.
+                        risks = stop_risks(job, frames[key], outcomes[job["id"]])
                         bases = side_baselines(job, frames[key], outcomes[job["id"]])
                     except Exception:
                         LOG.exception("scorecard cannot add a baseline to record %s", job["id"])
@@ -954,13 +1054,16 @@ class ChartAnalysisScorecard:
                     if bases is not None and any(bases.values()):
                         # A side that has one shows there was enough to enter on; one without it
                         # has distances that are no price there, and more bars would hardly change that.
-                        outcomes[job["id"]] = finals[job["id"]] = _settled(outcomes[job["id"]], bases)
+                        # The stops are held against the ATR of those same bars.
+                        outcomes[job["id"]] = finals[job["id"]] = _settled(outcomes[job["id"]], bases, risks)
                         continue
                     if bases is not None:
                         # There may be no more to read, or a part of the history went missing this
-                        # time: the broker's reads skip a month it cannot find.
-                        problem = f"{code}：分析之前的行情不夠，隨機對照還算不出來"
-                    put_off(job, problem, True)
+                        # time: the broker's reads skip a month it cannot find. A grade that has
+                        # its baseline waits for its stops' distances alone.
+                        based = outcomes[job["id"]].get("base_v") == BASELINE_VERSION
+                        problem = f"{code}：分析之前的行情不夠，" + ("停損距離還量不出來" if based else "隨機對照還算不出來")
+                    put_off(job, problem, True, risks)
 
     def build(self, *, symbol: str | None = None, limit: int = 300) -> dict:
         with self.building:
@@ -1027,7 +1130,7 @@ class ChartAnalysisScorecard:
         items = [_item(row, outcomes[row["id"]]) for row in rows]
         unsettled = [
             outcome for outcome in outcomes.values()
-            if outcome["status"] == "final" and outcome.get("base_v") != BASELINE_VERSION
+            if outcome["status"] == "final" and not _decided(outcome)
         ]
         later = [outcome for outcome in unsettled if (_retry_at(outcome) or now) > now]
         for outcome in later:
@@ -1038,8 +1141,9 @@ class ChartAnalysisScorecard:
             "horizon_bars": HORIZON_BARS,
             "baseline_days": [BASELINE_DAYS, BASELINE_MAX_DAYS],
             "baseline_near": BASELINE_NEAR,
-            # Final grades still without a baseline: those the next request takes up, and
-            # those whose bars could not be read and are tried again later.
+            "min_risk_atr": MIN_RISK_ATR,
+            # Final grades still without a baseline or their stops' distances: those the next
+            # request takes up, and those whose bars gave none and are tried again later.
             "baseline_pending": len(unsettled) - len(later),
             "baseline_waiting": len(later),
             "items": items,
