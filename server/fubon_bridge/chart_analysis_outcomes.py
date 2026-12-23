@@ -11,14 +11,28 @@ so on a random walk the average result is about 0R.
 
 The plans themselves wait for pullbacks or confirmations; this does not
 simulate those entry conditions, only the direction, invalidation and target.
+
+A near target and a far stop reach the target first most of the time wherever
+they are entered. So each graded side also gets a baseline: the same stop and
+target distances, in multiples of the interval's ATR, entered long and short at
+random minutes of the weeks before the analysis and graded by the same rule.
+Both directions are entered because the days before an analysis are what it
+read: a side picked for the recent move would otherwise be held against that
+move's own luck. The minutes are taken from the same time of day as the
+analysis, because how often a walk reaches anything depends on the hour: over a
+year of day sessions the same 3m distances reached the target four to six
+points more often in the opening half hour than over the whole day.
 """
 from __future__ import annotations
 
-from bisect import bisect_left
-from datetime import datetime, time, timedelta
+from bisect import bisect_left, bisect_right
+from datetime import date, datetime, time, timedelta
 import logging
 import math
+import random
 import re
+import threading
+import time as clock_time
 from typing import Any, Callable, Iterable
 
 from .chart_analysis import TAIPEI_TZ, _interval_minutes
@@ -43,6 +57,10 @@ TRADING_MINUTES = {"FUT": 1140, "FUT_DAY": 300, "STK": 270}
 # The Lunar New Year closes the exchanges for about a week.
 FETCH_BUFFER_DAYS = 10
 MAX_FETCH_DAYS = 62
+# Days after a night session by which its bars are filed. They go under the next trading
+# day, and the night before the Lunar New Year still trades: the exchange then stays
+# closed for eleven days or so.
+NIGHT_FILED_DAYS = 14
 MAX_FETCHES = 40
 
 # A number further than this from the entry is not a price on this chart.
@@ -50,6 +68,38 @@ MAX_TARGET_MOVE = 0.25
 # Stops closer than this make R meaningless (a one-tick stop turns noise into ±50R).
 MIN_RISK_RATIO = 0.0002
 MAX_R = 10.0
+
+# The baseline is kept with the grade; a new version works it out again.
+BASELINE_VERSION = 3
+# Calendar days before an analysis whose minutes serve as random entries. Long
+# intervals look further back, until the window holds about BASELINE_BARS of their bars.
+BASELINE_DAYS = 30
+BASELINE_MAX_DAYS = 45
+BASELINE_BARS = 250
+# Minutes entered per side, each one long and short.
+BASELINE_ENTRIES = 300
+# One-minute bars walked per side at most, so long intervals enter fewer minutes.
+BASELINE_STEPS = 3_000_000
+# Random entries come from this many minutes either side of the analysis's own time
+# since its session opened. The hour sets how often a walk reaches anything: the open
+# moves more than the ATR it inherits says, a quiet stretch less.
+BASELINE_NEAR = 15
+# Fewer sessions to enter on, or fewer entries, say too little to compare with.
+BASELINE_MIN_SESSIONS = 5
+BASELINE_MIN_ENTRIES = 30
+# Seconds after which one request starts no more baseline reads, and as many again for
+# working baselines out; the rest wait for the next one.
+BASELINE_SECONDS = 8.0
+# Minutes before a baseline that could not be worked out is tried again, longer each
+# time, so bars the broker keeps refusing are not asked for on every request. A read
+# that fails says nothing about the record and is tried for as long as it takes. Bars
+# that come back and still give no baseline, because they stop short of the entry or
+# hold too little before it, end the trying after BASELINE_TRIES of them, over two
+# weeks at the least: longer than the exchange stays closed, and long enough for a
+# part of the history that went missing to be served again.
+BASELINE_RETRY_MINUTES = (1, 10, 60, 360, 1440)
+BASELINE_TRIES = 20
+ATR_BARS = 14
 
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 # Digits next to a colon and a digit are a time of day (13:45, 13：45), and digits
@@ -166,9 +216,14 @@ def _session_minutes(opened: datetime, kind: str) -> int:
     return SESSION_MINUTES[kind].get(opened.timetz().replace(tzinfo=None), 1440)
 
 
-def _bucket(at: datetime, kind: str, minutes: int) -> tuple[datetime, int]:
+def _slot(at: datetime, kind: str) -> tuple[datetime, int]:
+    """The session a bar belongs to, by its open, and the bar's minute within it."""
     opened = _session_open(at, kind)
-    elapsed = min(int((at - opened).total_seconds() // 60), _session_minutes(opened, kind) - 1)
+    return opened, min(int((at - opened).total_seconds() // 60), _session_minutes(opened, kind) - 1)
+
+
+def _bucket(at: datetime, kind: str, minutes: int) -> tuple[datetime, int]:
+    opened, elapsed = _slot(at, kind)
     return opened, elapsed // minutes
 
 
@@ -231,6 +286,214 @@ def grade_side(
     return pending | {"exit": None, "exit_time": None}
 
 
+def interval_atr(bars: list[dict], kind: str, minutes: int) -> list[float | None]:
+    """For each one-minute bar, the Wilder ATR of the interval bars closed when its own began.
+
+    None until ATR_BARS of them have closed. Nothing here looks ahead.
+    """
+    known: float | None = None
+    ranges: list[float] = []
+    previous: float | None = None
+    key = None
+    high = low = close = 0.0
+    atr: list[float | None] = []
+    for bar in bars:
+        bucket = _bucket(bar["time"], kind, minutes)
+        if bucket != key:
+            if key is not None:
+                span = high - low if previous is None else max(high, previous) - min(low, previous)
+                if known is not None:
+                    known = (known * (ATR_BARS - 1) + span) / ATR_BARS
+                else:
+                    ranges.append(span)
+                    if len(ranges) == ATR_BARS:
+                        known = sum(ranges) / ATR_BARS
+                previous = close
+            key, high, low = bucket, bar["high"], bar["low"]
+        else:
+            high, low = max(high, bar["high"]), min(low, bar["low"])
+        close = bar["close"]
+        atr.append(known)
+    return atr
+
+
+def baseline_days(minutes: int, per_day: int) -> int:
+    """Calendar days of history a baseline reads for an interval."""
+    trading_days = math.ceil(BASELINE_BARS * minutes / per_day)
+    return max(BASELINE_DAYS, min(BASELINE_MAX_DAYS, math.ceil(trading_days * 7 / 5)))
+
+
+def _in_night_session(at: datetime, kind: str) -> bool:
+    """Whether a bar trades in a night session, which is filed under a later day than its own."""
+    return _session_open(at, kind).time() != SESSION_OPENS[kind][0]
+
+
+def baseline_window(job: dict, entered: datetime, today: date) -> tuple[datetime, date, date]:
+    """When a record's random entries begin, and the first and last day of bars to read for them.
+
+    A bar of the day session is filed under its own day, and the read ends
+    there. One of a night session is filed under the next trading day, so a
+    read up to an evening entry's own date stops at that afternoon's close: it
+    runs on for as long as that day can be away. Bars after the entry change
+    nothing, since a walk that counts is over before the analysis. The read also
+    begins before the entries do, so that the first of them has an ATR whatever
+    else is read with it.
+    """
+    since = job["start"] - timedelta(days=baseline_days(job["minutes"], job["per_day"]))
+    entry_day = max(entered.date(), job["start"].date())
+    pad = NIGHT_FILED_DAYS if _in_night_session(entered, job["kind"]) else 0
+    last = max(entry_day, min(entry_day + timedelta(days=pad), today))
+    warm = math.ceil((math.ceil(ATR_BARS * job["minutes"] / job["per_day"]) + 1) * 7 / 5) + 2
+    first = max(since.date() - timedelta(days=warm), last - timedelta(days=MAX_FETCH_DAYS))
+    return since, first, last
+
+
+def baseline_frame(bars: list[dict], kind: str, minutes: int, now: datetime) -> dict:
+    """The bars of one contract with what every random entry on them needs."""
+    atr = interval_atr(bars, kind, minutes)
+    opened: list[datetime] = []
+    minute: list[int] = []
+    slots: dict[tuple[time, int], list[int]] = {}
+    for index, bar in enumerate(bars):
+        session, elapsed = _slot(bar["time"], kind)
+        opened.append(session)
+        minute.append(elapsed)
+        if atr[index]:
+            slots.setdefault((session.time(), elapsed), []).append(index)
+    return {
+        "bars": bars,
+        "minutes": minutes,
+        "flags": closing_flags(bars, kind, minutes, now, 0, len(bars)),
+        "atr": atr,
+        # The session each bar belongs to, by its open, and the bar's minute within it.
+        "opened": opened,
+        "minute": minute,
+        # Bars that have an ATR, by the session's time of day and the minute within it.
+        "slots": slots,
+    }
+
+
+def baseline(
+    frame: dict,
+    start: int,
+    entry: float,
+    stop: float,
+    target: float,
+    *,
+    since: datetime,
+    seed: str,
+) -> dict | None:
+    """How the same stop and target distances did at random earlier minutes, entered long and short.
+
+    The distances are taken in ATRs at ``start`` and put back in ATRs at each
+    entry, so a quiet day is not held to a busy day's distances. Entries are
+    minutes from ``since`` on, in the same session of the day and within
+    BASELINE_NEAR minutes of the same time since its open, whose walk had ended
+    before the analysis, so none shares its outcome. None when there is no ATR
+    yet or too little to enter on.
+    """
+    bars, flags, atr, opened = frame["bars"], frame["flags"], frame["atr"], frame["opened"]
+    own = atr[start]
+    if not own:
+        return None
+    risk, reward = abs(entry - stop) / own, abs(target - entry) / own
+    # A walk ends within this many one-minute bars, as in grade().
+    reach = (HORIZON_BARS + 1) * frame["minutes"] + 1
+    first = bisect_left(bars, since, key=lambda bar: bar["time"])
+    session, minute = opened[start].time(), frame["minute"][start]
+    pool: list[int] = []
+    for near in range(minute - BASELINE_NEAR, minute + BASELINE_NEAR + 1):
+        indexes = frame["slots"].get((session, near), [])
+        pool += indexes[bisect_left(indexes, first):bisect_right(indexes, start - reach)]
+    if len({opened[index] for index in pool}) < BASELINE_MIN_SESSIONS:
+        return None
+    pool.sort()
+    take = max(BASELINE_MIN_ENTRIES, min(BASELINE_ENTRIES, BASELINE_STEPS // (2 * reach)))
+    if len(pool) > take:
+        pool = sorted(random.Random(seed).sample(pool, take))
+    results = []
+    for index in pool:
+        price, away = bars[index]["open"], atr[index]
+        for side, sign in (("long", 1), ("short", -1)):
+            there_stop, there_target = price - sign * risk * away, price + sign * reward * away
+            if min(there_stop, there_target) <= 0:
+                continue
+            graded = grade_side(bars, flags[index:index + reach], index, price, there_stop, there_target, side)
+            if graded["result"] in RESULTS:
+                results.append(graded)
+    if len(results) < BASELINE_MIN_ENTRIES:
+        return None
+    return {
+        "n": len(results),
+        "target": sum(result["result"] == "target" for result in results),
+        "stop": sum(result["result"] == "stop" for result in results),
+        "open": sum(result["result"] == "open" for result in results),
+        # Adding zero turns a rounded -0.0 into 0.0.
+        "avg_r": round(sum(result["r"] for result in results) / len(results), 2) + 0.0,
+    }
+
+
+def _settled(outcome: dict, bases: dict[str, dict | None]) -> dict:
+    """A final outcome whose baselines are decided, each side's or none; it is not read for again."""
+    kept = {key: value for key, value in outcome.items() if key != "base_try"}
+    sides = {side: (outcome.get(side) or _skip(None)) | {"base": bases.get(side)} for side in SIDES}
+    return kept | sides | {"base_v": BASELINE_VERSION}
+
+
+def _tries(outcome: dict, key: str = "n") -> int:
+    """How often this outcome's baseline was tried in vain; with "got", how often the bars did come back."""
+    tried = outcome.get("base_try")
+    count = tried.get(key) if isinstance(tried, dict) else None
+    return count if type(count) is int and count > 0 else 0
+
+
+def _tried(outcome: dict, now: datetime, why: str, *, came_back: bool) -> dict:
+    """A final outcome whose baseline could not be worked out just now.
+
+    ``why`` is kept in words for the user, to show for as long as the next try
+    is put off. ``came_back`` says the bars were read and still gave none: after
+    BASELINE_TRIES of those the grade is left without a baseline. A read that
+    failed says nothing about the record, so it never ends the trying.
+    """
+    got = _tries(outcome, "got") + came_back
+    if got >= BASELINE_TRIES:
+        return _settled(outcome, {})
+    return outcome | {"base_try": {"n": _tries(outcome) + 1, "got": got, "at": now.isoformat(), "why": why}}
+
+
+def _retry_at(outcome: dict) -> datetime | None:
+    """When a baseline that could not be worked out is tried again; None when nothing holds it back."""
+    count = _tries(outcome)
+    if not count:
+        return None
+    try:
+        at = datetime.fromisoformat(str(outcome["base_try"].get("at")))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        return None
+    return at + timedelta(minutes=BASELINE_RETRY_MINUTES[min(count, len(BASELINE_RETRY_MINUTES)) - 1])
+
+
+def side_baselines(job: dict, frame: dict, outcome: dict) -> dict[str, dict | None] | None:
+    """Each graded side's baseline; a side has None when there is too little before the analysis.
+
+    None for them all when the read does not hold the minutes the analysis was
+    entered in. The grade proves there was a bar to enter on, so the read came
+    back short and says nothing about how much there is to enter on.
+    """
+    bars = frame["bars"]
+    start = bisect_left(bars, job["start"], key=lambda bar: bar["time"])
+    if start >= len(bars) or bars[start]["time"] - job["entered"] > timedelta(minutes=BASELINE_NEAR):
+        return None
+    return {
+        side: baseline(frame, start, outcome["entry"], outcome[side]["stop"], outcome[side]["target"],
+                       since=job["since"], seed=str(job["id"]))
+        for side in SIDES
+        if outcome[side]["result"] in RESULTS
+    }
+
+
 def _skip(reason: str | None, **prices: float | None) -> dict:
     return {
         "result": "skip",
@@ -255,6 +518,40 @@ def _outcome(status: str, reason: str | None, **fields: Any) -> dict:
     }
 
 
+def _per_day(kind: str, day_only: bool) -> int:
+    return TRADING_MINUTES["STK" if kind == "STK" else "FUT_DAY" if day_only else "FUT"]
+
+
+def _bar_minutes(kind: str, minutes: int, day_only: bool) -> list[int]:
+    """How long each interval bar of one day lasts, in order.
+
+    Bars start again at every session's open, so a session's last bar is cut
+    short: five hours of day session hold two 4h bars, of four hours and one.
+    """
+    opens = SESSION_OPENS[kind][:1] if day_only else SESSION_OPENS[kind]
+    return [min(minutes, length - begun)
+            for length in (SESSION_MINUTES[kind][opened] for opened in opens)
+            for begun in range(0, length, minutes)]
+
+
+def _walk_days(row: dict) -> int:
+    """Days a record's walk reaches from a usual entry, its entry day included.
+
+    A walk is over when HORIZON_BARS interval bars have closed, the one it was
+    entered in among them. How many days later that is depends on the bar
+    entered in: this is the average over the minutes of a day, to the nearest
+    day. Twenty 15m bars are a whole day session, so a walk entered after its
+    first bar ends on the next day.
+    """
+    kind = row.get("security_type")
+    minutes = _interval_minutes(str(row.get("interval") or ""))
+    if kind not in SESSION_OPENS or minutes is None or minutes <= 0:
+        return 1
+    bars = _bar_minutes(kind, minutes, kind == "STK" or row.get("session_mode") == "day")
+    later = sum(length * ((bar + HORIZON_BARS - 1) // len(bars)) for bar, length in enumerate(bars))
+    return 1 + math.floor(later / sum(bars) + 0.5)
+
+
 def prepare(row: dict) -> tuple[dict | None, dict | None]:
     """A grading job for a record, or its final outcome when it cannot be graded."""
     kind = row.get("security_type")
@@ -271,7 +568,7 @@ def prepare(row: dict) -> tuple[dict | None, dict | None]:
     if not isinstance(summary, dict):
         return None, _outcome("ungraded", "沒有摘要")
     day_only = kind == "STK" or row.get("session_mode") == "day"
-    per_day = TRADING_MINUTES["STK" if kind == "STK" else "FUT_DAY" if day_only else "FUT"]
+    per_day = _per_day(kind, day_only)
     trading_days = math.ceil(HORIZON_BARS * minutes / per_day) + 1
     span = math.ceil(trading_days * 7 / 5) + FETCH_BUFFER_DAYS
     try:
@@ -289,6 +586,7 @@ def prepare(row: dict) -> tuple[dict | None, dict | None]:
         "minutes": minutes,
         "start": start,
         "day_only": day_only,
+        "per_day": per_day,
         "summary": summary,
         "first": start.date(),
         "last": last,
@@ -339,6 +637,77 @@ def grade(job: dict, bars: list[dict], *, now: datetime, data_complete: bool) ->
     return _outcome("final", None, **fields)
 
 
+def _entry_day(entry_time: Any) -> str:
+    """The day an entry is grouped under; one night session is one day."""
+    try:
+        at = datetime.fromisoformat(str(entry_time)).astimezone(TAIPEI_TZ)
+    except ValueError:
+        return ""
+    # The night session runs past midnight: six hours back keeps it with the day it opened on.
+    return (at - timedelta(hours=6)).date().isoformat()
+
+
+def _weekday_number(day: Any) -> int | None:
+    """Weekdays since a fixed Monday, so a Friday and the Monday after it are neighbours."""
+    try:
+        number = date.fromisoformat(str(day)).toordinal() - 1
+    except ValueError:
+        return None
+    return number // 7 * 5 + min(number % 7, 4)
+
+
+def _versus_random(results: list[dict]) -> dict | None:
+    """The sides that have a baseline, set against random entries of the same distances.
+
+    ``excess`` is the share that reached the target minus the share random
+    entries reached. Its standard error groups sides by entry day, because
+    analyses made on one day rise and fall together; one day alone gives none,
+    and a few days give a poor one, so ``days`` goes with it. A walk that lasts
+    past its entry day also moves with the sides entered on the days it runs
+    into, so those are added in, never making the error smaller. ``span`` is how
+    many trading days a walk can last, on average: the longer, the more entry
+    days it takes before the error can be trusted.
+    """
+    rated = [result for result in results if result.get("base")]
+    if not rated:
+        return None
+    count = len(rated)
+    shares = [result["base"]["target"] / result["base"]["n"] for result in rated]
+    gaps = [(result["result"] == "target") - share for result, share in zip(rated, shares)]
+    mean = sum(gaps) / count
+    by_day: dict[Any, float] = {}
+    # What the walks that outlast their entry day add up to, by that day and by how long they last.
+    lasting: dict[Any, dict[int, float]] = {}
+    walks = 0
+    for result, gap in zip(rated, gaps):
+        day, walk = result.get("day"), result.get("walk")
+        walk = walk if type(walk) is int and walk > 1 else 1
+        walks += walk
+        by_day[day] = by_day.get(day, 0.0) + gap - mean
+        if walk > 1:
+            lasting.setdefault(day, {})[walk] = lasting.get(day, {}).get(walk, 0.0) + gap - mean
+    days = len(by_day)
+    spread = sum(total * total for total in by_day.values())
+    numbered = {_weekday_number(day): total for day, total in by_day.items()} if lasting else {}
+    shared = 0.0
+    for day, lasts in lasting.items():
+        number = _weekday_number(day)
+        for later in range(1, max(lasts)) if number is not None else ():
+            shared += numbered.get(number + later, 0.0) * sum(total for walk, total in lasts.items() if walk > later)
+    spread += 2 * max(shared, 0.0)
+    error = math.sqrt(spread * days / (days - 1)) / count if days > 1 else None
+    return {
+        "n": count,
+        "target": sum(result["result"] == "target" for result in rated),
+        "expected": round(sum(shares), 2),
+        "avg_r": round(sum(result["base"]["avg_r"] for result in rated) / count, 2) + 0.0,
+        "excess": round(mean, 4) + 0.0,
+        "excess_se": None if error is None else round(error, 4),
+        "days": days,
+        "span": round(walks / count, 2),
+    }
+
+
 def _stats(results: list[dict]) -> dict:
     count = len(results)
     total = sum(result["r"] for result in results)
@@ -349,6 +718,7 @@ def _stats(results: list[dict]) -> dict:
         "open": sum(result["result"] == "open" for result in results),
         "avg_r": round(total / count, 2) if count else None,
         "sum_r": round(total, 2),
+        "base": _versus_random(results),
     }
 
 
@@ -360,25 +730,29 @@ def summarize(items: list[dict]) -> dict:
     by_side: dict[str, list[dict]] = {side: [] for side in SIDES}
     groups: dict[str, dict[str, list[dict]]] = {"focus": {}, "provider": {}, "interval": {}}
     for item in final:
-        for side in SIDES:
-            if item[side]["result"] in RESULTS:
-                by_side[side].append(item[side])
+        # The entry day, and how many days the walk can last, group sides that moved together
+        # when the baseline gap gets its error.
+        day = _entry_day(item.get("entry_time"))
+        graded = {side: item[side] | {"day": day, "walk": item.get("walk_days")}
+                  for side in SIDES if item[side]["result"] in RESULTS}
+        for side, result in graded.items():
+            by_side[side].append(result)
         side = FAVORED_SIDE.get(item["bias"])
         if side is None:
             continue
         other = "short" if side == "long" else "long"
-        if item[other]["result"] in RESULTS:
-            opposite.append(item[other])
-        if item[side]["result"] not in RESULTS:
+        if other in graded:
+            opposite.append(graded[other])
+        if side not in graded:
             continue
-        favored.append(item[side])
+        favored.append(graded[side])
         keys = {
             "focus": item["focus"],
             "provider": item["provider_label"] or item["provider"],
             "interval": item["interval"],
         }
         for name, key in keys.items():
-            groups[name].setdefault(key, []).append(item[side])
+            groups[name].setdefault(key, []).append(graded[side])
 
     def breakdown(group: dict[str, list[dict]]) -> list[dict]:
         ordered = sorted(group.items(), key=lambda pair: (-len(pair[1]), pair[0]))
@@ -399,6 +773,11 @@ def summarize(items: list[dict]) -> dict:
     }
 
 
+def _report(errors: list[str], message: Any) -> None:
+    if isinstance(message, str) and message and message not in errors:
+        errors.append(message)
+
+
 def _clusters(jobs: list[dict], today) -> list[tuple[Any, Any, list[dict]]]:
     """Merge overlapping fetch windows of one contract into as few reads as fit MAX_FETCH_DAYS."""
     clusters: list[tuple[Any, Any, list[dict]]] = []
@@ -414,7 +793,33 @@ def _clusters(jobs: list[dict], today) -> list[tuple[Any, Any, list[dict]]]:
     return clusters
 
 
+def _base(value: Any) -> dict | None:
+    """A stored baseline, or None when it is not one the totals can be worked out from."""
+    if not isinstance(value, dict):
+        return None
+    counts = [value.get(key) for key in ("n", "target", "stop", "open")]
+    if any(type(count) is not int or count < 0 for count in counts) or not counts[0] or sum(counts[1:]) != counts[0]:
+        return None
+    average = value.get("avg_r")
+    if isinstance(average, bool) or not isinstance(average, (int, float)) or not math.isfinite(average):
+        return None
+    return value
+
+
+def _side(value: Any, based: bool) -> dict:
+    side = value if isinstance(value, dict) and value else _skip(None)
+    if "base" not in side:
+        return side
+    if not based:
+        # A baseline of an earlier version is being worked out again: until it is, the side has
+        # none to show, or the totals would mix two methods and count a record that still waits.
+        return {key: kept for key, kept in side.items() if key != "base"}
+    # One odd stored baseline must not take the whole scorecard down; it reads as none.
+    return side | {"base": _base(side["base"])}
+
+
 def _item(row: dict, outcome: dict) -> dict:
+    based = outcome.get("base_v") == BASELINE_VERSION
     return {
         "id": row["id"],
         "created_at": row["created_at"],
@@ -432,8 +837,9 @@ def _item(row: dict, outcome: dict) -> dict:
         "reason": outcome.get("reason"),
         "entry": outcome.get("entry"),
         "entry_time": outcome.get("entry_time"),
-        "long": outcome.get("long") or _skip(None),
-        "short": outcome.get("short") or _skip(None),
+        "walk_days": _walk_days(row),
+        "long": _side(outcome.get("long"), based),
+        "short": _side(outcome.get("short"), based),
     }
 
 
@@ -446,12 +852,121 @@ class ChartAnalysisScorecard:
         fetch_bars: Callable[[str, str, str, str], list[dict]],
         *,
         clock: Callable[[], datetime] | None = None,
+        timer: Callable[[], float] = clock_time.monotonic,
     ):
         self.store = store
         self.fetch_bars = fetch_bars
         self.clock = clock or (lambda: datetime.now(TAIPEI_TZ))
+        # Seconds that only ever go forward, to keep baselines within BASELINE_SECONDS.
+        self.timer = timer
+        # One build at a time: a second request waits, then finds the first one's grades saved
+        # instead of reading the same bars again.
+        self.building = threading.Lock()
+
+    def _read(self, kind: str, code: str, first, last) -> list[dict] | str:
+        """One contract's bars for a window, or why they could not be read, in words for the user."""
+        message = f"{code}：行情讀取失敗"
+        try:
+            raw = self.fetch_bars(kind, code, first.isoformat(), last.isoformat())
+        except ValueError as error:
+            # Plain broker ValueErrors are written for the user. Subclasses such as
+            # JSONDecodeError, and anything else, may carry SDK details.
+            if type(error) is ValueError:
+                message = f"{code}：{error}"
+            raw = None
+        except Exception:
+            raw = None
+        return raw if isinstance(raw, list) else message
+
+    def _add_baselines(self, rows, outcomes, finals, errors, fetches, now) -> None:
+        """Give final grades that lack one a baseline, from the weeks before each analysis.
+
+        Those weeks are read only here, once per record, so a scorecard that is
+        waiting on today's analyses keeps reading just today. No read starts
+        once BASELINE_SECONDS have passed, and working the baselines out stops
+        once it has taken that long; what is left waits for the next request.
+        Bars that have come back are still used however long the broker took,
+        or a slow read would be made again on every request. A grade whose bars
+        cannot be read, or come back without its entry or with too little before
+        it, is tried again later, a little later each time.
+        """
+        due: dict[tuple[str, str], list[dict]] = {}
+        for row in rows:
+            outcome = outcomes[row["id"]]
+            if outcome.get("status") != "final" or outcome.get("base_v") == BASELINE_VERSION:
+                continue
+            again = _retry_at(outcome)
+            if again is not None and now < again:
+                continue
+            try:
+                job, _ = prepare(row)
+                if job is None:
+                    raise ValueError("a graded record no longer prepares")
+                entered = datetime.fromisoformat(str(outcome.get("entry_time"))).astimezone(TAIPEI_TZ)
+                since, first, last = baseline_window(job, entered, now.date())
+            except Exception:
+                # Nothing can be read for a record like this; it has no baseline.
+                LOG.exception("scorecard cannot place the baseline of record %s", row.get("id"))
+                outcomes[row["id"]] = finals[row["id"]] = _settled(outcome, {})
+                continue
+            due.setdefault((job["kind"], job["code"]), []).append(
+                job | {"since": since, "entered": entered, "first": first, "last": last})
+
+        def put_off(job: dict, why: str, came_back: bool) -> None:
+            outcome = _tried(outcomes[job["id"]], now, why, came_back=came_back)
+            # Once the trying has ended there is nothing left to wait for, or to explain.
+            if "base_try" in outcome:
+                _report(errors, why)
+            outcomes[job["id"]] = finals[job["id"]] = outcome
+
+        began = self.timer()
+        worked = 0.0
+        for (kind, code), group in due.items():
+            for first, last, members in _clusters(group, now.date()):
+                if fetches >= MAX_FETCHES or self.timer() - began >= BASELINE_SECONDS:
+                    return
+                fetches += 1
+                raw = self._read(kind, code, first, last)
+                if isinstance(raw, str):
+                    for job in members:
+                        put_off(job, raw, False)
+                    continue
+                parsed: dict[bool, list[dict]] = {}
+                frames: dict[tuple[bool, int], dict] = {}
+                for job in members:
+                    if worked >= BASELINE_SECONDS:
+                        return
+                    key = (job["day_only"], job["minutes"])
+                    started = self.timer()
+                    problem = f"{code}：讀回的行情不完整"
+                    bases = None
+                    try:
+                        if key not in frames:
+                            if job["day_only"] not in parsed:
+                                parsed[job["day_only"]] = parse_bars(raw, day_only=job["day_only"])
+                            frames[key] = baseline_frame(parsed[job["day_only"]], kind, job["minutes"], now)
+                        bases = side_baselines(job, frames[key], outcomes[job["id"]])
+                    except Exception:
+                        LOG.exception("scorecard cannot add a baseline to record %s", job["id"])
+                        problem = f"{code}：隨機對照計算失敗"
+                    finally:
+                        worked += self.timer() - started
+                    if bases is not None and any(bases.values()):
+                        # A side that has one shows there was enough to enter on; one without it
+                        # has distances that are no price there, and more bars would hardly change that.
+                        outcomes[job["id"]] = finals[job["id"]] = _settled(outcomes[job["id"]], bases)
+                        continue
+                    if bases is not None:
+                        # There may be no more to read, or a part of the history went missing this
+                        # time: the broker's reads skip a month it cannot find.
+                        problem = f"{code}：分析之前的行情不夠，隨機對照還算不出來"
+                    put_off(job, problem, True)
 
     def build(self, *, symbol: str | None = None, limit: int = 300) -> dict:
+        with self.building:
+            return self._build(symbol=symbol, limit=limit)
+
+    def _build(self, *, symbol: str | None, limit: int) -> dict:
         now = self.clock().astimezone(TAIPEI_TZ)
         today = now.date()
         rows = self.store.scorecard_rows(symbol=symbol, limit=limit)
@@ -488,20 +1003,9 @@ class ChartAnalysisScorecard:
                         outcomes[job["id"]] = _outcome("pending", "這次讀取的行情已達上限，稍後再評")
                     continue
                 fetches += 1
-                message = f"{code}：行情讀取失敗"
-                try:
-                    raw = self.fetch_bars(kind, code, first.isoformat(), last.isoformat())
-                except ValueError as error:
-                    # Plain broker ValueErrors are written for the user. Subclasses such as
-                    # JSONDecodeError, and anything else, may carry SDK details.
-                    if type(error) is ValueError:
-                        message = f"{code}：{error}"
-                    raw = None
-                except Exception:
-                    raw = None
-                if not isinstance(raw, list):
-                    if message not in errors:
-                        errors.append(message)
+                raw = self._read(kind, code, first, last)
+                if isinstance(raw, str):
+                    _report(errors, raw)
                     for job in members:
                         outcomes[job["id"]] = _outcome("pending", "行情讀取失敗，稍後再評")
                     continue
@@ -517,12 +1021,27 @@ class ChartAnalysisScorecard:
                     outcomes[job["id"]] = outcome
                     if outcome["status"] != "pending":
                         finals[job["id"]] = outcome
+        self._add_baselines(rows, outcomes, finals, errors, fetches, now)
         if finals:
             self.store.save_outcomes(finals)
         items = [_item(row, outcomes[row["id"]]) for row in rows]
+        unsettled = [
+            outcome for outcome in outcomes.values()
+            if outcome["status"] == "final" and outcome.get("base_v") != BASELINE_VERSION
+        ]
+        later = [outcome for outcome in unsettled if (_retry_at(outcome) or now) > now]
+        for outcome in later:
+            # Why the last try failed stays on show until the next one.
+            _report(errors, outcome["base_try"].get("why"))
         return {
             "method_version": METHOD_VERSION,
             "horizon_bars": HORIZON_BARS,
+            "baseline_days": [BASELINE_DAYS, BASELINE_MAX_DAYS],
+            "baseline_near": BASELINE_NEAR,
+            # Final grades still without a baseline: those the next request takes up, and
+            # those whose bars could not be read and are tried again later.
+            "baseline_pending": len(unsettled) - len(later),
+            "baseline_waiting": len(later),
             "items": items,
             "summary": summarize(items),
             "errors": errors,

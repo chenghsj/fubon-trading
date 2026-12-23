@@ -50,6 +50,14 @@ export const cell = style({
     selectors: { 'tr:first-child > &': { borderTop: 'none' } },
 });
 
+// Under the figure it qualifies, so a narrow panel keeps its width for the row names.
+export const cellNote = style({
+    display: 'block',
+    fontSize: '0.64rem',
+    lineHeight: 1.3,
+    color: vars.color.mutedForeground,
+});
+
 export const labelCell = style({
     padding: '5px 6px',
     textAlign: 'left',
@@ -69,6 +77,12 @@ export const tone = styleVariants({
 export const hint = style({
     fontSize: '0.7rem',
     color: vars.color.amber,
+});
+
+export const note = style({
+    fontSize: '0.72rem',
+    lineHeight: 1.55,
+    color: vars.color.foreground,
 });
 
 export const sideLine = style({
