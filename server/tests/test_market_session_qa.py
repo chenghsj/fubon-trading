@@ -349,7 +349,8 @@ def test_native_candles_propagate_permission_and_rate_errors(market, status):
     with pytest.raises(RuntimeError):
         market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-11-12', '2026-11-12',
                             all_sessions=True, timeframe=5)
-    fetch.assert_called_once()
+    # Day and night are read at the same time, so both were already sent; neither is retried at 1m.
+    assert [call.kwargs['timeframe'] for call in fetch.call_args_list] == ['5', '5']
 
 
 def night_trades(market, prices, start=0):
