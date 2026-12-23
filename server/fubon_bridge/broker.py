@@ -27,6 +27,39 @@ _EMPTY_ORDER_REPLIES = frozenset({"查無資料", "無資料", "無此資料", "
 MUTATION_LOG = logging.getLogger("fubon_bridge.mutations")
 LOG = logging.getLogger(__name__)
 
+
+# Chart reads to Fubon's market-data service in flight at once, over all charts.
+_CANDLE_READS = threading.BoundedSemaphore(8)
+
+
+def _side_by_side(calls):
+    """Run `(function, args)` calls at the same time; their results, in order.
+
+    Daemon threads: a read the service never answers does not keep the process alive.
+    The caller still waits for it, as it did when the reads ran one by one.
+    """
+    if len(calls) < 2:
+        return [function(*args) for function, args in calls]
+    results = [None] * len(calls)
+
+    def run(index, function, args):
+        with _CANDLE_READS:
+            try:
+                results[index] = (function(*args), None)
+            except Exception as error:
+                results[index] = (None, error)
+
+    threads = [threading.Thread(target=run, args=(index, function, args), name="fubon-candles", daemon=True)
+               for index, (function, args) in enumerate(calls)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for _, error in results:
+        if error:
+            raise error
+    return [result for result, _ in results]
+
 # Seconds Broker.close() waits for the market-data sockets to finish closing.
 MARKET_CLOSE_WAIT = 1.0
 
@@ -465,7 +498,14 @@ class Broker:
         return min(opened + timedelta(minutes=index * minutes), opened + timedelta(minutes=length))
 
     @staticmethod
-    def _candle_rows(queries, session, grid=None):
+    def _off_grid(response, period, grid):
+        rows = response.get("data", [])
+        return period > 1 and bool(rows) and (
+            str(response.get("timeframe")) != str(period)
+            or any(grid(stamp(row["date"])) % period for row in rows))
+
+    @classmethod
+    def _candle_rows(cls, queries, session, grid=None):
         # Retry the whole session at 1m if a response is off-grid. Mixing
         # widths on overlapping historical/intraday rows double-counts volume.
         grid = grid or (lambda at: at.minute)
@@ -479,15 +519,54 @@ class Broker:
                     if not allow_missing or getattr(error, "status_code", None) != 404:
                         raise
                     continue
-                rows = response.get("data", [])
-                if period > 1 and rows and (
-                    str(response.get("timeframe")) != str(period)
-                    or any(grid(stamp(row["date"])) % period for row in rows)
-                ):
+                if cls._off_grid(response, period, grid):
                     break
-                combined.extend(rows)
+                combined.extend(response.get("data", []))
             else:
                 return combined
+
+    @classmethod
+    def _chart_candle_rows(cls, queries, sessions, grid=None):
+        """`_candle_rows` of every session, with the reads sent side by side.
+
+        A chart needs up to four reads (day and night, history and today). They
+        do not depend on each other, so the wait is the slowest one, not the sum.
+        """
+        grid = grid or (lambda at: at.minute)
+
+        def read(query, session, period):
+            fetch, params, allow_missing = query
+            try:
+                return fetch(**params, **dict(session, timeframe=str(period))), None
+            except Exception as error:
+                if allow_missing and getattr(error, "status_code", None) == 404:
+                    return None, None
+                return None, error
+
+        def collect(session, period, answers):
+            # Same order and same stop as `_candle_rows`: an off-grid answer ends
+            # the pass before a later read's error would be looked at.
+            combined = []
+            for response, error in answers:
+                if error:
+                    raise error
+                if response is None:
+                    continue
+                if cls._off_grid(response, period, grid):
+                    return None
+                combined.extend(response.get("data", []))
+            return combined
+
+        periods = [int(session["timeframe"]) for session in sessions]
+        answers = iter(_side_by_side([(read, (query, session, period))
+                                      for session, period in zip(sessions, periods) for query in queries]))
+        rows = [collect(session, period, [next(answers) for _ in queries])
+                for session, period in zip(sessions, periods)]
+        again = [index for index, found in enumerate(rows) if found is None]
+        answers = iter(_side_by_side([(read, (query, sessions[index], 1)) for index in again for query in queries]))
+        for index in again:
+            rows[index] = collect(sessions[index], 1, [next(answers) for _ in queries])
+        return [row for found in rows for row in found]
 
     def _is_near_month(self, contract):
         """True when a concrete monthly future is today's near month (R1)."""
@@ -583,27 +662,34 @@ class Broker:
             if end_date >= today:
                 params = dict(symbol=contract.get("target_code") or contract["code"], sort="asc")
                 queries.append((client.intraday.candles, params, include_both_sessions))
-            rows = (row for session in sessions for row in self._candle_rows(queries, session, grid))
-            # Prefer a valid intraday update on overlap. Empty placeholders
-            # cannot erase a published minute or create an artificial bar.
-            by_time = {stamp(r["date"]): r for r in rows
-                       if all(r.get(k) is not None for k in ("open", "high", "low", "close"))}
-            for at, row in sorted(by_time.items()):
-                # Fubon labels the start. Group only after de-duplicating
-                # history/intraday overlaps, then label by the closing time.
-                close = (self._session_label(at, timeframe) if session_aligned
-                         else at + timedelta(minutes=timeframe - at.minute % timeframe))
-                label = close.isoformat()
-                if result["datetime"] and result["datetime"][-1] == label:
-                    result["High"][-1] = max(result["High"][-1], number(row["high"]))
-                    result["Low"][-1] = min(result["Low"][-1], number(row["low"]))
-                    result["Close"][-1] = number(row["close"])
-                    result["Volume"][-1] += number(row.get("volume"))
-                    continue
-                result["datetime"].append(label)
-                for column in ("Open", "High", "Low", "Close", "Volume"):
-                    result[column].append(number(row.get(column.lower())))
-                result["Amount"].append(0)
+        # The reads run outside the lock: quotes and orders do not wait behind a
+        # chart, and a chart does not wait behind them.
+        began = time.monotonic()
+        rows = self._chart_candle_rows(queries, sessions, grid)
+        # The server log is uvicorn's; a slow chart shows there how long Fubon took to answer.
+        logging.getLogger("uvicorn.error").info(
+            "kbars %s %sm %s..%s: %d reads, %d rows, %.0f ms", contract["code"], timeframe, start, end,
+            len(queries) * len(sessions), len(rows), (time.monotonic() - began) * 1000)
+        # Prefer a valid intraday update on overlap. Empty placeholders
+        # cannot erase a published minute or create an artificial bar.
+        by_time = {stamp(r["date"]): r for r in rows
+                   if all(r.get(k) is not None for k in ("open", "high", "low", "close"))}
+        for at, row in sorted(by_time.items()):
+            # Fubon labels the start. Group only after de-duplicating
+            # history/intraday overlaps, then label by the closing time.
+            close = (self._session_label(at, timeframe) if session_aligned
+                     else at + timedelta(minutes=timeframe - at.minute % timeframe))
+            label = close.isoformat()
+            if result["datetime"] and result["datetime"][-1] == label:
+                result["High"][-1] = max(result["High"][-1], number(row["high"]))
+                result["Low"][-1] = min(result["Low"][-1], number(row["low"]))
+                result["Close"][-1] = number(row["close"])
+                result["Volume"][-1] += number(row.get("volume"))
+                continue
+            result["datetime"].append(label)
+            for column in ("Open", "High", "Low", "Close", "Volume"):
+                result[column].append(number(row.get(column.lower())))
+            result["Amount"].append(0)
         return result
 
     def outcome_candles(self, kind, code, start, end):

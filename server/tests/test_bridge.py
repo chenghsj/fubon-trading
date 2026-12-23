@@ -439,3 +439,31 @@ def test_exit_conditions_failed_read_raises():
     broker.sdk.futopt.get_condition_order = lambda *_a, **_k: NS(is_success=False, message="業務系統流量控管")
     with pytest.raises(ValueError, match="流量控管"):
         broker.exit_conditions(a, ["TXFK6"])
+
+
+def test_chart_candle_reads_overlap_and_leave_the_broker_lock_free():
+    """Day and night are read at the same time, and nothing else waits behind them."""
+    import threading
+
+    broker, _, _ = fake_live_broker()
+    broker.contract = lambda _: broker.catalog["TXFK6"]
+    together = threading.Barrier(2)
+    lock_free = []
+
+    def try_lock():
+        lock_free.append(broker.lock.acquire(timeout=1))
+        if lock_free[-1]:
+            broker.lock.release()
+
+    def candles(**params):
+        together.wait(timeout=5)  # times out unless both reads are in flight at once
+        other = threading.Thread(target=try_lock)
+        other.start()
+        other.join()
+        hour = "15" if params.get("session") == "afterhours" else "09"
+        return {"data": [dict(date=f"2025-01-02T{hour}:00:00+08:00", open=1, high=2, low=1, close=2, volume=5)]}
+
+    broker.sdk.marketdata = NS(rest_client=NS(futopt=NS(historical=NS(candles=candles))))
+    result = broker.kbars(dict(code="TXFK6", security_type="FUT"), "2025-01-01", "2025-01-03", all_sessions=True)
+    assert result["datetime"] == ["2025-01-02T09:01:00+08:00", "2025-01-02T15:01:00+08:00"]
+    assert lock_free == [True, True]
