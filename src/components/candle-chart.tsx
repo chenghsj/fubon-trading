@@ -657,6 +657,7 @@ export function CandleChart({
             if (auto && lock.enabled && !lock.pending) lock.disable();
             setPriceAutoScale(auto);
             setPriceBarLocked(lock.enabled);
+            if (lock.enabled) watchPane();
         };
         syncPriceAutoRef.current = syncAuto;
         // 對數座標下上次設進去的精確區間（讀回值會被四捨五入，見 logZoomBase）
@@ -753,9 +754,9 @@ export function CandleChart({
             captureQueued = true;
             requestAnimationFrame(() => requestAnimationFrame(() => {
                 captureQueued = false;
-                if (disposed || !lock.pending) return;
+                // 歷史還沒載入並對齊（或載入失敗、只有零星 live K 棒）時先維持自動縮放
+                if (disposed || !lock.pending || fitPendingRef.current) return;
                 lock.capture();
-                watchPane();
                 syncAuto();
             }));
         }
@@ -818,7 +819,11 @@ export function CandleChart({
         // 不理會垂直拖曳，拖曳一開始先關掉自動，點擊與純左右拖結束後還原
         const detachPan = attachPanAutoScale(host, window, {
             isAutoScale: () => candles.priceScale().options().autoScale !== false,
-            setAutoScale: (on) => candles.priceScale().setAutoScale(on),
+            setAutoScale: (on) => {
+                // 拖曳途中比例鎖定已量好比例（換商品的歷史剛載入）：放開時不還原自動，否則會解除鎖定
+                if (on && lock.enabled && !lock.pending) return;
+                candles.priceScale().setAutoScale(on);
+            },
             scrollEnabled: () => dragScrollEnabled(chart.options().handleScroll),
             isMainPlot: (e) => {
                 const pane = chart.panes()[0]?.getHTMLElement();

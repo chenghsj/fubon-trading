@@ -182,7 +182,7 @@ async function emptyFirstChecks(page, holds) {
 }
 
 // 鎖定 K 棒比例：真實滾輪／拖曳後，(每像素價格 × K 棒寬) 不變，且補正與縮放在同一次重繪出現
-async function priceBarLockChecks(page, name) {
+async function priceBarLockChecks(page, name, holds) {
     const log = name.endsWith('log');
     const lock = page.getByRole('button', { name: 'K 棒比例鎖定', exact: true });
     const auto = page.getByRole('button', { name: '自動', exact: true });
@@ -208,6 +208,12 @@ async function priceBarLockChecks(page, name) {
     await lock.click(); await frames(page);
     await expect(lock).toHaveAttribute('aria-pressed', 'true');
     const locked = await record('locked'); expect(locked.auto).toBe(false);
+    // 剛鎖定、還沒縮放過就改變高度
+    await page.locator('#root').evaluate(el => { el.style.height = '660px'; });
+    await expect.poll(async () => (await read()).height).toBeLessThan(locked.height); await frames(page); await frames(page);
+    near((await record('resize-right-after-lock')).ratio, locked.ratio);
+    await page.locator('#root').evaluate(el => { el.style.height = ''; });
+    await expect.poll(async () => (await read()).height).toBe(locked.height); await frames(page); await frames(page);
     await page.screenshot({ path: path.join(artifacts, `${name}-locked.png`), animations: 'disabled' });
     // 逐幀記錄：畫面上任何一幀都不得出現變形的比例
     await page.evaluate(log => {
@@ -266,6 +272,18 @@ async function priceBarLockChecks(page, name) {
     const other = await record('symbol-switch');
     await page.mouse.move(x, y); await page.mouse.wheel(0, -200); await frames(page);
     near((await record('zoom-after-symbol-switch')).ratio, other.ratio);
+    // 歷史載入途中左右拖曳，載入完成後才放開：鎖定不得解除
+    holds.enabled = true;
+    await page.evaluate(() => window.__qaShow('7777'));
+    await expect.poll(() => holds.pending.length).toBeGreaterThan(0); await frames(page);
+    await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + 30, y, { steps: 4 });
+    holds.enabled = false;
+    for (const release of holds.pending.splice(0)) release();
+    await expect.poll(() => page.evaluate(() => window.__qaCharts.at(-1).panes()[0].getSeries()[0].data().length)).toBe(360);
+    await frames(page); await frames(page);
+    await page.mouse.move(x + 60, y, { steps: 4 }); await page.mouse.up(); await frames(page); await frames(page);
+    await expect(lock).toHaveAttribute('aria-pressed', 'true');
+    expect((await record('drag-while-loading')).auto).toBe(false);
     // 雙擊價格軸、「自動」都解除鎖定
     await page.mouse.dblclick(axisX, y); await frames(page);
     await expect(lock).toHaveAttribute('aria-pressed', 'false'); expect((await read()).auto).toBe(true);
@@ -316,7 +334,7 @@ async function runCase(name, instances, width, mode = 'dark') {
             const theme = await import('/src/lib/theme-store.ts'); theme.setThemeSettings({ mode, fontScale: 1 }); theme.initTheme();
             const { primeContract } = await import('/src/lib/contracts-cache.ts');
             const contract = { security_type: 'STK', exchange: 'TSE', code: '9999', region: 'TW', name: 'QA synthetic 40000', day_trade: 'Yes', reference: 40000 };
-            primeContract(contract); primeContract({ ...contract, code: '8888' });
+            primeContract(contract); primeContract({ ...contract, code: '8888' }); primeContract({ ...contract, code: '7777' });
             const { CandleChart } = await import('/src/components/candle-chart.tsx');
             const main = createRoot(document.getElementById('root'));
             window.__qaShow = code => main.render(React.createElement(CandleChart, { contract: { ...contract, code }, interval: '1m', showHighLow: false }));
@@ -332,7 +350,7 @@ async function runCase(name, instances, width, mode = 'dark') {
         await expect.poll(() => page.evaluate(() => window.__qaCharts.at(-1)?.panes()[0]?.getSeries().find(s => s.seriesType() === 'Candlestick')?.data().length)).toBe(360);
         await expect(page.locator('[data-chart-readouts="pane"]')).toHaveCount(2);
         if (symbolSwitch) { await (name === 'symbol-switch' ? symbolSwitchChecks : emptyFirstChecks)(page, holds); return; }
-        if (priceBarLock) { await priceBarLockChecks(page, name); return; }
+        if (priceBarLock) { await priceBarLockChecks(page, name, holds); return; }
         if (indicatorScale) { await indicatorScaleChecks(page, width, name, mode); return; }
         const ranges = baseline ? [['recent60', 299, 359]] : [['recent60', 299, 359], ['zoom40', 319, 359], ['pan60', 279, 339], ['older60', 160, 220]];
         for (const [view, from, to] of ranges) {
