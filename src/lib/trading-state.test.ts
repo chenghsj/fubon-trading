@@ -1426,6 +1426,22 @@ it('marks only the resolved expiry when a shared feed uses the continuous future
     expect(store.getTradingState().positions.map(p => p.pnl)).toEqual([50, 0]);
 });
 
+it('keeps the open P&L a futures equity was read with, and renews it with the next reading', async () => {
+    mocks.account.account_type = 'F';
+    mocks.cached.mockImplementation((code: string) => ({ code, security_type: 'FUT', multiplier: 10 }));
+    mocks.positions.mockResolvedValue([{ id: 1, code: 'TMFL6', direction: 'Buy', quantity: 1, price: 37500, last_price: 37280, pnl: -2200 }]);
+    mocks.margin.mockResolvedValue({ equity: 500300 });
+    const basis = () => store.getTradingState().funds![0]!.equityBasis;
+    vi.advanceTimersByTime(1500);
+    await act(async () => { await store.refreshTradingState(); });
+    expect(basis()).toEqual([{ code: 'TMFL6', direction: 'Buy', price: 37500, quantity: 1, pnl: -2200 }]);
+    await act(async () => { mocks.tick!({ code: 'TMFL6', close: '37300' }); });
+    expect(basis()![0]!.pnl).toBe(-2200);
+    vi.advanceTimersByTime(1500);
+    await act(async () => { await store.refreshTradingState('account'); });
+    expect(basis()![0]!.pnl).toBe(-2000);
+});
+
 describe('pushed fills from the sidecar cache', () => {
     const row = (status: string, deal_quantity: number, id = 'o1') => ({
         contract: { code: '2330', security_type: 'STK', exchange: 'TSE' },

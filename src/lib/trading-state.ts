@@ -11,6 +11,7 @@ import { retainQuote } from './quote-ownership';
 import { onTradeResponse } from './trade-observations';
 import { fetchAccountBalance, fetchMargin, fetchPositions, fetchTradeCacheHealth, fetchTrades } from './shioaji';
 import { ensureStream, getStreamStatus, isStreamOwner, onAnyTick, onOrderEvent, subscribeStatusStore } from './stream';
+import { equityBasis } from './display-funds';
 import { applyPositionFill, markPosition, positionFill, reportBody } from './portfolio-projection';
 import { projectOrderReport, projectTradeDeal } from './order-projection';
 import { noteOrderReport } from './order-trace';
@@ -454,7 +455,8 @@ export function refreshTradingState(scope: TradingQueryScope | 'all' = 'all'): P
                                 value.balance = { ...value.balance, errmsg: '' };
                             }
                             if (value.balance?.errmsg?.trim()) throw new Error('券商餘額查詢回報錯誤');
-                            return { account, ...value, updatedAt: Date.now() };
+                            return { account, ...value, updatedAt: Date.now(),
+                                ...(value.margin ? { equityBasis: equityBasis(state.positions, account) } : {}) };
                         } catch {
                             const error = `${account.account_type === 'S' ? '餘額' : '保證金'}查詢失敗，保留此帳戶上次資料`;
                             failed.add('account');

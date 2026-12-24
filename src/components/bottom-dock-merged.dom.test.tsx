@@ -22,7 +22,7 @@ const pnlRange = () => pnlProps.current;
 vi.mock('./pnl-panel', () => ({
     PnlPanel: (props: NonNullable<typeof pnlProps.current>) => { pnlProps.current = props; return <div>本機損益內容</div>; },
 }));
-vi.mock('../lib/paper-display-funds', () => ({ paperDisplayFunds: (row: unknown) => row }));
+vi.mock('../lib/display-funds', () => ({ displayFunds: (row: unknown) => row }));
 vi.mock('../lib/dock-events', () => ({ useOpenOrdersTabRequest: (fn: () => void) => { state.openOrders = fn; } }));
 vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live' }));
 vi.mock('../lib/trading-state', () => ({

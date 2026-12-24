@@ -25,7 +25,7 @@ import {
 } from '../lib/privacy';
 import { RECONCILE_REASON_LABELS, refreshTradingState, useTradingState, type ReconcileReason } from '../lib/trading-state';
 import { useStreamStatus } from '../hooks/use-stream';
-import { paperDisplayFunds } from '../lib/paper-display-funds';
+import { displayFunds } from '../lib/display-funds';
 import { accountMatches } from '../lib/flash-account';
 import { queryDisplayState } from '../lib/query-display-state';
 
@@ -237,8 +237,8 @@ export function BottomDock({
         return true;
     });
     const connected = useStreamStatus() === 'live';
-    const canMark = connected && positionsStatus === 'ready' && queryDisplayState(portfolio.queries.account) === 'ready' && !portfolio.loading;
-    const funds = canMark ? portfolio.funds?.map(row => paperDisplayFunds(row, positions)) : portfolio.funds;
+    const canMark = connected && positionsStatus === 'ready' && queryDisplayState(portfolio.queries.account) === 'ready';
+    const funds = canMark ? portfolio.funds?.map(row => displayFunds(row, positions, portfolio.loading)) : portfolio.funds;
     const future = scopeAccount ?? selectedFutures;
     const selected = funds?.find(row => accountMatches(row.account, future));
     // 全部帳戶時與下方資金分頁同一口徑：加總所有期貨帳戶
@@ -306,7 +306,7 @@ export function BottomDock({
         statusText,
         quoteAt ? `行情 ${clock(quoteAt)}` : '',
         queryStatus.updatedAt ? `查詢 ${clock(queryStatus.updatedAt)}` : '尚未查詢',
-        queryStatus.error ?? (tab === 'positions' ? '持倉依成交與行情在本機估算' : tab === 'orders' ? '委託依主動回報更新' : accountEstimate ? 'Paper 期貨權益依行情估算，未模擬保證金占用' : '帳務為上次查詢快照'),
+        queryStatus.error ?? (tab === 'positions' ? '持倉依成交與行情在本機估算' : tab === 'orders' ? '委託依主動回報更新' : accountEstimate ? (caps.accountLedger === 'local-sim' ? 'Paper 期貨權益依行情估算，未模擬保證金占用' : '期貨權益為券商權益加上查詢後的未平倉損益變化；可用保證金等其他欄位為上次查詢快照') : '帳務為上次查詢快照'),
     ].filter(Boolean).join(' · ');
 
     const marketChips: { key: MarketFilter; label: string }[] = [

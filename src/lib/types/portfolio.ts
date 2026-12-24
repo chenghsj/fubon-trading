@@ -60,8 +60,18 @@ export interface AccountFunds {
     account: Account;
     balance?: AccountBalance;
     margin?: Margin;
+    /** Futures: holdings and their open P&L when `margin` was read. */
+    equityBasis?: EquityBasisRow[];
     updatedAt?: number;
     error?: string;
+}
+
+export interface EquityBasisRow {
+    code: string;
+    direction: 'Buy' | 'Sell';
+    price: number;
+    quantity: number;
+    pnl: number;
 }
 
 export interface Margin {
