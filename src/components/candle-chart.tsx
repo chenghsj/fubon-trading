@@ -121,7 +121,7 @@ import {
     attachPanAutoScale, dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, logZoomBase, setLogPriceRange, wheelZoomFactor, zoomLogPriceRange, zoomPriceRange,
     type LogRangeMemo,
 } from '../lib/price-axis-zoom';
-import { PriceBarLock } from '../lib/price-bar-lock';
+import { attachAxisDragBlock, PriceBarLock } from '../lib/price-bar-lock';
 import { createOhlcStore } from '../lib/ohlc-legend';
 import { HighLowLayer } from '../lib/chart-highlow';
 import {
@@ -777,6 +777,8 @@ export function CandleChart({
         };
         const onWheel = (e: WheelEvent) => {
             noteWheelAnchor(e);
+            // 鎖定比例時不單獨縮放價格軸：交給圖表縮放時間軸，價格軸再等比例跟上
+            if (lock.enabled) return;
             if (e.ctrlKey || e.metaKey || !e.deltaY) return;
             // 拖曳委託線／畫圖物件中（handleScale 已關）：不得改動價格軸
             if (!wheelScaleEnabled(chart.options().handleScale)) return;
@@ -789,30 +791,22 @@ export function CandleChart({
             e.preventDefault();
             e.stopPropagation();
             const factor = wheelZoomFactor(wheelDeltaPx(e.deltaY, e.deltaMode));
-            if (!scalePriceRange(factor, () => priceAtY(e.clientY - rect.top), true)) return;
-            // 鎖定比例時單獨縮放價格軸＝調整比例，之後維持新的比例
-            lock.capture();
-            syncAuto();
+            if (scalePriceRange(factor, () => priceAtY(e.clientY - rect.top), true)) syncAuto();
         };
         // 拖曳價格軸／雙擊價格軸復原由圖表本身處理，事後讀回狀態。
         // 放開可能在圖表外（拖出視窗上緣等），所以 pointerup 掛在 window。
         const syncSoon = () => requestAnimationFrame(() => {
-            if (disposed) return;
-            // 先看是否已恢復自動（雙擊價格軸）並解除鎖定，再收尾拖曳；反過來會把剛恢復的自動又鎖住
-            syncAuto();
-            lock.release();
+            if (!disposed) syncAuto();
         });
-        const onAxisDown = (e: PointerEvent) => {
+        const detachAxisBlock = attachAxisDragBlock(host, window, (p) => {
             const pane = lock.enabled ? chart.panes()[0]?.getHTMLElement() : null;
-            if (!pane) return;
+            if (!pane) return false;
             const rect = pane.getBoundingClientRect();
-            const inRow = e.clientY >= rect.top && e.clientY <= rect.bottom && e.clientX <= rect.right;
-            if (inRow && e.clientX >= rect.right - chart.priceScale('right').width()) lock.hold();
-        };
+            return p.clientY >= rect.top && p.clientY <= rect.bottom
+                && p.clientX <= rect.right && p.clientX >= rect.right - chart.priceScale('right').width();
+        });
         host.addEventListener('wheel', onWheel, { capture: true, passive: false });
-        host.addEventListener('pointerdown', onAxisDown, true);
         window.addEventListener('pointerup', syncSoon, true);
-        window.addEventListener('pointercancel', syncSoon, true);
         host.addEventListener('dblclick', syncSoon, true);
 
         // 拖曳平移主圖可上下移動（TradingView 手感）：圖表在價格軸「自動」時
@@ -834,11 +828,10 @@ export function CandleChart({
 
         return () => {
             host.removeEventListener('wheel', onWheel, true);
-            host.removeEventListener('pointerdown', onAxisDown, true);
             window.removeEventListener('pointerup', syncSoon, true);
-            window.removeEventListener('pointercancel', syncSoon, true);
             host.removeEventListener('dblclick', syncSoon, true);
             detachPan();
+            detachAxisBlock();
             disposed = true;
             paneObserver?.disconnect();
             priceBarLockRef.current = null;
@@ -2189,7 +2182,7 @@ export function CandleChart({
                         aria-label="K 棒比例鎖定"
                         aria-pressed={priceBarLocked}
                         title={priceBarLocked
-                            ? '鎖定 K 棒比例（開啟中）：左右縮放時價格軸等比例跟著縮放，K 棒形狀不變。在價格軸上滾輪或拖曳可調整比例。點擊解除'
+                            ? '鎖定 K 棒比例（開啟中）：左右縮放時價格軸等比例跟著縮放，K 棒形狀不變，價格軸無法單獨縮放。要調整比例請先點擊解除'
                             : '鎖定 K 棒比例：左右縮放時價格軸等比例跟著縮放，K 棒形狀與趨勢線角度不變；開啟後價格軸不再自動縮放'}
                         onClick={togglePriceBarLock}>
                         鎖比例

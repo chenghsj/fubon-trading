@@ -254,16 +254,24 @@ async function priceBarLockChecks(page, name, holds) {
     await root.evaluate(el => { el.style.height = ''; });
     await expect.poll(async () => (await read()).height).toBe(locked.height); await frames(page); await frames(page);
     near((await record('restored-panel')).ratio, locked.ratio);
-    // 在價格軸上滾輪、拖曳＝調整比例，之後維持新比例
+    // 價格軸不得單獨縮放：滾輪＝長寬一起縮放，拖曳無作用
     const axisX = state.rect.x + state.rect.w - state.axis / 2;
+    const beforeWheel = await read();
     await page.mouse.move(axisX, y); await page.mouse.wheel(0, 200); await frames(page);
-    const tuned = await record('axis-wheel'); expect(Math.abs(tuned.ratio / locked.ratio - 1)).toBeGreaterThan(0.05);
-    await page.mouse.move(x, y); await page.mouse.wheel(0, -150); await frames(page);
-    near((await record('zoom-after-axis-wheel')).ratio, tuned.ratio);
-    await page.mouse.move(axisX, y); await page.mouse.down(); await page.mouse.move(axisX, y + 70, { steps: 6 }); await page.mouse.up(); await frames(page);
-    const axis = await record('axis-drag'); expect(Math.abs(axis.ratio / tuned.ratio - 1)).toBeGreaterThan(0.05);
-    await page.mouse.move(x, y); await page.mouse.wheel(0, 150); await frames(page);
-    near((await record('zoom-after-axis-drag')).ratio, axis.ratio); await expect(lock).toHaveAttribute('aria-pressed', 'true');
+    state = await record('axis-wheel'); near(state.ratio, locked.ratio); expect(state.spacing).toBeLessThan(beforeWheel.spacing);
+    await page.mouse.move(x, y); await page.keyboard.down('Alt'); await page.mouse.wheel(0, -200); await page.keyboard.up('Alt'); await frames(page);
+    near((await record('alt-wheel')).ratio, locked.ratio);
+    const beforeDrag = await read();
+    await page.mouse.move(axisX, y); await page.mouse.down(); await page.mouse.move(axisX, y + 70, { steps: 6 }); await frames(page);
+    const during = await read(); expect([during.top, during.bottom]).toEqual([beforeDrag.top, beforeDrag.bottom]);
+    await page.mouse.up(); await frames(page);
+    const axis = await record('axis-drag'); expect([axis.top, axis.bottom]).toEqual([beforeDrag.top, beforeDrag.bottom]);
+    await expect(lock).toHaveAttribute('aria-pressed', 'true');
+    // 解除後拖曳價格軸照常縮放，再鎖定即以新比例為準
+    await lock.click(); await page.mouse.move(axisX, y); await page.mouse.down(); await page.mouse.move(axisX, y + 70, { steps: 6 }); await page.mouse.up(); await frames(page);
+    const tuned = await record('unlocked-axis-drag'); expect(Math.abs(tuned.ratio / locked.ratio - 1)).toBeGreaterThan(0.05);
+    await lock.click(); await page.mouse.move(x, y); await page.mouse.wheel(0, 150); await frames(page);
+    near((await record('relocked')).ratio, tuned.ratio);
     // 換商品：重新對齊後仍鎖定
     await page.evaluate(() => window.__qaShow('8888'));
     await expect.poll(async () => { const s = await read(); return Number.isFinite(s.ratio) && s.auto === false; }).toBe(true);
