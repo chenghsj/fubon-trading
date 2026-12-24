@@ -14,6 +14,7 @@ const port = 6192, origin = `http://localhost:${port}`;
 const baseline = process.argv.includes('--baseline');
 const indicatorScale = process.argv.includes('--indicator-scale');
 const symbolSwitch = process.argv.includes('--symbol-switch');
+const priceBarLock = process.argv.includes('--price-bar-lock');
 const requests = [], blocked = [], errors = [], results = [];
 let browser, vite, logs = '';
 const history = { datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [] };
@@ -180,6 +181,98 @@ async function emptyFirstChecks(page, holds) {
     expect(geometry.visibleLogical.to).toBeGreaterThanOrEqual(358);
 }
 
+// 鎖定 K 棒比例：真實滾輪／拖曳後，(每像素價格 × K 棒寬) 不變，且補正與縮放在同一次重繪出現
+async function priceBarLockChecks(page, name) {
+    const log = name.endsWith('log');
+    const lock = page.getByRole('button', { name: 'K 棒比例鎖定', exact: true });
+    const auto = page.getByRole('button', { name: '自動', exact: true });
+    const read = () => page.evaluate(log => {
+        const chart = window.__qaCharts.at(-1), pane = chart.panes()[0], candle = pane.getSeries().find(s => s.seriesType() === 'Candlestick');
+        const h = pane.getHeight(), top = candle.coordinateToPrice(0), bottom = candle.coordinateToPrice(h);
+        const spacing = chart.timeScale().options().barSpacing, units = log ? Math.log(top / bottom) / h : (top - bottom) / h;
+        const rect = pane.getHTMLElement().getBoundingClientRect();
+        return { ratio: units * spacing, spacing, height: h, top, bottom, auto: candle.priceScale().options().autoScale,
+            axis: chart.priceScale('right').width(), rect: { x: rect.x, y: rect.y, w: rect.width, h: rect.height } };
+    }, log);
+    const priceAt = y => page.evaluate(y => window.__qaCharts.at(-1).panes()[0].getSeries().find(s => s.seriesType() === 'Candlestick').coordinateToPrice(y), y);
+    const near = (a, b, tolerance = 1e-4) => expect(Math.abs(a / b - 1)).toBeLessThan(tolerance);
+    const record = async check => { const state = await read(); results.push({ name, check, ...state }); await writeFile(path.join(artifacts, 'measurements.json'), JSON.stringify(results, null, 2)); return state; };
+    await page.evaluate(() => window.__qaCharts.at(-1).timeScale().setVisibleLogicalRange({ from: 279, to: 359 }));
+    if (log) await page.getByRole('button', { name: '對數座標', exact: true }).click();
+    await frames(page);
+    let state = await record('auto'); expect(state.auto).toBe(true);
+    const x = state.rect.x + state.rect.w * 0.6, dy = Math.round(state.rect.h * 0.45), y = state.rect.y + dy;
+    // 對照：沒鎖定時左右縮放會改變比例
+    await page.mouse.move(x, y); await page.mouse.wheel(0, -240); await frames(page);
+    expect(Math.abs((await read()).ratio / state.ratio - 1)).toBeGreaterThan(0.05);
+    await lock.click(); await frames(page);
+    await expect(lock).toHaveAttribute('aria-pressed', 'true');
+    const locked = await record('locked'); expect(locked.auto).toBe(false);
+    await page.screenshot({ path: path.join(artifacts, `${name}-locked.png`), animations: 'disabled' });
+    // 逐幀記錄：畫面上任何一幀都不得出現變形的比例
+    await page.evaluate(log => {
+        const chart = window.__qaCharts.at(-1), pane = chart.panes()[0], candle = pane.getSeries().find(s => s.seriesType() === 'Candlestick');
+        window.__qaRatios = []; window.__qaSampling = true;
+        const sample = () => { if (!window.__qaSampling) return; const h = pane.getHeight(), t = candle.coordinateToPrice(0), b = candle.coordinateToPrice(h);
+            window.__qaRatios.push((log ? Math.log(t / b) / h : (t - b) / h) * chart.timeScale().options().barSpacing); requestAnimationFrame(sample); };
+        requestAnimationFrame(sample);
+    }, log);
+    await page.mouse.move(x, y);
+    const anchor = await priceAt(dy);
+    for (const delta of [-120, -120, -37, 200, -9, -300]) await page.mouse.wheel(0, delta);
+    await frames(page);
+    state = await record('wheel-time-zoom'); near(state.ratio, locked.ratio);
+    expect(Math.abs(state.spacing / locked.spacing - 1)).toBeGreaterThan(0.02);
+    expect(Math.abs(await priceAt(dy) - anchor)).toBeLessThan((state.top - state.bottom) * 0.002); // 游標下的價位不動
+    await page.mouse.wheel(0, 600); await page.mouse.wheel(0, 600); await frames(page);
+    state = await record('wheel-zoom-out'); near(state.ratio, locked.ratio);
+    await page.screenshot({ path: path.join(artifacts, `${name}-zoomed-out.png`), animations: 'disabled' });
+    // 拖曳下方時間軸縮放
+    const timeAxis = await page.locator('[data-chart-canvas] table tr').last().boundingBox();
+    const axisY = timeAxis.y + timeAxis.height / 2;
+    await page.mouse.move(x, axisY); await page.mouse.down();
+    await page.mouse.move(x - 150, axisY, { steps: 8 }); await page.mouse.up(); await frames(page);
+    const dragged = await record('time-axis-drag'); near(dragged.ratio, locked.ratio); expect(dragged.spacing).not.toBeCloseTo(state.spacing, 2);
+    // 平移不改變比例
+    await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + 90, y + 40, { steps: 6 }); await page.mouse.up(); await frames(page);
+    near((await record('pan')).ratio, locked.ratio);
+    const ratios = await page.evaluate(() => { window.__qaSampling = false; return window.__qaRatios; });
+    expect(ratios.length).toBeGreaterThan(5);
+    const worst = Math.max(...ratios.map(r => Math.abs(r / locked.ratio - 1)));
+    results.push({ name, check: 'every-frame', frames: ratios.length, worst }); expect(worst).toBeLessThan(1e-3);
+    // 主圖高度改變
+    const root = page.locator('#root');
+    await root.evaluate(el => { el.style.height = '660px'; });
+    await expect.poll(async () => (await read()).height).toBeLessThan(locked.height); await frames(page); await frames(page);
+    state = await record('shorter-panel'); near(state.ratio, locked.ratio);
+    await root.evaluate(el => { el.style.height = ''; });
+    await expect.poll(async () => (await read()).height).toBe(locked.height); await frames(page); await frames(page);
+    near((await record('restored-panel')).ratio, locked.ratio);
+    // 在價格軸上滾輪、拖曳＝調整比例，之後維持新比例
+    const axisX = state.rect.x + state.rect.w - state.axis / 2;
+    await page.mouse.move(axisX, y); await page.mouse.wheel(0, 200); await frames(page);
+    const tuned = await record('axis-wheel'); expect(Math.abs(tuned.ratio / locked.ratio - 1)).toBeGreaterThan(0.05);
+    await page.mouse.move(x, y); await page.mouse.wheel(0, -150); await frames(page);
+    near((await record('zoom-after-axis-wheel')).ratio, tuned.ratio);
+    await page.mouse.move(axisX, y); await page.mouse.down(); await page.mouse.move(axisX, y + 70, { steps: 6 }); await page.mouse.up(); await frames(page);
+    const axis = await record('axis-drag'); expect(Math.abs(axis.ratio / tuned.ratio - 1)).toBeGreaterThan(0.05);
+    await page.mouse.move(x, y); await page.mouse.wheel(0, 150); await frames(page);
+    near((await record('zoom-after-axis-drag')).ratio, axis.ratio); await expect(lock).toHaveAttribute('aria-pressed', 'true');
+    // 換商品：重新對齊後仍鎖定
+    await page.evaluate(() => window.__qaShow('8888'));
+    await expect.poll(async () => { const s = await read(); return Number.isFinite(s.ratio) && s.auto === false; }).toBe(true);
+    await frames(page); await expect(lock).toHaveAttribute('aria-pressed', 'true');
+    const fitted = await measure(page); expect(fitted.fraction).toBeGreaterThan(0.5);
+    const other = await record('symbol-switch');
+    await page.mouse.move(x, y); await page.mouse.wheel(0, -200); await frames(page);
+    near((await record('zoom-after-symbol-switch')).ratio, other.ratio);
+    // 雙擊價格軸、「自動」都解除鎖定
+    await page.mouse.dblclick(axisX, y); await frames(page);
+    await expect(lock).toHaveAttribute('aria-pressed', 'false'); expect((await read()).auto).toBe(true);
+    await lock.click(); await auto.click(); await frames(page);
+    await expect(lock).toHaveAttribute('aria-pressed', 'false'); expect((await record('auto-again')).auto).toBe(true);
+}
+
 async function runCase(name, instances, width, mode = 'dark') {
     const holds = { enabled: false, empty: 0, pending: [] };
     const context = await browser.newContext({ viewport: { width, height: 920 }, serviceWorkers: 'block' });
@@ -239,6 +332,7 @@ async function runCase(name, instances, width, mode = 'dark') {
         await expect.poll(() => page.evaluate(() => window.__qaCharts.at(-1)?.panes()[0]?.getSeries().find(s => s.seriesType() === 'Candlestick')?.data().length)).toBe(360);
         await expect(page.locator('[data-chart-readouts="pane"]')).toHaveCount(2);
         if (symbolSwitch) { await (name === 'symbol-switch' ? symbolSwitchChecks : emptyFirstChecks)(page, holds); return; }
+        if (priceBarLock) { await priceBarLockChecks(page, name); return; }
         if (indicatorScale) { await indicatorScaleChecks(page, width, name, mode); return; }
         const ranges = baseline ? [['recent60', 299, 359]] : [['recent60', 299, 359], ['zoom40', 319, 359], ['pan60', 279, 339], ['older60', 160, 220]];
         for (const [view, from, to] of ranges) {
@@ -305,6 +399,10 @@ const server=await createServer({...loaded.config,plugins:[observer,...loaded.co
     if (symbolSwitch) {
         await runCase('symbol-switch', panes, 1440);
         await runCase('symbol-switch-empty-first', [inst('sma', { period: 200 }), ...panes], 1440);
+    }
+    else if (priceBarLock) {
+        await runCase('price-bar-lock', panes, 1440);
+        await runCase('price-bar-lock-log', panes, 1440);
     }
     else if (indicatorScale) {
         const focused = [

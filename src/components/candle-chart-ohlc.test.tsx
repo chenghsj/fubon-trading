@@ -595,4 +595,29 @@ describe('CandleChart K 棒讀值（#240）', () => {
         expect(btn(combo)).toBeUndefined();
         expect(lastMode()?.mode).toBe(0);
     });
+
+    it('K 棒比例鎖定：預設關閉，換商品保留，按「自動」或重設視圖解除', async () => {
+        setNow('2026-10-08T09:16:00');
+        fetchMock.mockResolvedValue(DATA);
+        const r = mount({ contract: fut });
+        await flush();
+        const btn = (label: string) =>
+            r.root.findAll((n) => n.type === 'button' && n.props['aria-label'] === label)[0]!;
+        const lock = () => btn('K 棒比例鎖定');
+        const auto = () => r.root.findAll((n) => n.type === 'button' && n.children.join('') === '自動')[0]!;
+        expect(lock().props['aria-pressed']).toBe(false);
+        act(() => lock().props.onClick());
+        expect(lock().props['aria-pressed']).toBe(true);
+        act(() => r.update(createElement(CandleChart, { contract: stk } as any)));
+        await flush();
+        expect(lock().props['aria-pressed']).toBe(true);
+        act(() => auto().props.onClick());
+        expect(lock().props['aria-pressed']).toBe(false);
+        act(() => lock().props.onClick());
+        act(() => btn('重設視圖').props.onClick());
+        expect(lock().props['aria-pressed']).toBe(false);
+        act(() => lock().props.onClick());
+        act(() => lock().props.onClick());
+        expect(lock().props['aria-pressed']).toBe(false);
+    });
 });

@@ -155,11 +155,11 @@ describe('CandleChart 價格軸角落「含指標」', () => {
         const r = mount();
         await flush();
         const corner = r.root.findAll(
-            (n) => n.type === 'div' && n.findAll((c) => c.type === 'button').length === 2
+            (n) => n.type === 'div' && n.findAll((c) => c.type === 'button').length === 3
                 && n.findAll((c) => c.type === 'button' && c.props.children === '自動').length === 1,
         )[0]!;
         const labels = corner.findAll((n) => n.type === 'button').map((b) => b.props.children);
-        expect(labels).toEqual(['含指標', '自動']);
+        expect(labels).toEqual(['含指標', '鎖比例', '自動']);
         const btn = () => r.root.findAll((n) => n.type === 'button' && n.props.children === '含指標');
         expect(btn()).toHaveLength(1);
         expect(btn()[0]!.props['aria-pressed']).toBe(false);
