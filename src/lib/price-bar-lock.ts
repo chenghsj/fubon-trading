@@ -29,7 +29,6 @@ export class PriceBarLock {
     private on = false;
     /** null = 等圖表對齊完成後再量（剛開啟而沒有資料、或換商品重新對齊中） */
     private ratio: number | null = null;
-    private held = false;
 
     constructor(private readonly chart: PriceBarLockChart) {}
 
@@ -67,21 +66,9 @@ export class PriceBarLock {
         this.ratio = ratio;
     }
 
-    /** 使用者正在拖曳價格軸：先不要把比例拉回去。 */
-    hold(): void {
-        this.held = true;
-    }
-
-    /** 拖曳結束：手動調整過的比例成為新的鎖定比例。 */
-    release(): void {
-        if (!this.held) return;
-        this.held = false;
-        if (this.ratio !== null) this.capture();
-    }
-
     /** 把價格軸補回鎖定的比例；比例沒變時不動圖表。 */
     enforce(anchorY: number | null = null): void {
-        if (!this.on || this.held || this.ratio === null) return;
+        if (!this.on || this.ratio === null) return;
         for (let i = 0; i < MAX_PASSES; i++) {
             const now = this.measure();
             if (now === null) return;
@@ -97,4 +84,45 @@ export class PriceBarLock {
         const ratio = units * this.chart.barSpacing();
         return Number.isFinite(ratio) && ratio > 0 ? ratio : null;
     }
+}
+
+/**
+ * 鎖定比例時擋下拖曳價格軸（單獨垂直縮放會改變比例），回傳解除函式。
+ *
+ * 只擋「移動」、不擋按下與放開，圖表仍認得點擊與雙擊（雙擊價格軸＝恢復自動縮放）。
+ * 不用圖表的 handleScale 選項：畫圖與拖曳委託線會整組覆寫它，而且會連副圖的軸一起關掉。
+ * - 按下掛 host 冒泡階段：畫圖物件／委託線接手的那一下已在 capture 階段攔走，不會走到這裡。
+ * - 移動掛 window capture：搶在圖表自己的 document 監聽之前。
+ */
+export function attachAxisDragBlock(
+    host: HTMLElement, win: Window, blocks: (point: { clientX: number; clientY: number }) => boolean,
+): () => void {
+    let blocking = false;
+    const end = () => { blocking = false; };
+    const onMouseDown = (e: MouseEvent) => { blocking = e.button === 0 && blocks(e); };
+    const onTouchStart = (e: TouchEvent) => {
+        const touch = e.touches[0];
+        blocking = e.touches.length === 1 && touch !== undefined && blocks(touch);
+    };
+    const onMouseMove = (e: MouseEvent) => {
+        if ((e.buttons & 1) === 0) end(); // 放開事件遺失（視窗外放開等）
+        if (blocking) e.stopPropagation();
+    };
+    const onTouchMove = (e: TouchEvent) => { if (blocking) e.stopPropagation(); };
+    host.addEventListener('mousedown', onMouseDown);
+    host.addEventListener('touchstart', onTouchStart, { passive: true });
+    win.addEventListener('mousemove', onMouseMove, true);
+    win.addEventListener('touchmove', onTouchMove, { capture: true, passive: true });
+    win.addEventListener('mouseup', end);
+    win.addEventListener('touchend', end);
+    win.addEventListener('touchcancel', end);
+    return () => {
+        host.removeEventListener('mousedown', onMouseDown);
+        host.removeEventListener('touchstart', onTouchStart);
+        win.removeEventListener('mousemove', onMouseMove, true);
+        win.removeEventListener('touchmove', onTouchMove, true);
+        win.removeEventListener('mouseup', end);
+        win.removeEventListener('touchend', end);
+        win.removeEventListener('touchcancel', end);
+    };
 }

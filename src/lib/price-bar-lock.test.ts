@@ -82,20 +82,6 @@ describe('PriceBarLock', () => {
         expect(chart.shape).toBeCloseTo(shape);
     });
 
-    it('拖曳價格軸途中不拉回，放開後以新比例為準', () => {
-        lock.enable();
-        lock.hold();
-        chart.span = 300;
-        lock.enforce();
-        expect(chart.span).toBe(300);
-        lock.release();
-        const shape = chart.shape;
-        chart.spacing = 12;
-        lock.enforce();
-        expect(chart.span).toBeCloseTo(150);
-        expect(chart.shape).toBeCloseTo(shape);
-    });
-
     it('沒有資料時開啟：不關自動縮放，資料到了再量', () => {
         chart.hasData = false;
         lock.enable();
