@@ -121,6 +121,7 @@ import {
     attachPanAutoScale, dragScrollEnabled, isMainPlotPoint, isPriceZoomWheel, wheelDeltaPx, wheelScaleEnabled, logZoomBase, setLogPriceRange, wheelZoomFactor, zoomLogPriceRange, zoomPriceRange,
     type LogRangeMemo,
 } from '../lib/price-axis-zoom';
+import { PriceBarLock } from '../lib/price-bar-lock';
 import { createOhlcStore } from '../lib/ohlc-legend';
 import { HighLowLayer } from '../lib/chart-highlow';
 import {
@@ -258,13 +259,27 @@ export function CandleChart({
     // 主圖價格軸是否為自動縮放；手動縮放（拖曳／滾輪）時右下角「自動」鈕亮起
     const [priceAutoScale, setPriceAutoScale] = useState(true);
     const syncPriceAutoRef = useRef(() => {});
+    // 鎖定 K 棒比例：和手動縮放一樣只留在這張圖，不跟版面存
+    const [priceBarLocked, setPriceBarLocked] = useState(false);
+    const priceBarLockRef = useRef<PriceBarLock | null>(null);
+    // 價格軸重新自動對齊：鎖定比例時保留鎖定，對齊後以新畫面的比例為準
+    const refitPriceScaleRef = useRef(() => {});
     const restorePriceAutoScale = () => {
+        priceBarLockRef.current?.disable();
         candleSeriesRef.current?.priceScale().applyOptions({ autoScale: true });
         syncPriceAutoRef.current();
     };
     const toggleIndicatorScale = () => {
         setIncludeIndicatorsInScale(value => !value);
-        restorePriceAutoScale();
+        refitPriceScaleRef.current();
+    };
+    const togglePriceBarLock = () => {
+        const lock = priceBarLockRef.current;
+        if (!lock) return;
+        // 解除後價格軸停在目前的範圍（等同手動縮放），要恢復自動再按「自動」
+        if (lock.enabled) lock.disable();
+        else lock.enable();
+        syncPriceAutoRef.current();
     };
     const highLowRef = useRef<HighLowLayer | null>(null);
     const volProfileRef = useRef<VolProfileLayer | null>(null);
@@ -631,38 +646,36 @@ export function CandleChart({
             // While warming up a visible MA, its bounded runner owns paging.
             // setData can emit range changes without a user scrolling.
             if (range && range.from < 30 && maRequiredRef.current <= barsRef.current.length) loadMoreRef.current?.();
+            scheduleLock();
         });
 
         // 價格軸垂直縮放：滑鼠在主圖價格軸上滾輪，或在主圖上 Alt（⌥）＋滾輪，
         // 以游標價位為中心伸縮。其餘滾輪（含觸控板 ctrl＋滾輪的捏合）照舊縮放時間軸。
-        const syncAuto = () => setPriceAutoScale(candles.priceScale().options().autoScale !== false);
+        const syncAuto = () => {
+            const auto = candles.priceScale().options().autoScale !== false;
+            // 雙擊價格軸由圖表自己恢復自動縮放，比例鎖定跟著解除；等待重新對齊時的自動縮放不算
+            if (auto && lock.enabled && !lock.pending) lock.disable();
+            setPriceAutoScale(auto);
+            setPriceBarLocked(lock.enabled);
+            if (lock.enabled) watchPane();
+        };
         syncPriceAutoRef.current = syncAuto;
-        // 對數座標下上次滾輪設進去的精確區間（讀回值會被四捨五入，見 logZoomBase）
+        // 對數座標下上次設進去的精確區間（讀回值會被四捨五入，見 logZoomBase）
         let logRangeMemo: LogRangeMemo | null = null;
-        const onWheel = (e: WheelEvent) => {
-            if (e.ctrlKey || e.metaKey || !e.deltaY) return;
-            // 拖曳委託線／畫圖物件中（handleScale 已關）：不得改動價格軸
-            if (!wheelScaleEnabled(chart.options().handleScale)) return;
-            const pane = chart.panes()[0]?.getHTMLElement();
-            if (!pane) return;
-            const rect = pane.getBoundingClientRect();
-            if (!isPriceZoomWheel(e, rect, chart.priceScale('right').width())) return;
+        // 價格區間乘上 factor；anchorPrice 不在可見區間內時以中點為中心。沒有可縮放的區間回 false
+        const scalePriceRange = (factor: number, anchorPrice: () => number | null, keepMinSpan: boolean) => {
             const scale = candles.priceScale();
             const range = scale.getVisibleRange();
-            if (!range) return;
-            // capture 階段攔下，圖表自己的時間軸縮放不會再收到這一下
-            e.preventDefault();
-            e.stopPropagation();
-            const raw = candles.coordinateToPrice(e.clientY - rect.top);
-            const anchor = raw === null ? null : Number(raw);
+            if (!range) return false;
+            const anchor = anchorPrice();
             const minSpan = tickSizeFor(contractRef.current, (range.from + range.to) / 2) * 4;
-            const factor = wheelZoomFactor(wheelDeltaPx(e.deltaY, e.deltaMode));
+            const limit = keepMinSpan ? minSpan : 0;
             // 對數座標：在對數空間伸縮，且 setVisibleRange 吃的是內部對數座標（見 setLogPriceRange）
             const log = priceScaleLogRef.current;
             const next = log
-                ? zoomLogPriceRange(logZoomBase(range, logRangeMemo, minSpan / 8), anchor, factor, minSpan)
-                : zoomPriceRange(range, anchor, factor, minSpan);
-            if (!next) return;
+                ? zoomLogPriceRange(logZoomBase(range, logRangeMemo, minSpan / 8), anchor, factor, limit)
+                : zoomPriceRange(range, anchor, factor, limit);
+            if (!next) return false;
             scale.setAutoScale(false);
             logRangeMemo = null;
             if (!log) {
@@ -673,20 +686,144 @@ export function CandleChart({
             } else {
                 scale.setAutoScale(true);
             }
+            return true;
+        };
+        const priceAtY = (y: number) => {
+            const raw = candles.coordinateToPrice(y);
+            return raw === null ? null : Number(raw);
+        };
+
+        // 鎖定 K 棒比例。縮放中心：滾輪＝游標價位（與時間軸縮放同一點），
+        // 其他（拖曳時間軸、改變主圖高度）＝畫面最右邊那根 K 棒的收盤價
+        const lock = new PriceBarLock({
+            barSpacing: () => chart.timeScale().options().barSpacing,
+            unitsPerPixel: () => {
+                const height = chart.panes()[0]?.getHeight() ?? 0;
+                if (!barsRef.current.length || height < 2) return null;
+                const top = priceAtY(0);
+                const bottom = priceAtY(height);
+                if (top === null || bottom === null) return null;
+                if (!priceScaleLogRef.current) return (top - bottom) / height;
+                return bottom > 0 ? Math.log(top / bottom) / height : null;
+            },
+            scalePrice: (factor, anchorY) => {
+                scalePriceRange(factor, () => {
+                    if (anchorY !== null) return priceAtY(anchorY);
+                    const bars = barsRef.current;
+                    const right = Math.floor(chart.timeScale().getVisibleLogicalRange()?.to ?? bars.length - 1);
+                    return bars[Math.max(0, Math.min(bars.length - 1, right))]?.close ?? null;
+                }, false);
+            },
+            freeze: () => candles.priceScale().setAutoScale(false),
+        });
+        priceBarLockRef.current = lock;
+        let disposed = false;
+        let wheelAnchorY: number | null = null;
+        let lockQueued = false;
+        let captureQueued = false;
+        // 主圖高度變動（面板縮放、增減副圖）也會改變比例
+        const paneObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => scheduleLock());
+        let observedPane: HTMLElement | null = null;
+        const watchPane = () => {
+            const pane = chart.panes()[0]?.getHTMLElement() ?? null;
+            if (!paneObserver || !pane || pane === observedPane) return;
+            paneObserver.disconnect();
+            paneObserver.observe(pane);
+            observedPane = pane;
+        };
+        // 圖表在處理縮放的途中就會通知範圍變動；等它處理完（microtask）再補價格軸，
+        // 仍趕在同一幀重繪之前，K 棒不會先變形再彈回
+        function scheduleLock() {
+            if (!lock.enabled) return;
+            if (lock.pending) {
+                captureSoon();
+                return;
+            }
+            if (lockQueued) return;
+            lockQueued = true;
+            queueMicrotask(() => {
+                lockQueued = false;
+                if (disposed) return;
+                watchPane();
+                lock.enforce(wheelAnchorY);
+            });
+        }
+        // 自動對齊要等圖表重繪過才算完成，隔兩幀再量
+        function captureSoon() {
+            if (captureQueued) return;
+            captureQueued = true;
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                captureQueued = false;
+                // 歷史還沒載入並對齊（或載入失敗、只有零星 live K 棒）時先維持自動縮放
+                if (disposed || !lock.pending || fitPendingRef.current) return;
+                lock.capture();
+                syncAuto();
+            }));
+        }
+        refitPriceScaleRef.current = () => {
+            lock.refit();
+            candles.priceScale().applyOptions({ autoScale: true });
+            scheduleLock();
+            syncAuto();
+        };
+        // 記住這一下滾輪的位置，給比例鎖定當縮放中心；只在這一幀內有效
+        const noteWheelAnchor = (e: WheelEvent) => {
+            const pane = lock.enabled ? chart.panes()[0]?.getHTMLElement() : null;
+            if (!pane) return;
+            const rect = pane.getBoundingClientRect();
+            if (!isMainPlotPoint(e, rect, chart.priceScale('right').width())) return;
+            wheelAnchorY = e.clientY - rect.top;
+            requestAnimationFrame(() => { wheelAnchorY = null; });
+        };
+        const onWheel = (e: WheelEvent) => {
+            noteWheelAnchor(e);
+            if (e.ctrlKey || e.metaKey || !e.deltaY) return;
+            // 拖曳委託線／畫圖物件中（handleScale 已關）：不得改動價格軸
+            if (!wheelScaleEnabled(chart.options().handleScale)) return;
+            const pane = chart.panes()[0]?.getHTMLElement();
+            if (!pane) return;
+            const rect = pane.getBoundingClientRect();
+            if (!isPriceZoomWheel(e, rect, chart.priceScale('right').width())) return;
+            if (!candles.priceScale().getVisibleRange()) return;
+            // capture 階段攔下，圖表自己的時間軸縮放不會再收到這一下
+            e.preventDefault();
+            e.stopPropagation();
+            const factor = wheelZoomFactor(wheelDeltaPx(e.deltaY, e.deltaMode));
+            if (!scalePriceRange(factor, () => priceAtY(e.clientY - rect.top), true)) return;
+            // 鎖定比例時單獨縮放價格軸＝調整比例，之後維持新的比例
+            lock.capture();
             syncAuto();
         };
         // 拖曳價格軸／雙擊價格軸復原由圖表本身處理，事後讀回狀態。
         // 放開可能在圖表外（拖出視窗上緣等），所以 pointerup 掛在 window。
-        const syncSoon = () => requestAnimationFrame(syncAuto);
+        const syncSoon = () => requestAnimationFrame(() => {
+            if (disposed) return;
+            // 先看是否已恢復自動（雙擊價格軸）並解除鎖定，再收尾拖曳；反過來會把剛恢復的自動又鎖住
+            syncAuto();
+            lock.release();
+        });
+        const onAxisDown = (e: PointerEvent) => {
+            const pane = lock.enabled ? chart.panes()[0]?.getHTMLElement() : null;
+            if (!pane) return;
+            const rect = pane.getBoundingClientRect();
+            const inRow = e.clientY >= rect.top && e.clientY <= rect.bottom && e.clientX <= rect.right;
+            if (inRow && e.clientX >= rect.right - chart.priceScale('right').width()) lock.hold();
+        };
         host.addEventListener('wheel', onWheel, { capture: true, passive: false });
+        host.addEventListener('pointerdown', onAxisDown, true);
         window.addEventListener('pointerup', syncSoon, true);
+        window.addEventListener('pointercancel', syncSoon, true);
         host.addEventListener('dblclick', syncSoon, true);
 
         // 拖曳平移主圖可上下移動（TradingView 手感）：圖表在價格軸「自動」時
         // 不理會垂直拖曳，拖曳一開始先關掉自動，點擊與純左右拖結束後還原
         const detachPan = attachPanAutoScale(host, window, {
             isAutoScale: () => candles.priceScale().options().autoScale !== false,
-            setAutoScale: (on) => candles.priceScale().setAutoScale(on),
+            setAutoScale: (on) => {
+                // 拖曳途中比例鎖定已量好比例（換商品的歷史剛載入）：放開時不還原自動，否則會解除鎖定
+                if (on && lock.enabled && !lock.pending) return;
+                candles.priceScale().setAutoScale(on);
+            },
             scrollEnabled: () => dragScrollEnabled(chart.options().handleScroll),
             isMainPlot: (e) => {
                 const pane = chart.panes()[0]?.getHTMLElement();
@@ -697,9 +834,15 @@ export function CandleChart({
 
         return () => {
             host.removeEventListener('wheel', onWheel, true);
+            host.removeEventListener('pointerdown', onAxisDown, true);
             window.removeEventListener('pointerup', syncSoon, true);
+            window.removeEventListener('pointercancel', syncSoon, true);
             host.removeEventListener('dblclick', syncSoon, true);
             detachPan();
+            disposed = true;
+            paneObserver?.disconnect();
+            priceBarLockRef.current = null;
+            refitPriceScaleRef.current = () => {};
             syncPriceAutoRef.current = () => {};
             chart.remove();
             chartRef.current = null;
@@ -815,7 +958,7 @@ export function CandleChart({
             // 沒切換（剛掛上、仍是線性）不動，免得蓋掉還原中的手動縮放
             ...(switched ? { autoScale: true } : {}),
         });
-        if (switched) syncPriceAutoRef.current();
+        if (switched) refitPriceScaleRef.current();
     }, [priceScaleLog]);
 
     // 最高／最低標記：顯示開關、主題配色、價格小數位（與 K 棒讀值一致）
@@ -936,10 +1079,7 @@ export function CandleChart({
             drawnRef.current = { source, minutes: tf.minutes };
             fitPendingRef.current = !viewport;
             // 上一檔手動縮放的價格範圍立刻放掉：歷史載入失敗時只有 live K 棒，也要看得到
-            if (!viewport) {
-                candleSeriesRef.current?.priceScale().applyOptions({ autoScale: true });
-                syncPriceAutoRef.current();
-            }
+            if (!viewport) refitPriceScaleRef.current();
             crosshairParamRef.current = null;
             if (!reusable) {
                 candleSeriesRef.current?.setData([]);
@@ -957,8 +1097,7 @@ export function CandleChart({
             fitPendingRef.current = false;
             // Avoid an animation that can keep running into a later switch.
             chartRef.current?.timeScale().scrollToPosition(0, false);
-            candleSeriesRef.current?.priceScale().applyOptions({ autoScale: true });
-            syncPriceAutoRef.current();
+            refitPriceScaleRef.current();
         };
         const clearSeries = () => {
             // the series must never keep a stale timeframe's data — a later
@@ -2046,11 +2185,23 @@ export function CandleChart({
                         含指標
                     </button>
                     <button type="button" data-drawing-overlay
+                        className={styles.priceScaleOptBtn[priceBarLocked ? 'on' : 'off']}
+                        aria-label="K 棒比例鎖定"
+                        aria-pressed={priceBarLocked}
+                        title={priceBarLocked
+                            ? '鎖定 K 棒比例（開啟中）：左右縮放時價格軸等比例跟著縮放，K 棒形狀不變。在價格軸上滾輪或拖曳可調整比例。點擊解除'
+                            : '鎖定 K 棒比例：左右縮放時價格軸等比例跟著縮放，K 棒形狀與趨勢線角度不變；開啟後價格軸不再自動縮放'}
+                        onClick={togglePriceBarLock}>
+                        鎖比例
+                    </button>
+                    <button type="button" data-drawing-overlay
                         className={priceAutoScale ? styles.priceAutoBtn.auto : styles.priceAutoBtn.manual}
                         aria-pressed={priceAutoScale}
                         title={priceAutoScale
                             ? '價格軸自動縮放中｜價格軸上滾輪或 Alt（⌥）＋滾輪：垂直縮放'
-                            : '價格軸已手動縮放，點此恢復自動（或雙擊價格軸）'}
+                            : priceBarLocked
+                                ? '已鎖定 K 棒比例，點此解除並恢復自動縮放（或雙擊價格軸）'
+                                : '價格軸已手動縮放，點此恢復自動（或雙擊價格軸）'}
                         onClick={restorePriceAutoScale}>
                         自動
                     </button>

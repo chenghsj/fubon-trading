@@ -446,6 +446,9 @@ export const priceAxisCorner = style({
     zIndex: 4,
     display: 'flex',
     gap: '3px',
+    // 比價格軸寬，會蓋到時間軸：用底色遮住，避免時間文字從半透明按鈕透出來
+    borderRadius: vars.radius.sm,
+    background: vars.color.background,
 });
 
 const priceAutoBase = style({
