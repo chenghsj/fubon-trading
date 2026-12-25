@@ -220,6 +220,14 @@ export const triggerRow = style({
     color: vars.color.foreground,
 });
 
+// 富邦條件單（唯讀）：整列不吃滑鼠，點價下單照樣點得到底下的圖表
+const exitRowBase = style([triggerRow, { pointerEvents: 'none', alignSelf: 'flex-start', maxWidth: '100%' }]);
+export const exitRow = styleVariants({
+    normal: [exitRowBase],
+    unknown: [exitRowBase, { color: vars.color.danger, borderColor: vars.color.danger }],
+});
+export const exitRefresh = style({ pointerEvents: 'auto', height: 'auto', padding: '1px 3px', color: vars.color.mutedForeground });
+
 export const orderCancel = style({
     fontFamily: vars.font.display,
     fontSize: '0.58rem',

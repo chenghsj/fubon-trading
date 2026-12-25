@@ -1,7 +1,9 @@
 // K 線圖左上角的清單：模式提示、這檔商品的未成交委託（可刪單）與觸價單／警示。
-import { Bell, Crosshair, OctagonX, X } from 'lucide-react';
+import { Bell, Crosshair, OctagonX, RefreshCw, X } from 'lucide-react';
 import type { ReactNode, RefObject } from 'react';
 import { Button } from '@/components/ui/button';
+import type { ChartExitLines } from '../hooks/use-broker-exit-lines';
+import { exitLineRow, exitLinesDetail, exitLinesSummary } from '../lib/broker-exit-lines';
 import { isCancelUnconfirmed } from '../lib/cancel-verification';
 import { currentProtectionEnv } from '../lib/protection-env';
 import { cancelOrder } from '../lib/shioaji';
@@ -15,15 +17,17 @@ import * as styles from './candle-chart.css';
 import * as panel from './panel.css';
 
 export function ChartOrderList({
-    hint, workingOrders, triggers, onOrdersChangedRef,
+    hint, workingOrders, triggers, brokerExits, onOrdersChangedRef,
 }: {
     // 交易／畫圖模式提示（排在清單最上面）
     hint: ReactNode;
     workingOrders: Trade[];
     triggers: TriggerOrder[];
+    // null = 這張圖不查富邦條件單
+    brokerExits: ChartExitLines | null;
     onOrdersChangedRef: RefObject<(() => void) | undefined>;
 }) {
-    if (!hint && workingOrders.length === 0 && triggers.length === 0) return null;
+    if (!hint && workingOrders.length === 0 && triggers.length === 0 && !brokerExits) return null;
     return (
         <div className={styles.triggerList}>
             {hint}
@@ -122,6 +126,32 @@ export function ChartOrderList({
                     </Button>
                 </div>
             ))}
+            {brokerExits && <BrokerExitRows {...brokerExits} />}
         </div>
+    );
+}
+
+const MAX_EXIT_ROWS = 6;
+
+// 富邦條件單：觸發價常在畫面外，圖線之外也列出來。只有重新查詢鈕吃滑鼠，其餘不擋圖表點擊。
+function BrokerExitRows({ view, futures, refresh }: ChartExitLines) {
+    const summary = exitLinesSummary(view, futures);
+    const lines = view.result?.conditions ?? [];
+    return (
+        <>
+            <div className={styles.exitRow[summary.unknown ? 'unknown' : 'normal']} role={summary.unknown ? 'alert' : 'status'}>
+                {summary.text}
+                {refresh && (
+                    <Button size="compact" variant="ghost" type="button" className={styles.exitRefresh} data-drawing-overlay
+                        aria-label="重新查詢富邦條件單" title={exitLinesDetail(view)} disabled={view.loading} onClick={refresh}>
+                        <RefreshCw size={10} />
+                    </Button>
+                )}
+            </div>
+            {lines.slice(0, MAX_EXIT_ROWS).map(line => (
+                <div key={line.id} className={styles.exitRow[line.state === 'unknown' ? 'unknown' : 'normal']}>{exitLineRow(line, futures)}</div>
+            ))}
+            {lines.length > MAX_EXIT_ROWS && <div className={styles.exitRow.normal}>另有 {lines.length - MAX_EXIT_ROWS} 條，見圖線或「富邦智慧條件單」面板</div>}
+        </>
     );
 }

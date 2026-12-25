@@ -1,8 +1,9 @@
-// K 線圖主圖上的價格線：未成交委託（實線）與觸價單／警示（虛線）。
+// K 線圖主圖上的價格線：未成交委託（實線）、觸價單／警示（虛線）與富邦條件單（長虛線，唯讀）。
 // 委託線的拖曳改價在 use-order-line-drag。
 import { useEffect, type MutableRefObject, type RefObject } from 'react';
 import type { IPriceLine, ISeriesApi } from 'lightweight-charts';
 import { canUpdateOrderPrice, creditLabel } from '../lib/odd-lot';
+import { exitLineTitle, type BrokerExitLine } from '../lib/broker-exit-lines';
 import type { ChartColors } from '../lib/theme-store';
 import type { TriggerOrder } from '../lib/trigger-engine';
 import type { ContractBase } from '../lib/types/contract';
@@ -94,4 +95,30 @@ export function useTriggerLines({
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [JSON.stringify(triggers), themeKey, contract.code]);
+}
+
+/** 富邦券商端條件單的觸發價。只畫線：不在 orderLinesRef 裡，所以不能拖曳，也不擋點價。 */
+export function useBrokerExitPriceLines({
+    seriesRef, lines, themeKey, contract, colors,
+}: {
+    seriesRef: RefObject<ISeriesApi<'Candlestick'> | null>;
+    lines: BrokerExitLine[];
+    themeKey: string;
+    contract: ContractBase;
+    colors: ChartColors;
+}) {
+    useEffect(() => {
+        const series = seriesRef.current;
+        if (!series) return;
+        const drawn = lines.map(line => series.createPriceLine({
+            price: line.price,
+            color: line.kind === 'stop' ? '#e0a43c' : line.kind === 'take' ? colors.crosshair : '#8b94a7',
+            lineWidth: 1,
+            lineStyle: 3, // large dashed
+            axisLabelVisible: true,
+            title: exitLineTitle(line, contract.security_type === 'FUT') + (roundToTick(contract, line.price) === line.price ? '' : ` ${line.price}`),
+        }));
+        return () => { for (const line of drawn) series.removePriceLine(line); };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [JSON.stringify(lines), themeKey, contract.code]);
 }

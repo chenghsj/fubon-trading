@@ -10,6 +10,7 @@ import time
 import uuid
 
 from .account_rate import ACCOUNT_READS, ACCOUNT_WINDOW_SECONDS
+from .condition_lines import condition_lines, contract_month, record_month
 from .config import Config, SANDBOX_URL
 from .mapping import (TAIPEI, contract_from_ticker, enum_name, field, market_events, market_trades,
                       normalize_trade, now, number, snapshot, stamp, symbol_alias, unwrap)
@@ -1867,6 +1868,33 @@ class Broker:
         coded = re.fullmatch(r"([A-Z0-9]+?)(?:[A-X]\d|R[123])", symbol)
         return coded.group(1) if coded else symbol
 
+    @staticmethod
+    def _condition_sessions(futures):
+        """[(session, query parameters)]: Fubon answers for one futures session at a time."""
+        if not futures:
+            return [("regular", {})]
+        try:
+            from fubon_neo.constant import FutOptConditionMarketType
+            day, night = FutOptConditionMarketType.Future, FutOptConditionMarketType.FutureNight
+        except ImportError:  # Test doubles without the SDK installed.
+            day, night = "Future", "FutureNight"
+        return [("regular", {"market_type": day}), ("afterhours", {"market_type": night})]
+
+    def _condition_rows(self, client, raw, params):
+        """One 條件單 query; raises unless Fubon answered with a full list or 查無資料."""
+        result = client.get_condition_order(raw, **params)
+        reply = str(field(result, "message", "") or "").strip()
+        if not field(result, "is_success", False) and (
+                reply in _EMPTY_ORDER_REPLIES
+                or (self.config.mode == "sandbox" and "Night" in str(params.get("market_type")) and reply == "期貨WebAPI URL錯誤")):
+            return []
+        part = unwrap(result)
+        if part is None:
+            return []
+        if not isinstance(part, list):
+            raise ValueError("條件單查詢未回傳完整清單")
+        return part
+
     def exit_conditions(self, account, codes):
         """Broker 條件單 on these products that may still fire.
 
@@ -1886,29 +1914,10 @@ class Broker:
             self.ready()
             raw = self.raw_account(account)
             client = self.sdk.futopt if futures else self.sdk.stock
-            if futures:
-                try:
-                    from fubon_neo.constant import FutOptConditionMarketType
-                    sessions = [{"market_type": FutOptConditionMarketType.Future}, {"market_type": FutOptConditionMarketType.FutureNight}]
-                except ImportError:  # Test doubles without the SDK installed.
-                    sessions = [{"market_type": "Future"}, {"market_type": "FutureNight"}]
-            else:
-                sessions = [{}]
             rows = []
-            for params in sessions:
+            for _, params in self._condition_sessions(futures):
                 ACCOUNT_READS.wait()
-                result = client.get_condition_order(raw, **params)
-                reply = str(field(result, "message", "") or "").strip()
-                if not field(result, "is_success", False) and (
-                        reply in _EMPTY_ORDER_REPLIES
-                        or (self.config.mode == "sandbox" and "Night" in str(params.get("market_type")) and reply == "期貨WebAPI URL錯誤")):
-                    continue
-                part = unwrap(result)
-                if part is None:
-                    continue
-                if not isinstance(part, list):
-                    raise ValueError("條件單查詢未回傳完整清單")
-                rows += part
+                rows += self._condition_rows(client, raw, params)
         live = []
         for row in rows:
             if self._condition_product(field(row, "symbol", ""), futures) not in wanted:
@@ -1918,6 +1927,50 @@ class Broker:
                 continue
             live.append(dict(guid=str(field(row, "guid", "") or ""), status=status or "狀態不明"))
         return live
+
+    def condition_lines(self, account, code):
+        """Trigger prices of the broker 條件單 on exactly this contract, for the chart.
+
+        Display only. Each session is one account read and reports its own
+        failure, so the caller can say what is unknown. The broker lock is not
+        held while waiting for the read quota: a chart must not delay an order.
+        """
+        if not self.config.broker_orders:
+            raise ValueError("Paper／展示模式沒有券商條件單")
+        futures = account["account_type"] == "F"
+        code = str(code or "").strip().upper()
+        if not code:
+            raise ValueError("缺少商品代碼")
+        today = now()
+        if futures:
+            wanted = contract_month(code, today)
+            if wanted is None:  # A continuous alias (TMFR1): only the broker knows its month.
+                wanted = contract_month(self.contract(dict(code=code, security_type="FUT")).get("target_code"), today)
+            if wanted is None:
+                raise ValueError("無法確認這個商品的契約月份")
+        with self.lock:
+            self.ready()
+            raw = self.raw_account(account)
+            client = self.sdk.futopt if futures else self.sdk.stock
+        sessions, failed = [], []
+        for session, params in self._condition_sessions(futures):
+            ACCOUNT_READS.wait()
+            try:
+                with self.lock:
+                    self.ready()
+                    sessions.append((session, self._condition_rows(client, raw, params)))
+            except Exception as exc:
+                failed.append(dict(session=session, message=str(exc) or "富邦未回覆原因"))
+
+        def matches(symbol):
+            if not futures:
+                symbol = str(symbol or "").strip().upper()
+                return symbol == code if symbol else None
+            month = record_month(symbol, today, lambda *key: self.sdk.futopt.convert_symbol(*key))
+            return None if month is None else month == wanted
+
+        lines, unreadable = condition_lines(sessions, matches, self._ENDED_CONDITION_WORDS)
+        return dict(conditions=lines, unreadable=unreadable, failed=failed, fetched_at=now().isoformat())
 
     def positions(self, account):
         with self.lock:

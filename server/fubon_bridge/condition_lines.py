@@ -1,0 +1,145 @@
+"""Read-only view of broker 條件單 for the chart: trigger price, direction, size.
+
+Fubon has no numeric trigger field. The price and the comparison exist only in
+the text of ``condition_content`` (official query examples, stock and futures):
+
+    當自2024/11/15至2024/11/20內台指期202412成交價大於21000點 全部成交為止
+
+Nothing is guessed. A record whose product or price cannot be read is counted as
+unreadable, so the chart can say so instead of looking unprotected or protected.
+"""
+from __future__ import annotations
+
+import re
+
+from .mapping import field
+
+MONTH_LETTERS = "ABCDEFGHIJKL"
+_PRICE = re.compile(r"(成交價|買進價|賣出價)(大於等於|小於等於|大於|小於)\s*(\d[\d,]*(?:\.\d+)?)\s*(?:元|點)?(?=\s|$)")
+_COMPARISONS = {"大於等於": ">=", "小於等於": "<=", "大於": ">", "小於": "<"}
+_AMOUNT = re.compile(r"(\d[\d,]*)\s*(張|口|股)")
+_COMPARING = ("洗價中", "條件比對中")
+_PARTIAL = ("部分成交", "部份成交")
+
+
+def contract_month(code, today):
+    """(product, YYYYMM) of a futures month code such as TMFL6; None otherwise."""
+    match = re.fullmatch(r"([A-Z0-9]{3})([A-L])(\d)", str(code or "").strip().upper())
+    if not match:
+        return None
+    year = next(y for y in range(today.year - 1, today.year + 9) if y % 10 == int(match[3]))
+    return match[1], f"{year}{MONTH_LETTERS.index(match[2]) + 1:02d}"
+
+
+def record_month(symbol, today, convert):
+    """(product, YYYYMM) of a condition record, or None when it cannot be told.
+
+    Seen as product + month (TMF202612). The official examples use the broker's
+    own product names (FIMTX202411); only its SDK may translate those.
+    """
+    symbol = str(symbol or "").strip().upper()
+    match = re.fullmatch(r"([A-Z0-9]{3,}?)(20\d{4})", symbol)
+    if not match:
+        return contract_month(symbol, today)
+    if len(match[1]) == 3:
+        return match[1], match[2]
+    try:
+        return contract_month(convert(match[1], match[2]), today)
+    except Exception:
+        return None
+
+
+def condition_state(status, ended_words):
+    """comparing / pending / unknown, or None when the condition is over."""
+    if any(word in status for word in _PARTIAL):
+        return "unknown"
+    if any(word in status for word in ended_words):
+        return None
+    if any(word in status for word in _COMPARING):
+        return "comparing"
+    return "pending" if "未生效" in status else "unknown"
+
+
+def price_triggers(content):
+    """([(basis, comparison, price)], has other conditions) of one condition text."""
+    clauses = re.split(r"[，,]\s*且", str(content or ""))
+    found = []
+    for clause in clauses:
+        matches = _PRICE.findall(clause)
+        if len(matches) == 1:
+            basis, words, price = matches[0]
+            found.append((basis, _COMPARISONS[words], float(price.replace(",", ""))))
+    return found, len(clauses) > 1
+
+
+def _amount(text):
+    match = _AMOUNT.search(str(text or ""))
+    return (int(match[1].replace(",", "")), match[2]) if match else (None, "")
+
+
+def _lines(row, state, session, trail):
+    triggers, combined = price_triggers(field(row, "condition_content", ""))
+    triggers = [t for t in triggers if t[2] > 0]
+    if not triggers:
+        return []
+    side_text = str(field(row, "condition_buy_sell", "") or "")
+    buy, sell = "買" in side_text, "賣" in side_text
+    side = "Buy" if buy and not sell else "Sell" if sell and not buy else None
+    closing = "平倉" in str(field(row, "action", "") or "") or "現股賣" in side_text
+    quantity, unit = _amount(field(row, "condition_volume"))
+    filled, filled_unit = _amount(field(row, "condition_filled_volume"))
+    if quantity is not None and filled and filled_unit == unit:
+        quantity = max(quantity - filled, 0)
+    result = []
+    for index, (basis, comparison, price) in enumerate(triggers):
+        kind = "other"
+        if trail:
+            kind = "trail"
+        elif closing and side:
+            kind = "stop" if (side == "Sell") == comparison.startswith("<") else "take"
+        guid = str(field(row, "guid", "") or "")
+        result.append(dict(id=f"{guid}:{index}", guid=guid, kind=kind, basis=basis, comparison=comparison, price=price,
+                           combined=combined, side=side, quantity=quantity, unit=unit, session=session, state=state,
+                           status=str(field(row, "status", "") or "").strip() or "狀態不明"))
+    return result
+
+
+def condition_lines(sessions, matches, ended_words):
+    """Lines of every record that may still fire, and how many cannot be drawn.
+
+    ``sessions`` is [(session, rows)]; ``matches(symbol)`` is True, False, or None
+    when the record's product cannot be told.
+    """
+    lines, unreadable, seen = [], 0, {}
+    for session, rows in sessions:
+        for row in rows:
+            matched = matches(field(row, "symbol", ""))
+            if matched is False:
+                continue
+            status = str(field(row, "status", "") or "").strip()
+            state = condition_state(status, ended_words)
+            trail = "移動鎖利" in str(field(row, "condition_type", "") or "")
+            live = [(row, state, trail)] if state else []
+            # Exits attached to an entry start once that entry fills, and may
+            # outlive it. They can no longer start if it ended without a fill.
+            children = list(field(row, "TPSLRecord", None) or [])
+            if not state:
+                children += list(field(row, "detail_records", None) or [])
+            for child in children:
+                child_state = condition_state(str(field(child, "status", "") or "").strip(), ended_words)
+                if child_state and not (child_state == "pending" and not state and "成交" not in status):
+                    live.append((child, child_state, False))
+            for record, record_state, record_trail in live:
+                guid = str(field(record, "guid", "") or "")
+                if guid and guid in seen:
+                    # Returned for both sessions: the record itself does not say which.
+                    if seen[guid][0] != session:
+                        for line in seen[guid][1]:
+                            line["session"] = None
+                    continue
+                drawn = _lines(record, record_state, session, record_trail) if matched else []
+                unreadable += not drawn
+                lines += drawn
+                if guid:
+                    seen[guid] = (session, drawn)
+    return lines, unreadable

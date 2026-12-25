@@ -1,5 +1,6 @@
 import { apiGet, apiPost } from './api';
 import { rememberNativeAttempt, forgetNativeAttempt } from './native-attempts';
+import { announceConditionChange } from './condition-change';
 import { checkOrderAllowed } from './risk';
 import { FubonApiError, fubonPost } from './fubon-api-detail';
 export interface NativeAccount {account_type:'S'|'F';broker_id:string;account_id:string;label:string;environment:string}
@@ -60,6 +61,9 @@ export async function submitNativeAction(body:Record<string,unknown>,mode:string
             // These statuses are rejected before any native write is dispatched.
             if(reason instanceof Error&&(/^(401|403|422)\b/.test(reason.message)||(reason as Error&{nativeNotDispatched?:boolean}).nativeNotDispatched))forgetNativeAttempt(key,requestId);
             throw reason;
+        }finally{
+            // 結果不明也要重查：條件單可能已經建立或取消
+            if(/^(condition|trail)_/.test(String(body.operation)))announceConditionChange();
         }
     });
 }
