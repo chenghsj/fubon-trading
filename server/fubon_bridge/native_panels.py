@@ -87,6 +87,10 @@ LABELS = {
 }
 PRIVATE = {'password','cert_password','api_key','secret','token','sdk_token','bearer_token','personal_id','person_id'}
 _MATCHED_PNL_LOOKBACK_DAYS = 14
+# Longer matched-P&L ranges are read one calendar month at a time.
+_MATCHED_PNL_SINGLE_READ_DAYS = 31
+# No new month starts after this many seconds; the panel waits 120 s in total.
+_MATCHED_PNL_TOTAL_SECONDS = 60.0
 
 _OPTIONAL_EMPTY_MARKERS = ('查無資料', '無此資料', '無資料', '無符合', '查無紀錄', '無成交', '無部位', '無庫存')
 
@@ -340,7 +344,8 @@ class NativePanels:
 
     def query(self, q):
         op, note = q.operation, ''
-        dates = self._dates(q)
+        # The one-year market-data limit does not apply to account queries (NativeQuery caps those).
+        dates = self._dates(q, yearly=q.account is None)
         symbol_ops = {'institutional','director','etf','tdcc','sma','rsi','macd','kdj','bb','stats','index_quote'}
         symbol = self._symbol(q) if op in symbol_ops else q.symbol.upper()
         if op in {'institutional','director','etf','tdcc'}:
@@ -491,10 +496,127 @@ class NativePanels:
         # Never merge `raw + left + right`: bisected calls must replace the wide batch to avoid double-counting fills without filled_no.
         return left + right, left_warn or right_warn
 
+    @staticmethod
+    def _matched_pnl_segments(start: date, end: date) -> list[tuple[date, date]]:
+        """Split a long range into calendar months, newest first.
+
+        Whole months keep the same bounds in every query, so finished ones are reused
+        from the history cache.
+        """
+        if (end - start).days <= _MATCHED_PNL_SINGLE_READ_DAYS:
+            return [(start, end)]
+        segments = []
+        while end >= start:
+            first = max(start, end.replace(day=1))
+            segments.append((first, end))
+            end = first - timedelta(days=1)
+        return segments
+
+    def _fetch_matched_pnl_closes(self, sdk, account, start: date, end: date, active_td: date | None,
+                                  *, deadline: float) -> tuple[list[Any], date]:
+        """Read one segment's close records; returns them with the last trading day covered."""
+        read = sdk.futopt_accounting.close_position_record
+        start_ymd, end_ymd = start.strftime('%Y%m%d'), end.strftime('%Y%m%d')
+        effective_end = end
+        if active_td is not None:
+            raw, extended = self._call_sdk_optional_with_fallback(
+                read, (account, start_ymd, active_td.strftime('%Y%m%d')), (account, start_ymd, end_ymd), deadline=deadline,
+            )
+            if extended:
+                effective_end = active_td
+        else:
+            raw = self._call_sdk_optional(read, account, start_ymd, end_ymd, deadline=deadline)
+        return raw if isinstance(raw, list) else [], effective_end
+
+    def _fetch_matched_pnl_fills(self, sdk, account, start: date, end: date, effective_end: date,
+                                 close_list: list[Any], has_opt: bool, *, deadline: float):
+        """Read one segment's day and night fills, then re-read days its close records say are missing.
+
+        Returns ``(batches, effective_end, incomplete)``; a batch is
+        ``(session, first day, last day, rows, lookback)``.
+        """
+        from .trade_review import _futopt_symbol_terms, _parse_date_opt
+
+        budget: dict[str, Any] = {'extra_calls': 14, 'deadline': deadline}
+        incomplete = False
+        # Fubon stamps a night session with its opening day, even fills after midnight.
+        # Those 00:00–05:00 fills happened on `start`, so read night batches from the day before.
+        night_start = start - timedelta(days=1)
+
+        def read(market, first, last):
+            nonlocal incomplete
+            rows, capped = self._fetch_futopt_fills_complete(sdk, account, market, first, last, budget=budget)
+            incomplete = incomplete or capped
+            return rows
+
+        day_mkt = self._constant('FutOptMarketType', 'Future')
+        night_mkt = self._constant('FutOptMarketType', 'FutureNight')
+        day_raw = read(day_mkt, start, end)
+        try:
+            night_raw = read(night_mkt, night_start, effective_end)
+        except ValueError:
+            if effective_end == end:
+                raise
+            effective_end = end
+            night_raw = read(night_mkt, night_start, end)
+
+        # security type -> [(session, market, last day, rows)]
+        by_type = {'FUT': [('regular', day_mkt, end, day_raw), ('afterhours', night_mkt, effective_end, night_raw)]}
+        if has_opt:
+            opt_day_mkt = self._constant('FutOptMarketType', 'Option')
+            opt_night_mkt = self._constant('FutOptMarketType', 'OptionNight')
+            opt_day_raw = read(opt_day_mkt, start, end)
+            try:
+                opt_night_raw = read(opt_night_mkt, night_start, effective_end)
+            except ValueError:
+                if effective_end == end:
+                    raise
+                opt_night_raw = read(opt_night_mkt, night_start, end)
+            by_type['OPT'] = [('regular', opt_day_mkt, end, opt_day_raw),
+                              ('afterhours', opt_night_mkt, effective_end, opt_night_raw)]
+
+        # A futures fill, or a fill for a different strike, cannot cover a missing
+        # close for this contract. Close records may lack a day/night label.
+        def covered_contracts(rows):
+            return {
+                (trading_day, _futopt_symbol_terms(row))
+                for row in rows
+                if isinstance(row, dict) and not row.get('symbol_leg2')
+                and (trading_day := _parse_date_opt(row.get('date'))) is not None
+                and start <= trading_day <= effective_end
+            }
+
+        close_contracts = covered_contracts(close_list)
+        for security_type, markets in by_type.items():
+            expected = {pair for pair in close_contracts if pair[1][2] == security_type}
+            present = set().union(*(covered_contracts(rows) for *_, rows in markets))
+            for missing_day in sorted({day for day, _ in expected - present}):
+                for _, market, batch_end, rows in markets:
+                    if missing_day > batch_end:
+                        continue
+                    if budget['extra_calls'] == 0 or time.monotonic() >= budget['deadline']:
+                        break
+                    budget['extra_calls'] -= 1
+                    try:
+                        extra = read(market, missing_day, missing_day)
+                    except ValueError:
+                        continue
+                    missing_contracts = {terms for day, terms in expected - present if day == missing_day}
+                    rows.extend(
+                        row for row in extra
+                        if isinstance(row, dict) and not row.get('symbol_leg2')
+                        and _parse_date_opt(row.get('date')) == missing_day
+                        and _futopt_symbol_terms(row) in missing_contracts
+                    )
+                present = set().union(*(covered_contracts(rows) for *_, rows in markets))
+            incomplete = incomplete or bool(expected - present)
+
+        batches = [(session, start, batch_end, rows, False)
+                   for markets in by_type.values() for session, _, batch_end, rows in markets]
+        return batches, effective_end, incomplete
+
     def _query_futopt_matched_pnl(self, q, account):
         self._dates(q, required=True, yearly=False)
-        if (q.end - q.start).days > 31:
-            raise ValueError('期權配對損益單次查詢最多 31 日')
 
         from .trade_review import (
             _active_taifex_trading_date,
@@ -511,165 +633,78 @@ class NativePanels:
             match_futopt_range_pnl,
         )
 
-        start_ymd = q.start.strftime('%Y%m%d')
-        end_ymd = q.end.strftime('%Y%m%d')
         current_dt = now()
         today = current_dt.date()
         active_td = _active_taifex_trading_date(current_dt)
         want_active_night = q.end == today and active_td > today
 
-        budget: dict[str, Any] = {'extra_calls': 14, 'deadline': time.monotonic() + 18.0}
-        incomplete_warning = False
-
-        # Fubon stamps a night session with its opening day, even fills after midnight.
-        # Those 00:00–05:00 fills happened on q.start, so read night batches from the day before.
-        night_start = q.start - timedelta(days=1)
-
         sdk = self.broker.sdk
-        day_mkt = self._constant('FutOptMarketType', 'Future')
-        night_mkt = self._constant('FutOptMarketType', 'FutureNight')
+        segments = self._matched_pnl_segments(q.start, q.end)
+        total_deadline = time.monotonic() + _MATCHED_PNL_TOTAL_SECONDS
+        stopped = ''
 
-        if want_active_night:
-            close_raw, extended_ok = self._call_sdk_optional_with_fallback(
-                sdk.futopt_accounting.close_position_record,
-                (account, start_ymd, active_td.strftime('%Y%m%d')),
-                (account, start_ymd, end_ymd),
-                deadline=budget['deadline'],
-            )
-            effective_end = active_td if extended_ok else q.end
-            include_active_night = extended_ok
-        else:
-            close_raw = self._call_sdk_optional(
-                sdk.futopt_accounting.close_position_record,
-                account,
-                start_ymd,
-                end_ymd,
-                deadline=budget['deadline'],
-            )
-            effective_end = q.end
-            include_active_night = False
-
-        day_raw, day_warn = self._fetch_futopt_fills_complete(
-            sdk, account, day_mkt, q.start, q.end, budget=budget
-        )
-        incomplete_warning = incomplete_warning or day_warn
-
-        if include_active_night:
-            try:
-                night_raw, night_warn = self._fetch_futopt_fills_complete(
-                    sdk, account, night_mkt, night_start, effective_end, budget=budget
-                )
-            except ValueError:
-                effective_end = q.end
-                include_active_night = False
-                night_raw, night_warn = self._fetch_futopt_fills_complete(
-                    sdk, account, night_mkt, night_start, q.end, budget=budget
-                )
-        else:
-            night_raw, night_warn = self._fetch_futopt_fills_complete(
-                sdk, account, night_mkt, night_start, q.end, budget=budget
-            )
-        incomplete_warning = incomplete_warning or night_warn
-
-        close_list = close_raw if isinstance(close_raw, list) else []
-        has_opt = any(
-            isinstance(r, dict) and _futopt_symbol_terms(r)[2] == 'OPT'
-            for r in close_list
-        )
-        opt_day_raw: list[Any] = []
-        opt_night_raw: list[Any] = []
-        if has_opt:
-            opt_day_mkt = self._constant('FutOptMarketType', 'Option')
-            opt_night_mkt = self._constant('FutOptMarketType', 'OptionNight')
-            opt_day_raw, opt_day_warn = self._fetch_futopt_fills_complete(
-                sdk, account, opt_day_mkt, q.start, q.end, budget=budget
-            )
-            incomplete_warning = incomplete_warning or opt_day_warn
-            if include_active_night:
+        def read_newest_first(items, read):
+            """Read until a segment fails or time runs out. Only an unbroken recent stretch is kept:
+            pairing across a missing month would match the wrong positions."""
+            nonlocal stopped
+            results = []
+            for index, item in enumerate(items):
+                if index and time.monotonic() >= total_deadline:
+                    stopped = '查詢時間已達上限'
+                    break
                 try:
-                    opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
-                        sdk, account, opt_night_mkt, night_start, effective_end, budget=budget
-                    )
-                except ValueError:
-                    opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
-                        sdk, account, opt_night_mkt, night_start, q.end, budget=budget
-                    )
-            else:
-                opt_night_raw, opt_night_warn = self._fetch_futopt_fills_complete(
-                    sdk, account, opt_night_mkt, night_start, q.end, budget=budget
-                )
-            incomplete_warning = incomplete_warning or opt_night_warn
+                    results.append(read(item, time.monotonic() + 18.0))
+                except (ValueError, HTTPException):
+                    if not index:
+                        raise
+                    stopped = '更早的月份查詢失敗，或超出券商可查範圍'
+                    break
+            return results
 
-        # A futures fill, or a fill for a different strike, cannot cover a missing
-        # close for this contract. Close records may lack a day/night label.
-        def covered_contracts(rows):
-            return {
-                (trading_day, _futopt_symbol_terms(row))
-                for row in rows
-                if isinstance(row, dict) and not row.get('symbol_leg2')
-                and (trading_day := _parse_date_opt(row.get('date'))) is not None
-                and q.start <= trading_day <= effective_end
-            }
+        # Read every close record first: an option closed in one month may have been opened in an earlier one.
+        closes = read_newest_first(segments, lambda seg, deadline: self._fetch_matched_pnl_closes(
+            sdk, account, *seg, active_td if want_active_night and seg[1] == q.end else None, deadline=deadline))
+        has_opt = any(isinstance(r, dict) and _futopt_symbol_terms(r)[2] == 'OPT' for rows, _ in closes for r in rows)
+        fetched = read_newest_first(list(zip(segments, closes)), lambda item, deadline: self._fetch_matched_pnl_fills(
+            sdk, account, *item[0], item[1][1], item[1][0], has_opt, deadline=deadline))
 
-        close_contracts = covered_contracts(close_list)
-        backfill_markets = {
-            'FUT': [(day_mkt, q.end, day_raw), (night_mkt, effective_end, night_raw)],
-        }
-        if has_opt:
-            backfill_markets['OPT'] = [(opt_day_mkt, q.end, opt_day_raw), (opt_night_mkt, effective_end, opt_night_raw)]
-        for security_type, markets in backfill_markets.items():
-            expected = {pair for pair in close_contracts if pair[1][2] == security_type}
-            present = set().union(*(covered_contracts(rows) for _, _, rows in markets))
-            for missing_day in sorted({day for day, _ in expected - present}):
-                for market, batch_end, rows in markets:
-                    if missing_day > batch_end:
-                        continue
-                    if budget['extra_calls'] == 0 or time.monotonic() >= budget['deadline']:
-                        break
-                    budget['extra_calls'] -= 1
-                    try:
-                        extra, capped = self._fetch_futopt_fills_complete(
-                            sdk, account, market, missing_day, missing_day, budget=budget
-                        )
-                    except ValueError:
-                        continue
-                    incomplete_warning = incomplete_warning or capped
-                    missing_contracts = {terms for day, terms in expected - present if day == missing_day}
-                    rows.extend(
-                        row for row in extra
-                        if isinstance(row, dict) and not row.get('symbol_leg2')
-                        and _parse_date_opt(row.get('date')) == missing_day
-                        and _futopt_symbol_terms(row) in missing_contracts
-                    )
-                present = set().union(*(covered_contracts(rows) for _, _, rows in markets))
-            incomplete_warning = incomplete_warning or bool(expected - present)
-
-        fill_batches: list[tuple[str, date, list[Any], bool]] = [
-            ('regular', q.end, day_raw, False),
-            ('afterhours', effective_end, night_raw, False),
+        segments = segments[:len(fetched)]
+        covered_start = segments[-1][0]
+        effective_end = fetched[0][1]
+        include_active_night = effective_end > q.end
+        incomplete_warning = any(incomplete for _, _, incomplete in fetched)
+        fill_batches: list[tuple[str, date, date, list[Any], bool]] = [
+            batch for batches, _, _ in fetched for batch in batches
         ]
-        if has_opt:
-            fill_batches.extend([
-                ('regular', q.end, opt_day_raw, False),
-                ('afterhours', effective_end, opt_night_raw, False),
-            ])
+        segment_closes = [[
+            row for row in rows
+            if not isinstance(row, dict) or (day := _parse_date_opt(row.get('date'))) is None or first <= day <= last
+        ] for (rows, _), (first, _), (_, last, _) in zip(closes, segments, fetched)]
+        close_list = [row for rows in segment_closes for row in rows]
+        # Oldest months with nothing at all: no trades, or the broker no longer returns them.
+        empty_until = None
+        for (_, last), rows, (batches, _, _) in reversed(list(zip(segments, segment_closes, fetched))):
+            if rows or any(batch[3] for batch in batches):
+                break
+            empty_until = last
 
         # FIFO needs the position held when the range opens, so read earlier fills
         # too. They get their own budget and never starve the requested range.
-        lookback_end = q.start - timedelta(days=1)
-        lookback_start = q.start - timedelta(days=_MATCHED_PNL_LOOKBACK_DAYS)
+        lookback_end = covered_start - timedelta(days=1)
+        lookback_start = covered_start - timedelta(days=_MATCHED_PNL_LOOKBACK_DAYS)
         lookback_incomplete = False
         lookback_budget: dict[str, Any] = {'extra_calls': 12, 'deadline': time.monotonic() + 12.0}
         range_contracts = {
             _futopt_symbol_terms(row)
-            for rows in [close_list, *(batch[2] for batch in fill_batches)]
+            for rows in [close_list, *(batch[3] for batch in fill_batches)]
             for row in rows if isinstance(row, dict)
         }
         if range_contracts:
-            markets = [('regular', day_mkt), ('afterhours', night_mkt)]
+            markets = [('regular', 'Future'), ('afterhours', 'FutureNight')]
             if has_opt:
-                markets += [('regular', opt_day_mkt), ('afterhours', opt_night_mkt)]
-            for session_name, market in markets:
+                markets += [('regular', 'Option'), ('afterhours', 'OptionNight')]
+            for session_name, market_name in markets:
+                market = self._constant('FutOptMarketType', market_name)
                 try:
                     earlier, capped = self._fetch_futopt_fills_complete(
                         sdk, account, market, lookback_start, lookback_end, budget=lookback_budget
@@ -678,7 +713,7 @@ class NativePanels:
                     lookback_incomplete = True
                     continue
                 lookback_incomplete = lookback_incomplete or capped
-                fill_batches.append((session_name, lookback_end, [
+                fill_batches.append((session_name, lookback_start, lookback_end, [
                     row for row in earlier
                     if isinstance(row, dict)
                     and (day := _parse_date_opt(row.get('date'))) is not None
@@ -703,7 +738,7 @@ class NativePanels:
         skipped_invalid_count = 0
         counts = {'day': 0, 'night': 0, 'opt': 0}
 
-        for batch_idx, (session_name, batch_end, raw_rows, lookback) in enumerate(fill_batches):
+        for batch_idx, (session_name, batch_start, batch_end, raw_rows, lookback) in enumerate(fill_batches):
             for idx, row in enumerate(raw_rows):
                 if not isinstance(row, dict):
                     skipped_invalid_count += 1
@@ -711,16 +746,12 @@ class NativePanels:
                 rec_date = _parse_date_opt(row.get('date'))
                 time_str = _extract_hms(row.get('filled_time') or row.get('time') or '')
                 actual_date = _actual_futopt_fill_date(rec_date, session_name, time_str)
-                if rec_date is not None:
-                    if rec_date > batch_end or rec_date < (lookback_start if lookback else night_start):
-                        continue
-                    # Both ends follow when the fill happened (Taipei time), so a post-midnight
-                    # night fill is in the range or in the look-back, never both.
-                    happened = actual_date or rec_date
-                    if happened > batch_end:
-                        continue
-                    if (happened >= q.start) == lookback:
-                        continue
+                # Batches follow when the fill happened (Taipei time), so a post-midnight night
+                # fill, which two neighbouring reads can both return, counts in exactly one.
+                if rec_date is not None and (
+                    rec_date > batch_end or not batch_start <= (actual_date or rec_date) <= batch_end
+                ):
+                    continue
                 if row.get('symbol_leg2'):
                     skipped_spread_count += not lookback
                     continue
@@ -734,7 +765,7 @@ class NativePanels:
                 raw_filled_no = str(row.get('filled_no') or '').strip()
                 filled_no = '' if not raw_filled_no or not raw_filled_no.strip('0') else raw_filled_no
                 order_no = str(row.get('order_no') or '').strip()
-                date_iso = actual_date.isoformat() if actual_date else q.start.isoformat()
+                date_iso = actual_date.isoformat() if actual_date else batch_start.isoformat()
                 side = str(row.get('buy_sell') or '')
                 dkey = (
                     (code, session_name, filled_no, order_no, date_iso, time_str, side, qty, price)
@@ -774,8 +805,6 @@ class NativePanels:
             if not isinstance(row, dict):
                 continue
             rec_date = _parse_date_opt(row.get('date'))
-            if rec_date is not None and (rec_date < q.start or rec_date > effective_end):
-                continue
             close_records.append({
                 'fee': _safe_float(row.get('transaction_fee')),
                 'tax': _safe_float(row.get('tax')),
@@ -825,6 +854,8 @@ class NativePanels:
         if missing_mult > 0:
             note += f' 另有 {missing_mult} 段缺契約乘數未計入毛利總計。'
         warnings = []
+        if covered_start > q.start:
+            warnings.append(f'以下只計入 {covered_start.isoformat()} 之後的損益，不是所選的完整區間：{stopped}。請稍後重查或縮短區間。')
         if missing_lots > 0:
             if not cost:
                 summary['estimated_net_pnl'] = None
@@ -840,6 +871,8 @@ class NativePanels:
         if lookback_incomplete or unmatched_lookback:
             warnings.append(f'期初部位無法完整回推（往前查 {_MATCHED_PNL_LOOKBACK_DAYS} 天）；若開始日前已有部位，配對與損益可能不準，請把開始日往前調整後重查。')
 
+        if empty_until is not None and len(segments) > 1:
+            note += f' {empty_until.isoformat()} 以前查無成交與平倉紀錄：可能沒有交易，也可能是券商未回傳。'
         history_notice = _futopt_fill_history_notice(q.start, today)
         if history_notice:
             note += f' {history_notice}'
@@ -852,6 +885,7 @@ class NativePanels:
             'night_fills': counts['night'],
             'opt_fills': counts['opt'],
             'close_records': len(close_records),
+            'covered_start': covered_start.isoformat(),
             'effective_end': effective_end.isoformat(),
             'skipped_spread': skipped_spread_count,
             'skipped_invalid': skipped_invalid_count,
