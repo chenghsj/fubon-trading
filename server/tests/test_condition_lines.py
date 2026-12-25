@@ -108,8 +108,10 @@ def test_attached_exits_outlive_a_filled_entry_but_not_a_deleted_one():
     waiting = read(day=[row(**entry)])[0]["conditions"]
     assert [(line["guid"], line["kind"], line["state"]) for line in waiting] == [("G1", "other", "comparing"), ("T1", "take", "pending"), ("T2", "stop", "pending")]
     assert waiting[1]["basis"] == "買進價"
-    assert [line["guid"] for line in read(day=[row(status="全部成交", **entry)])[0]["conditions"]] == ["T1", "T2"]
-    assert read(day=[row(status="條件單已刪除(C)", **entry)])[0]["conditions"] == []
+    for status in ("全部成交", "已完成", "已結束"):
+        assert [line["guid"] for line in read(day=[row(status=status, **entry)])[0]["conditions"]] == ["T1", "T2"]
+    for status in ("條件單已刪除(C)", "觸發-委託失敗(X)", "已失效"):
+        assert read(day=[row(status=status, **entry)])[0]["conditions"] == []
 
 
 def test_a_record_returned_for_both_sessions_is_drawn_once_without_a_session():
@@ -156,6 +158,30 @@ def test_waiting_for_the_quota_does_not_hold_the_order_lock(monkeypatch):
     monkeypatch.setattr(module.ACCOUNT_READS, "wait", wait)
     broker.condition_lines(broker.account_rows()[0], "TXFK6")
     assert free == [True, True]
+
+
+def test_charts_asking_together_share_one_account_read(monkeypatch):
+    import threading
+    import time
+    import fubon_bridge.broker as module
+    monkeypatch.setattr(module.ACCOUNT_READS, "wait", lambda: None)
+    broker, _, _ = fake_live_broker()
+    calls = []
+    def query(_account, **params):
+        calls.append(params)
+        time.sleep(0.02)
+        return NS(is_success=True, data=[row(), row("G2", symbol="MXF202611")])
+    broker.sdk.futopt.get_condition_order = query
+    account, found = broker.account_rows()[0], {}
+    def ask(code):
+        found[code] = [line["guid"] for line in broker.condition_lines(account, code)["conditions"]]
+    threads = [threading.Thread(target=ask, args=(code,)) for code in ("TXFK6", "MXFK6", "TMFK6")]
+    [t.start() for t in threads]; [t.join() for t in threads]
+    assert found == {"TXFK6": ["G1"], "MXFK6": ["G2"], "TMFK6": []} and len(calls) == 2
+    key = next(iter(broker.condition_reads))
+    broker.condition_reads[key] = (time.monotonic() - 1, *broker.condition_reads[key][1:])
+    ask("TXFK6")
+    assert len(calls) == 4
 
 
 def test_stock_matches_by_code_in_lots():

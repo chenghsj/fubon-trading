@@ -41,6 +41,8 @@ export interface BrokerExitView {
     result: ConditionLinesResult | null;
     error: string | null;
     at: number | null;
+    /** 沒有送出查詢的原因（例如沒有帳號）；不是查詢失敗 */
+    skipped?: string;
 }
 export interface ExitLinesTarget {
     /** 服務與模式：不同就是不同的查詢 */
@@ -55,6 +57,8 @@ const REPORT_DELAY_MS = 1000;
 const FOLLOW_UP_MS = 6000;
 const RETRY_MS = [5000, 15_000, 30_000, 60_000];
 const FOCUS_STALE_MS = 60_000;
+/** 富邦 SDK 可能卡住很久：逾時就改標未知，不讓舊線看起來仍是現況 */
+const READ_TIMEOUT_MS = 20_000;
 
 interface Entry { target: ExitLinesTarget; view: BrokerExitView; listeners: Set<() => void>; running: boolean; dirty: boolean }
 const entries = new Map<string, Entry>();
@@ -71,6 +75,12 @@ function update(key: string, entry: Entry, view: BrokerExitView) {
     retry?.check();
 }
 
+async function withDeadline<T>(read: Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('富邦太久沒有回覆')), READ_TIMEOUT_MS); });
+    try { return await Promise.race([read, late]); } finally { clearTimeout(timer); }
+}
+
 async function load(key: string, entry: Entry) {
     if (entry.running) { entry.dirty = true; return; }
     entry.running = true;
@@ -78,7 +88,7 @@ async function load(key: string, entry: Entry) {
         entry.dirty = false;
         update(key, entry, { ...entry.view, loading: true });
         try {
-            const result = await fetchConditionLines(entry.target.account, entry.target.code);
+            const result = await withDeadline(fetchConditionLines(entry.target.account, entry.target.code));
             if (!Array.isArray(result?.conditions) || !Array.isArray(result.failed)) throw new Error('服務回應格式不符，請更新並重新啟動服務');
             update(key, entry, { loading: false, result, error: null, at: Date.now() });
         } catch (reason) {
@@ -173,7 +183,8 @@ const clock = (at: number) => new Date(at).toLocaleTimeString('zh-TW', { hour: '
 
 /** 左上角狀態列。unknown = 不能當成沒有條件單，也不能當成仍有保護 */
 export function exitLinesSummary(view: BrokerExitView, futures: boolean): { text: string; unknown: boolean } {
-    const { result, error, at } = view;
+    const { result, error, at, skipped } = view;
+    if (skipped) return { text: `富邦條件單：未查詢（${skipped}）`, unknown: false };
     if (error !== null) return { text: '富邦條件單：未知（查詢失敗）', unknown: true };
     if (!result) return { text: '富邦條件單：查詢中…', unknown: false };
     const count = new Set(result.conditions.map(c => c.guid || c.id)).size;

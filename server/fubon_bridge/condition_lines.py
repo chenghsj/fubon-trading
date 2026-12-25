@@ -20,6 +20,8 @@ _COMPARISONS = {"大於等於": ">=", "小於等於": "<=", "大於": ">", "小�
 _AMOUNT = re.compile(r"(\d[\d,]*)\s*(張|口|股)")
 _COMPARING = ("洗價中", "條件比對中")
 _PARTIAL = ("部分成交", "部份成交")
+# An entry that ended this way never filled, so exits attached to it cannot start.
+_UNFILLED = ("刪除", "取消", "失效", "失敗", "過期", "到期")
 
 
 def contract_month(code, today):
@@ -121,13 +123,13 @@ def condition_lines(sessions, matches, ended_words):
             trail = "移動鎖利" in str(field(row, "condition_type", "") or "")
             live = [(row, state, trail)] if state else []
             # Exits attached to an entry start once that entry fills, and may
-            # outlive it. They can no longer start if it ended without a fill.
+            # outlive it. They are left out only if it clearly ended without one.
             children = list(field(row, "TPSLRecord", None) or [])
             if not state:
                 children += list(field(row, "detail_records", None) or [])
             for child in children:
                 child_state = condition_state(str(field(child, "status", "") or "").strip(), ended_words)
-                if child_state and not (child_state == "pending" and not state and "成交" not in status):
+                if child_state and not (child_state == "pending" and not state and any(word in status for word in _UNFILLED)):
                     live.append((child, child_state, False))
             for record, record_state, record_trail in live:
                 guid = str(field(record, "guid", "") or "")

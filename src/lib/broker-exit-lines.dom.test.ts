@@ -90,6 +90,14 @@ it('returning to the window reads again only when the answer is old', async () =
     expect(m.fetch).toHaveBeenCalledTimes(1);
 });
 
+it('a read that hangs turns into unknown instead of leaving the old lines', async () => {
+    open(); await settle();
+    m.fetch.mockReturnValue(new Promise(() => {}));
+    refreshExitLines(target());
+    await settle(20_000);
+    expect(getExitLines(target())).toMatchObject({ result: null, error: '富邦太久沒有回覆' });
+});
+
 it('a malformed answer (older service) is unknown, not none', async () => {
     m.fetch.mockResolvedValue({});
     open(); await settle();

@@ -45,11 +45,22 @@ it.each([
     expect(m.fetch).not.toHaveBeenCalled();
 });
 
-it('without an account it says unknown instead of none', () => {
+it('without an account it says nothing was asked, not none and not a failure', () => {
     const { result } = renderHook(() => useBrokerExitLines(fut, undefined, false));
     render(<ChartOrderList hint={null} workingOrders={[]} triggers={[]} brokerExits={result.current} onOrdersChangedRef={{ current: undefined }} />);
-    expect(screen.getByRole('alert').textContent).toContain('未知');
+    expect(screen.getByRole('status').textContent).toBe('富邦條件單：未查詢（沒有可用的下單帳號）');
     expect(m.fetch).not.toHaveBeenCalled();
+});
+
+it('losing the service turns shown lines into unknown; paper stays silent', async () => {
+    const { result, rerender } = renderHook(() => useBrokerExitLines(fut, account, false));
+    await waitFor(() => expect(result.current?.view.result).not.toBeNull());
+    m.info = undefined as never; rerender();
+    expect(result.current?.view).toMatchObject({ result: null, error: expect.any(String) });
+    m.info = { broker: 'fubon', mode: 'paper' }; rerender();
+    expect(result.current).toBeNull();
+    m.info = undefined as never; rerender();
+    expect(result.current).toBeNull();
 });
 
 it('draws one line per condition and removes them', () => {

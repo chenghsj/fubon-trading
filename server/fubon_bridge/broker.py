@@ -142,6 +142,8 @@ class Broker:
         self.pending_session_changes = set()
         self.tick_history_cache = {}
         self.tick_history_lock = threading.RLock()
+        self.condition_reads = {}
+        self.condition_read_lock = threading.Lock()
         if config.mode == "demo":
             self._demo_catalog()
 
@@ -1928,6 +1930,39 @@ class Broker:
             live.append(dict(guid=str(field(row, "guid", "") or ""), status=status or "狀態不明"))
         return live
 
+    # A chart asks again one second after a report, so rows this fresh never
+    # predate the change it is asking about.
+    _CONDITION_SHARE_SECONDS = 0.9
+
+    def _shared_condition_rows(self, account, futures):
+        """([(session, rows)], failures) of an account, read once for all charts asking together.
+
+        One answer covers every product, and the read quota is shared with order
+        and position queries: ten charts must not cost ten times as much.
+        """
+        key = (account["account_type"], account["broker_id"], account["account_id"])
+        asked = time.monotonic()
+        with self.condition_read_lock:
+            shared = self.condition_reads.get(key)
+            if shared and shared[0] >= asked - self._CONDITION_SHARE_SECONDS:
+                return shared[1], shared[2]
+            started = time.monotonic()
+            with self.lock:
+                self.ready()
+                raw = self.raw_account(account)
+                client = self.sdk.futopt if futures else self.sdk.stock
+            sessions, failed = [], []
+            for session, params in self._condition_sessions(futures):
+                ACCOUNT_READS.wait()
+                try:
+                    with self.lock:
+                        self.ready()
+                        sessions.append((session, self._condition_rows(client, raw, params)))
+                except Exception as exc:
+                    failed.append(dict(session=session, message=str(exc) or "富邦未回覆原因"))
+            self.condition_reads[key] = (started, sessions, failed)
+            return sessions, failed
+
     def condition_lines(self, account, code):
         """Trigger prices of the broker 條件單 on exactly this contract, for the chart.
 
@@ -1948,19 +1983,7 @@ class Broker:
                 wanted = contract_month(self.contract(dict(code=code, security_type="FUT")).get("target_code"), today)
             if wanted is None:
                 raise ValueError("無法確認這個商品的契約月份")
-        with self.lock:
-            self.ready()
-            raw = self.raw_account(account)
-            client = self.sdk.futopt if futures else self.sdk.stock
-        sessions, failed = [], []
-        for session, params in self._condition_sessions(futures):
-            ACCOUNT_READS.wait()
-            try:
-                with self.lock:
-                    self.ready()
-                    sessions.append((session, self._condition_rows(client, raw, params)))
-            except Exception as exc:
-                failed.append(dict(session=session, message=str(exc) or "富邦未回覆原因"))
+        sessions, failed = self._shared_condition_rows(account, futures)
 
         def matches(symbol):
             if not futures:
