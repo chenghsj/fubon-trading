@@ -1030,10 +1030,50 @@ class Broker:
             **({"strike_price": field(row, "strike_price"), "call_put": field(row, "call_put")} if field(row, "asset_type", field(row, "position_kind", 1)) == 2 else {}))
         return self.contract(dict(code=symbol, security_type="OPT" if field(row, "asset_type", field(row, "position_kind", 1)) == 2 else "FUT"))
 
-    def _on_order(self, error, row):
+    def _on_order(self, *args):
         for key in self.cache_health:
             self.cache_health[key] = False
+        try:
+            self._report_rejection(args[-1] if args else None)
+        except Exception:
+            pass  # An unreadable callback still triggers reconciliation below.
         self.emit("fubon_reconcile_required", {"reason": "broker_order"})
+
+    # user_def Fubon's 條件單 service puts on the order it sends when a condition
+    # triggers: G and five digits. Orders from this service or a phone carry others.
+    _CONDITION_ORDER_TAG = re.compile(r"G\d{5}")
+
+    def _report_rejection(self, row):
+        """Tell the terminal that a triggered 條件單 was refused (status 90).
+
+        The broker only pushes it: no request of this service fails, so a stop
+        that did not go out is otherwise silent. SDK thread: the broker lock is
+        never taken and the symbol lookup runs on a thread of its own.
+        """
+        if int(number(field(row, "status", 0))) != 90:
+            return
+        def text(name):
+            return str(field(row, name, "") or "").strip()
+        tag, reason = text("user_def"), text("error_message")
+        # Every pushed refusal is logged, so a changed tag can be recognised later.
+        MUTATION_LOG.warning("order rejected by broker tag=%s symbol=%s action=%s mode=%s: %s", tag[:12] or "-",
+                             (text("symbol") or text("stock_no"))[:24], enum_name(field(row, "buy_sell", "")), self.config.mode, reason[:120])
+        if not self._CONDITION_ORDER_TAG.fullmatch(tag):
+            return
+        futures = field(row, "lot") is not None
+        # Same id as normalize_trade, so the order list reports it only once.
+        payload = dict(id=f'{text("branch_no")}:{text("account")}:{text("date")}:{text("seq_no") or text("order_no") or text("last_time")}',
+            code=text("symbol") or text("stock_no"), action=enum_name(field(row, "buy_sell", "")),
+            quantity=int(number(field(row, "lot" if futures else "quantity", 0))), unit="口" if futures else "股", reason=reason)
+
+        def deliver():
+            if futures:
+                try:
+                    payload["code"] = str(self.sdk.futopt.convert_symbol(text("symbol"), text("expiry_date"))) or payload["code"]
+                except Exception:
+                    payload["code"] = f'{text("symbol")} {text("expiry_date")}'.strip()
+            self.emit("fubon_condition_failed", payload)
+        threading.Thread(target=deliver, name="fubon-condition-failed", daemon=True).start()
 
     def subscribe(self, key, quote_type):
         self.ready()

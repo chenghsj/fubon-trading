@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BrokerExitDialog, type BrokerExitDraft } from './broker-exit-dialog';
 
 const m = vi.hoisted(() => ({
-    accounts: vi.fn(), submit: vi.fn(), validate: vi.fn(), notify: vi.fn(),
+    accounts: vi.fn(), submit: vi.fn(), validate: vi.fn(), notify: vi.fn(), conflict: vi.fn(),
     info: { broker: 'fubon', mode: 'sandbox', instance_id: 'inst' } as Record<string, unknown>,
 }));
 vi.mock('../lib/native-panels', async importOriginal => ({
@@ -14,6 +14,7 @@ vi.mock('../lib/native-panels', async importOriginal => ({
 vi.mock('../lib/server-info-store', async importOriginal => ({
     ...await importOriginal<typeof import('../lib/server-info-store')>(), useServerInfo: () => m.info,
 }));
+vi.mock('../lib/exit-conflict', () => ({ checkExitConflict: m.conflict }));
 vi.mock('../lib/trade', () => ({ notify: m.notify }));
 
 const account = (id: string) => ({ account_type: 'F', broker_id: '15000', account_id: id });
@@ -34,6 +35,7 @@ beforeEach(() => {
     m.info = { broker: 'fubon', mode: 'sandbox', instance_id: 'inst' };
     m.accounts.mockResolvedValue([account('111111')]);
     m.submit.mockResolvedValue({});
+    m.conflict.mockResolvedValue(null);
     m.validate.mockResolvedValue({ message: '檢核通過', submitted: false });
 });
 afterEach(cleanup);
@@ -135,4 +137,34 @@ it('a backend validation rejection never reaches submit', async () => {
     fireEvent.click(await ready(/確認送出至 Sandbox/));
     expect((await screen.findByRole('alert')).textContent).toMatch(/上限/);
     expect(m.submit).not.toHaveBeenCalled();
+});
+
+it('shows a pending close and sends only when the user goes on', async () => {
+    m.conflict.mockResolvedValue('已有 2 口掛單');
+    show();
+    const button = await screen.findByRole('button', { name: '仍要送出至 Sandbox' });
+    expect(screen.getByRole('alert').textContent).toBe('已有 2 口掛單');
+    expect(m.conflict).toHaveBeenCalledWith(expect.objectContaining({ account_id: '111111' }), { market: 'F', symbol: 'TXFL6', side: 'Sell', quantity: 2 });
+    expect(m.submit).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(m.submit).toHaveBeenCalledTimes(1));
+});
+
+it('a pending close found only at the send stops that send once', async () => {
+    show();
+    const button = await ready(/確認送出至 Sandbox/);
+    m.conflict.mockResolvedValue('已有 2 口掛單');
+    fireEvent.click(button);
+    expect((await screen.findByRole('status')).textContent).toMatch(/尚未送出/);
+    expect(m.submit).not.toHaveBeenCalled();
+    fireEvent.click(await ready(/仍要送出至 Sandbox/));
+    await waitFor(() => expect(m.submit).toHaveBeenCalledTimes(1));
+});
+
+it('paper never asks the broker for pending closes', async () => {
+    m.info = { ...m.info, mode: 'paper' };
+    show();
+    fireEvent.click(await ready(/檢核內容/));
+    await screen.findByText('檢核通過');
+    expect(m.conflict).not.toHaveBeenCalled();
 });

@@ -1,5 +1,6 @@
 // 停損停利免確認：點價後直接建立券商條件單（含正式模式）。
 import { brokerExitBody, exitAlreadyCrossed } from './broker-exit';
+import { checkExitConflict } from './exit-conflict';
 import type { BrokerExitDraft } from '../components/broker-exit-dialog';
 import { fetchNativeAccounts, submitNativeAction, validateNativeDraft } from './native-panels';
 import { knownServerInfo } from './server-info-store';
@@ -36,6 +37,9 @@ export async function trySendBrokerExit(
             limit: null, session, start: dateStrOffset(0), end: dateStrOffset(-7),
         });
         await validateNativeDraft(body);
+        // 有平倉掛單（或查不到委託）：改開確認視窗顯示提醒，由使用者決定
+        const conflict = await checkExitConflict(account, { market: draft.market, symbol: draft.symbol, side: draft.plan.side, quantity: draft.quantity });
+        if (conflict && ctx.isCurrent()) return false;
         const now = knownServerInfo();
         if (now?.instance_id !== instance || now?.mode !== mode) throw new Error('服務或交易環境已變更，未送出');
         if (!ctx.isCurrent()) throw new Error('商品、帳戶或免確認設定已變更，未送出');

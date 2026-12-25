@@ -4,6 +4,7 @@ import { fetchInfo, type ServerInfo } from '../lib/shioaji';
 import { onStreamEvent } from '../lib/stream';
 import { applyPushedFills, getTradingState, refreshTradingStateForModeChange, subscribeTradingState } from '../lib/trading-state';
 import { brokerReportFollowUps, createFubonReconciler, createQueryRetry, isBrokerFill } from '../lib/fubon-reconcile';
+import { onConditionFailedEvent, reportConditionFailures } from '../lib/condition-failure';
 import { logoutFubonSession } from '../lib/fubon-session';
 import * as styles from './fubon-status.css';
 import { FubonModeSettings } from './fubon-mode-settings';
@@ -38,7 +39,16 @@ export function FubonStatus() {
         }, () => reconcile.request());
         const stopRetry = subscribeTradingState(retry.check);
         retry.check();
-        return () => { disposed = true; clearTimeout(timer); retry.stop(); stopRetry(); reconcile.stop(); stop(); };
+        // 條件單觸發後被富邦拒絕：即時回報，加上委託清單補漏
+        const stopFailed = onStreamEvent('fubon_condition_failed', onConditionFailedEvent);
+        let lastTrades: ReturnType<typeof getTradingState>['trades'] | undefined;
+        const checkTrades = () => {
+            const { trades } = getTradingState();
+            if (trades !== lastTrades) { lastTrades = trades; reportConditionFailures(trades); }
+        };
+        const stopTrades = subscribeTradingState(checkTrades);
+        const firstCheck = setTimeout(checkTrades); // 等通知元件掛上，否則第一則不會跳出
+        return () => { stopFailed(); stopTrades(); clearTimeout(firstCheck); disposed = true; clearTimeout(timer); retry.stop(); stopRetry(); reconcile.stop(); stop(); };
     }, []);
     const unavailable = failed || !info || info.broker !== 'fubon' || !info.connected;
     const label = unavailable ? (info?.error || '富邦服務尚未連線，請啟動 pnpm start')

@@ -3,11 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrokerExitDraft } from '../components/broker-exit-dialog';
 
 const m = vi.hoisted(() => ({
-    accounts: vi.fn(), submit: vi.fn(), validate: vi.fn(), notify: vi.fn(),
+    accounts: vi.fn(), submit: vi.fn(), validate: vi.fn(), notify: vi.fn(), conflict: vi.fn(),
     info: {} as Record<string, unknown>,
 }));
 vi.mock('./native-panels', () => ({ fetchNativeAccounts: m.accounts, submitNativeAction: m.submit, validateNativeDraft: m.validate }));
 vi.mock('./server-info-store', () => ({ knownServerInfo: () => m.info }));
+vi.mock('./exit-conflict', () => ({ checkExitConflict: m.conflict }));
 vi.mock('./trade', () => ({ notify: m.notify }));
 
 import { trySendBrokerExit } from './broker-exit-direct';
@@ -26,6 +27,7 @@ beforeEach(() => {
     m.accounts.mockResolvedValue([account]);
     m.validate.mockResolvedValue({});
     m.submit.mockResolvedValue({});
+    m.conflict.mockResolvedValue(null);
     setExitNoConfirm(true);
 });
 
@@ -85,6 +87,12 @@ describe('trySendBrokerExit', () => {
         m.validate.mockImplementation(async () => { m.info = { mode: 'live', instance_id: 'other' }; return {}; });
         await trySendBrokerExit(draft, ctx);
         expect(m.submit).not.toHaveBeenCalled();
+    });
+    it('opens the dialog instead of sending over a pending close', async () => {
+        m.conflict.mockResolvedValue('已有 2 口掛單');
+        expect(await trySendBrokerExit(draft, ctx)).toBe(false);
+        expect(m.submit).not.toHaveBeenCalled();
+        expect(m.notify).not.toHaveBeenCalled();
     });
     it('reports a broker failure without retrying or opening the dialog', async () => {
         m.submit.mockRejectedValue(new Error('券商逾時'));

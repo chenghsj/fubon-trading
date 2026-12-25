@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
 import { brokerExitBody, exitAlreadyCrossed, type ExitKind, type ExitPlan } from '../lib/broker-exit';
+import { checkExitConflict } from '../lib/exit-conflict';
 import type { ChartOrderMarket } from '../lib/chart-order-settings';
 import { dateStrOffset } from '../lib/utils/kbars';
 import { fetchNativeAccounts, submitNativeAction, validateNativeDraft, type NativeAccount } from '../lib/native-panels';
@@ -50,6 +51,8 @@ export function BrokerExitDialog({ draft, getLast, onClose }: {
     const [end, setEnd] = useState(() => dateStrOffset(-7));
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
+    // 畫面上已顯示的平倉掛單提醒；送出前重查，內容不同就先顯示、不送出
+    const [conflict, setConflict] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     const busyRef = useRef(false);
 
@@ -75,6 +78,17 @@ export function BrokerExitDialog({ draft, getLast, onClose }: {
     const selected = accountIndex === '' ? undefined : accounts[Number(accountIndex)];
     const mode = info?.mode;
     const writable = brokerCapabilities(info).brokerWrites;
+
+    const wanted = Number(quantity);
+    useEffect(() => {
+        if (!writable || !selected || !Number.isSafeInteger(wanted) || wanted < 1) { setConflict(null); return; }
+        let current = true;
+        const timer = setTimeout(() => {
+            void checkExitConflict(selected, { market: draft.market, symbol: draft.symbol, side: draft.plan.side, quantity: wanted })
+                .then(text => { if (current && !busyRef.current) setConflict(text); });
+        }, 300);
+        return () => { current = false; clearTimeout(timer); };
+    }, [writable, selected, wanted, draft]);
 
     const body = () => {
         if (!info?.instance_id || info.instance_id !== opened.current.instance || mode !== opened.current.mode) {
@@ -107,6 +121,9 @@ export function BrokerExitDialog({ draft, getLast, onClose }: {
             // 送出前先由後端檢核：數量上限等明確拒絕不會留下「結果待核對」的鎖
             const checked = await validateNativeDraft(request);
             if (!send) { setNotice(checked.message); return; }
+            const found = await checkExitConflict(selected!, { market: draft.market, symbol: draft.symbol, side: draft.plan.side, quantity: wanted });
+            setConflict(found);
+            if (found && found !== conflict) { setNotice('尚未送出。請看完提醒，仍要建立請再按一次。'); return; }
             body(); // 檢核期間價格或環境可能改變
             await submitNativeAction(request, mode!);
             notify({ kind: 'ok', title: `${title}條件單已送至富邦`, body: `${draft.symbol} 成交價 ${sign} ${trigger} → ${sideText} ${quantity} ${unit}。是否生效、取消請到「富邦智慧條件單」面板查詢` });
@@ -164,12 +181,13 @@ export function BrokerExitDialog({ draft, getLast, onClose }: {
                     <li>觸發只代表送出委託，不保證成交{priceType === 'Limit' ? '；跳空時限價可能完全不成交' : ''}。</li>
                 </ul>
                 {!writable && <p role="status" className="text-xs text-muted-foreground">目前不是 Sandbox 或正式模式：只能檢核內容，不會送至券商。</p>}
+                {conflict && <p role="alert" className="text-xs font-medium text-destructive">{conflict}</p>}
                 {notice && <p role="status" className="text-xs">{notice}</p>}
                 {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
                 <DialogFooter className="gap-2">
                     <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>取消</Button>
                     {writable
-                        ? <Button variant="destructive" size="sm" disabled={busy || !selected} onClick={() => void run(true)}>{busy ? '等待富邦回覆…' : mode === 'live' ? '確認送出至富邦（正式）' : '確認送出至 Sandbox'}</Button>
+                        ? <Button variant="destructive" size="sm" disabled={busy || !selected} onClick={() => void run(true)}>{busy ? '等待富邦回覆…' : `${conflict ? '仍要' : '確認'}送出至${mode === 'live' ? '富邦（正式）' : ' Sandbox'}`}</Button>
                         : <Button size="sm" disabled={busy || !selected} onClick={() => void run(false)}>檢核內容（不送出）</Button>}
                 </DialogFooter>
             </DialogContent>
