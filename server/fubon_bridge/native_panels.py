@@ -89,8 +89,10 @@ PRIVATE = {'password','cert_password','api_key','secret','token','sdk_token','be
 _MATCHED_PNL_LOOKBACK_DAYS = 14
 # Longer matched-P&L ranges are read one calendar month at a time.
 _MATCHED_PNL_SINGLE_READ_DAYS = 31
-# No new month starts after this many seconds; the panel waits 120 s in total.
+# Earlier months stop being read after this many seconds; the panel waits 120 s in total.
 _MATCHED_PNL_TOTAL_SECONDS = 60.0
+# A close record and its fill can be filed under different days (night sessions, holidays).
+_CLOSE_FILL_MAX_DAYS_APART = 15
 
 _OPTIONAL_EMPTY_MARKERS = ('查無資料', '無此資料', '無資料', '無符合', '查無紀錄', '無成交', '無部位', '無庫存')
 
@@ -200,6 +202,37 @@ def result_view(payload, operation, *, note='', source_date=None):
 # not a cap. Keep bisection only as a guard for unusually large batches.
 FILLS_BISECT_THRESHOLD = 1000
 
+
+class _MatchedPnlOutOfTime(Exception):
+    """The time for reading earlier months is used up."""
+
+
+class _MatchedPnlSuperseded(Exception):
+    """The same panel has already sent a newer query, so nobody will read this answer."""
+
+
+def _missing_close_lots(closed, filled):
+    """Lots in close records with no fill of the same contract and price near that day.
+
+    ``closed`` and ``filled`` are ``(key, day or None, lots)``; an undated row matches any day.
+    """
+    available = defaultdict(list)
+    for key, day, lots in sorted(filled, key=lambda row: row[1] or date.min):
+        available[key].append([day, lots])
+    missing = 0.0
+    for key, day, lots in sorted(closed, key=lambda row: row[1] or date.max):
+        for fill in available[key]:
+            if lots <= 0:
+                break
+            if day and fill[0] and abs((day - fill[0]).days) > _CLOSE_FILL_MAX_DAYS_APART:
+                continue
+            used = min(lots, fill[1])
+            fill[1] -= used
+            lots -= used
+        missing += max(0.0, lots)
+    return missing
+
+
 class NativePanels:
     def __init__(self, broker, attempts=None):
         self.broker = broker
@@ -212,6 +245,7 @@ class NativePanels:
         self.index_pending = set()
         self.index_abandoned = set()
         self.last_indices = {}
+        self.matched_pnl_runs = {}  # panel_id -> token of its newest matched-P&L query
         self.retiring_ids = set()
         self.broker.extra_socket_requirements = set()
         self.dto_loader = None  # Injection seam for offline tests; never a request argument.
@@ -468,6 +502,8 @@ class NativePanels:
         bisect_threshold: int | None = None,
     ) -> tuple[list[Any], bool]:
         deadline = budget.get('deadline')
+        if check := budget.get('check'):
+            check()
         raw_data = self._call_sdk_optional(
             sdk.futopt.filled_history,
             account,
@@ -529,7 +565,7 @@ class NativePanels:
         return raw if isinstance(raw, list) else [], effective_end
 
     def _fetch_matched_pnl_fills(self, sdk, account, start: date, end: date, effective_end: date,
-                                 close_list: list[Any], has_opt: bool, *, deadline: float):
+                                 close_list: list[Any], has_opt: bool, *, deadline: float, check):
         """Read one segment's day and night fills, then re-read days its close records say are missing.
 
         Returns ``(batches, effective_end, incomplete)``; a batch is
@@ -537,7 +573,7 @@ class NativePanels:
         """
         from .trade_review import _futopt_symbol_terms, _parse_date_opt
 
-        budget: dict[str, Any] = {'extra_calls': 14, 'deadline': deadline}
+        budget: dict[str, Any] = {'extra_calls': 14, 'deadline': deadline, 'check': check}
         incomplete = False
         # Fubon stamps a night session with its opening day, even fills after midnight.
         # Those 00:00–05:00 fills happened on `start`, so read night batches from the day before.
@@ -617,6 +653,25 @@ class NativePanels:
 
     def _query_futopt_matched_pnl(self, q, account):
         self._dates(q, required=True, yearly=False)
+        if not q.panel_id:
+            return self._matched_pnl(q, account, lambda: None)
+        token = object()
+        with self.lock:
+            self.matched_pnl_runs[q.panel_id] = token
+
+        def check_current():
+            if self.matched_pnl_runs.get(q.panel_id) is not token:
+                raise _MatchedPnlSuperseded
+        try:
+            return self._matched_pnl(q, account, check_current)
+        except _MatchedPnlSuperseded:
+            raise HTTPException(409, '同一面板已送出較新的查詢') from None
+        finally:
+            with self.lock:
+                if self.matched_pnl_runs.get(q.panel_id) is token:
+                    del self.matched_pnl_runs[q.panel_id]
+
+    def _matched_pnl(self, q, account, check_current):
 
         from .trade_review import (
             _active_taifex_trading_date,
@@ -649,12 +704,19 @@ class NativePanels:
             nonlocal stopped
             results = []
             for index, item in enumerate(items):
-                if index and time.monotonic() >= total_deadline:
+                def check():
+                    check_current()
+                    if index and time.monotonic() >= total_deadline:
+                        raise _MatchedPnlOutOfTime
+                try:
+                    check()
+                    results.append(read(item, time.monotonic() + 18.0, check))
+                except _MatchedPnlSuperseded:
+                    raise
+                except _MatchedPnlOutOfTime:
                     stopped = '查詢時間已達上限'
                     break
-                try:
-                    results.append(read(item, time.monotonic() + 18.0))
-                except (ValueError, HTTPException):
+                except Exception:  # an SDK panic is a BaseException and still gets through
                     if not index:
                         raise
                     stopped = '更早的月份查詢失敗，或超出券商可查範圍'
@@ -662,14 +724,12 @@ class NativePanels:
             return results
 
         # Read every close record first: an option closed in one month may have been opened in an earlier one.
-        closes = read_newest_first(segments, lambda seg, deadline: self._fetch_matched_pnl_closes(
+        closes = read_newest_first(segments, lambda seg, deadline, _: self._fetch_matched_pnl_closes(
             sdk, account, *seg, active_td if want_active_night and seg[1] == q.end else None, deadline=deadline))
         has_opt = any(isinstance(r, dict) and _futopt_symbol_terms(r)[2] == 'OPT' for rows, _ in closes for r in rows)
-        fetched = read_newest_first(list(zip(segments, closes)), lambda item, deadline: self._fetch_matched_pnl_fills(
-            sdk, account, *item[0], item[1][1], item[1][0], has_opt, deadline=deadline))
+        fetched = read_newest_first(list(zip(segments, closes)), lambda item, deadline, check: self._fetch_matched_pnl_fills(
+            sdk, account, *item[0], item[1][1], item[1][0], has_opt, deadline=deadline, check=check))
 
-        segments = segments[:len(fetched)]
-        covered_start = segments[-1][0]
         effective_end = fetched[0][1]
         include_active_night = effective_end > q.end
         incomplete_warning = any(incomplete for _, _, incomplete in fetched)
@@ -681,19 +741,25 @@ class NativePanels:
             if not isinstance(row, dict) or (day := _parse_date_opt(row.get('date'))) is None or first <= day <= last
         ] for (rows, _), (first, _), (_, last, _) in zip(closes, segments, fetched)]
         close_list = [row for rows in segment_closes for row in rows]
-        # Oldest months with nothing at all: no trades, or the broker no longer returns them.
-        empty_until = None
-        for (_, last), rows, (batches, _, _) in reversed(list(zip(segments, segment_closes, fetched))):
-            if rows or any(batch[3] for batch in batches):
-                break
-            empty_until = last
+        # The oldest months may hold nothing at all: no trades, or the broker no longer returns
+        # them. Do not claim to cover them, and look back from the first month that has data.
+        read_start = segments[len(fetched) - 1][0]
+        with_data = [first for (first, _), rows, (batches, _, _) in zip(segments, segment_closes, fetched)
+                     if rows or any(batch[3] for batch in batches)]
+        covered_start = min(with_data, default=read_start)
 
         # FIFO needs the position held when the range opens, so read earlier fills
         # too. They get their own budget and never starve the requested range.
         lookback_end = covered_start - timedelta(days=1)
         lookback_start = covered_start - timedelta(days=_MATCHED_PNL_LOOKBACK_DAYS)
         lookback_incomplete = False
-        lookback_budget: dict[str, Any] = {'extra_calls': 12, 'deadline': time.monotonic() + 12.0}
+        lookback_deadline = time.monotonic() + 12.0
+
+        def check_lookback():
+            check_current()
+            if time.monotonic() >= lookback_deadline:
+                raise _MatchedPnlOutOfTime
+        lookback_budget: dict[str, Any] = {'extra_calls': 12, 'deadline': lookback_deadline, 'check': check_lookback}
         range_contracts = {
             _futopt_symbol_terms(row)
             for rows in [close_list, *(batch[3] for batch in fill_batches)]
@@ -709,7 +775,7 @@ class NativePanels:
                     earlier, capped = self._fetch_futopt_fills_complete(
                         sdk, account, market, lookback_start, lookback_end, budget=lookback_budget
                     )
-                except (ValueError, HTTPException):
+                except (ValueError, HTTPException, _MatchedPnlOutOfTime):
                     lookback_incomplete = True
                     continue
                 lookback_incomplete = lookback_incomplete or capped
@@ -815,13 +881,10 @@ class NativePanels:
                 order_key = (resolve_code(row)[0], price, rec_date, order)
                 closed_orders[order_key] = max(closed_orders.get(order_key, 0.0), lots)
 
-        filled_lots: dict[tuple, float] = defaultdict(float)
-        for fill in deduped.values():
-            filled_lots[fill['code'], fill['price']] += fill['quantity']
-        closed_lots: dict[tuple, float] = defaultdict(float)
-        for (code, price, _, _), lots in closed_orders.items():
-            closed_lots[code, price] += lots
-        missing_lots = sum(max(0.0, lots - filled_lots.get(key, 0.0)) for key, lots in closed_lots.items())
+        missing_lots = _missing_close_lots(
+            [((code, price), day, lots) for (code, price, day, _), lots in closed_orders.items()],
+            [((fill['code'], fill['price']), _parse_date_opt(fill['date']), fill['quantity']) for fill in deduped.values()],
+        )
 
         future_products = _load_future_products(self.broker)
         with self.broker.lock:
@@ -854,8 +917,10 @@ class NativePanels:
         if missing_mult > 0:
             note += f' 另有 {missing_mult} 段缺契約乘數未計入毛利總計。'
         warnings = []
-        if covered_start > q.start:
-            warnings.append(f'以下只計入 {covered_start.isoformat()} 之後的損益，不是所選的完整區間：{stopped}。請稍後重查或縮短區間。')
+        if read_start > q.start:
+            warnings.append(f'以下只計入 {read_start.isoformat()} 起的損益，不是所選的完整區間：{stopped}。請稍後重查或縮短區間。')
+        if covered_start > read_start:
+            warnings.append(f'{read_start.isoformat()} 到 {(covered_start - timedelta(days=1)).isoformat()} 查無成交與平倉紀錄，可能沒有交易，也可能是券商未回傳；若當時有交易或留倉，以下損益並不完整。')
         if missing_lots > 0:
             if not cost:
                 summary['estimated_net_pnl'] = None
@@ -871,8 +936,6 @@ class NativePanels:
         if lookback_incomplete or unmatched_lookback:
             warnings.append(f'期初部位無法完整回推（往前查 {_MATCHED_PNL_LOOKBACK_DAYS} 天）；若開始日前已有部位，配對與損益可能不準，請把開始日往前調整後重查。')
 
-        if empty_until is not None and len(segments) > 1:
-            note += f' {empty_until.isoformat()} 以前查無成交與平倉紀錄：可能沒有交易，也可能是券商未回傳。'
         history_notice = _futopt_fill_history_notice(q.start, today)
         if history_notice:
             note += f' {history_notice}'

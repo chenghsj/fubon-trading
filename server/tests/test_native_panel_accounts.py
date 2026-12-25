@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -1027,9 +1028,9 @@ def test_matched_pnl_segments_are_calendar_months_newest_first():
 def test_futopt_matched_pnl_accepts_a_full_year(monkeypatch, native):
     view = _matched_pnl(native, monkeypatch, day=_DAY_PAIR, closes=_BOTH_CLOSES[:1], start=date(2025, 12, 14))
     assert view['summary']['matched_gross_pnl'] == 100
-    assert view['metadata']['covered_start'] == '2025-12-14'
-    assert '2026-11-30 以前查無成交與平倉紀錄' in view['note']
-    assert not view['metadata'].get('warning')
+    # 沒有任何資料的舊月份不能算「已涵蓋」
+    assert view['metadata']['covered_start'] == '2026-12-01'
+    assert '2025-12-14 到 2026-11-30 查無成交與平倉紀錄' in view['metadata']['warning']
 
 
 def test_futopt_matched_pnl_long_range_pairs_across_months_and_counts_each_fill_once(monkeypatch, native):
@@ -1066,8 +1067,8 @@ def test_futopt_matched_pnl_long_range_reports_the_part_it_covers_when_old_month
     view = _matched_pnl(native, monkeypatch, day=day, closes=_BOTH_CLOSES[:1],
                         start=date(2026, 9, 1), fail_before='20261101')
     assert view['summary']['matched_gross_pnl'] == 100
-    assert view['metadata']['covered_start'] == '2026-11-01'
-    assert '只計入 2026-11-01 之後' in view['metadata']['warning']
+    assert view['metadata']['covered_start'] == '2026-12-01'  # 11 月讀到了，但沒有資料
+    assert '只計入 2026-11-01 起' in view['metadata']['warning']
     # 9 月不必再查：10 月已失敗，後面配對不能跨過缺口
     assert not any(call.args[2] == '20260901' for call in native.futopt.filled_history.call_args_list)
 
@@ -1084,6 +1085,52 @@ def test_futopt_matched_pnl_long_range_stops_when_time_runs_out(monkeypatch, nat
     assert view['summary']['matched_gross_pnl'] == 100
     assert view['metadata']['covered_start'] == '2026-12-01'
     assert '查詢時間已達上限' in view['metadata']['warning']
+
+
+def test_futopt_matched_pnl_looks_back_from_the_first_month_with_data(monkeypatch, native):
+    _matched_pnl(native, monkeypatch, day=_DAY_PAIR, closes=_BOTH_CLOSES[:1], start=date(2026, 9, 1))
+    assert native.futopt.filled_history.call_args_list[-1].args[2:] == ('20261117', '20261130')
+
+
+def test_futopt_matched_pnl_same_price_fill_months_apart_does_not_hide_a_missing_fill(monkeypatch, native):
+    # 10 月另一筆同價成交，不能拿來抵 12 月平倉紀錄缺少的成交
+    day = (_tmf_fill('2026/10/05', 'Buy', 50., 'New', '09:00:00', 'z'), *_DAY_PAIR)
+    view = _matched_pnl(native, monkeypatch, day=day, closes=_BOTH_CLOSES, start=date(2026, 10, 1))
+    assert '1 口平倉紀錄找不到對應成交' in view['metadata']['warning']
+    assert view['summary']['estimated_net_pnl'] is None
+
+
+def test_futopt_matched_pnl_keeps_recent_months_when_the_sdk_raises_on_an_old_one(monkeypatch, native):
+    adapter, real = native.adapter, native.adapter._call_sdk_optional
+
+    def flaky(fn, *args, **kwargs):
+        if args[-1] == '20261031':
+            raise RuntimeError('connection lost')
+        return real(fn, *args, **kwargs)
+    monkeypatch.setattr(adapter, '_call_sdk_optional', flaky)
+    view = _matched_pnl(native, monkeypatch, day=_DAY_PAIR, closes=_BOTH_CLOSES[:1], start=date(2026, 9, 1))
+    assert view['summary']['matched_gross_pnl'] == 100
+    assert '只計入 2026-11-01 起' in view['metadata']['warning']
+
+
+def test_futopt_matched_pnl_newer_query_from_the_same_panel_stops_the_older_one(monkeypatch, native):
+    adapter, real = native.adapter, native.adapter._call_sdk_optional
+    calls = []
+
+    def superseded_midway(fn, *args, **kwargs):
+        calls.append(args)
+        if len(calls) == 3:
+            adapter.matched_pnl_runs['panel-a'] = object()
+        return real(fn, *args, **kwargs)
+    monkeypatch.setattr(adapter, '_call_sdk_optional', superseded_midway)
+    adapter._pacing_seconds = 0
+    native.futopt.filled_history.return_value = ok([])
+    native.fut_accounting.close_position_record.return_value = ok([])
+    with pytest.raises(HTTPException) as stopped:
+        adapter.query(query('futopt_matched_pnl', FUTURE, start=date(2026, 1, 1), end=TODAY, panel_id='panel-a'))
+    assert stopped.value.status_code == 409
+    assert len(calls) == 3
+    assert 'panel-a' in adapter.matched_pnl_runs  # 較新的查詢仍登記著
 
 
 def _fill(filled_no, symbol, **extra):

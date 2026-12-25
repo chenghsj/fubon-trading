@@ -3,7 +3,9 @@
 Fills and close records for days that are fully over are final, so asking
 Fubon for them again only spends the five-per-second account quota. A read is
 cached only when every date it names is before today (Taipei); anything that
-touches today, or tonight's night session, always goes to the broker.
+touches today, or tonight's night session, always goes to the broker. The
+night session that opened yesterday trades until 05:00 and is filed under
+yesterday, so yesterday only counts as over from 06:00.
 """
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ import copy
 import threading
 import time
 from collections import OrderedDict
+from datetime import timedelta
 from typing import Any, Callable
 
 from .mapping import field, now
@@ -35,7 +38,7 @@ class HistoryCache:
         self._entries: OrderedDict[tuple, tuple[float, Any]] = OrderedDict()
         self._lock = threading.Lock()
         self._clock = clock
-        self._today = today or (lambda: now().strftime("%Y%m%d"))
+        self._today = today or (lambda: (now() - timedelta(hours=6)).strftime("%Y%m%d"))
 
     def key(self, fn: Any, args: tuple, scope: str) -> tuple | None:
         name = getattr(fn, "__name__", "")

@@ -47,6 +47,8 @@ class NativeQuery(BaseModel):
     fee_index_per_lot: dict[Literal['TXF', 'MXF', 'TMF'], Annotated[float, Field(ge=0, le=100_000)]] | None = None
     tax_rate_pct: float | None = Field(default=None, ge=0, le=1)
     guid: str = Field(default='', max_length=128, pattern=r'^[A-Za-z0-9_-]*$')
+    # 同一個面板重送配對損益時，讓後端停掉它前一次還沒查完的查詢
+    panel_id: str = Field(default='', max_length=64, pattern=r'^[A-Za-z0-9_-]*$')
     batch_id: str = Field(default='', max_length=80)
 
     @model_validator(mode='after')

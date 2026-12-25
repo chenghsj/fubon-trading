@@ -261,7 +261,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  const [error,setError]=useState(''),[notice,setNotice]=useState(''),[loading,setLoading]=useState(false),[sending,setSending]=useState(false);
  const [liveSource,setLiveSource]=useState<'snapshot'|'stream'>('snapshot');
  const [review,setReview]=useState<Record<string,unknown>|null>(null),[live,setLive]=useState(false),[liveData,setLiveData]=useState<Record<string,unknown>|null>(null),[guid,setGuid]=useState('');
- const lease=useRef(crypto.randomUUID()),pending=useRef<AbortController|null>(null);
+ const lease=useRef(crypto.randomUUID()),panelId=useRef(crypto.randomUUID()),pending=useRef<AbortController|null>(null);
  const selected=accountIndex!==''?accounts[Number(accountIndex)]:undefined,modeWrites=caps.brokerWrites;
  const accountKey=selected?nativeAccountKey(selected,info?.mode??'paper'):'';
  const localAttempt=useNativeAttempt(accountKey);
@@ -280,7 +280,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  const accountBody=()=>{if(!kind)return undefined;if(!selected)throw new Error('請選擇券商查詢帳戶');return {account_type:selected.account_type,broker_id:selected.broker_id,account_id:selected.account_id};};
  const convert=(key:string,value:string)=>numericKeys.has(key)?Number(value):choices[value]??(key==='symbol'?value.trim().toUpperCase():value);
  const queryBody=(operation=op)=>{
-  const body:Record<string,unknown>={operation,...(operation==='futopt_matched_pnl'?cost:{})};if(kind)body.account=accountBody();
+  const body:Record<string,unknown>={operation,...(operation==='futopt_matched_pnl'?{...cost,panel_id:panelId.current}:{})};if(kind)body.account=accountBody();
   for(const [key,value]of Object.entries(values))if(queryKeys.has(key)&&value!=='')body[key]=convert(key,value);
   if(action&&operation!=='condition_history'&&operation!=='trail_history'){delete body.start;delete body.end;}
   if(operation==='order_history'&&action){body.start=offsetDate(-1);body.end=todayStr();}
