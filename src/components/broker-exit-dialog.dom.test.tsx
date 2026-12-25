@@ -146,8 +146,10 @@ it('shows a pending close and sends only when the user goes on', async () => {
     expect(screen.getByRole('alert').textContent).toBe('已有 2 口掛單');
     expect(m.conflict).toHaveBeenCalledWith(expect.objectContaining({ account_id: '111111' }), { market: 'F', symbol: 'TXFL6', side: 'Sell', quantity: 2 });
     expect(m.submit).not.toHaveBeenCalled();
+    m.conflict.mockResolvedValue('已有 3 口掛單'); // 已看過提醒：不再查、不再攔
     fireEvent.click(button);
     await waitFor(() => expect(m.submit).toHaveBeenCalledTimes(1));
+    expect(m.conflict).toHaveBeenCalledTimes(1);
 });
 
 it('a pending close found only at the send stops that send once', async () => {

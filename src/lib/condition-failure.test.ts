@@ -31,6 +31,14 @@ it('reports one order once across the push, the order list and a reload', async 
     (await import('./condition-failure')).reportConditionFailures([failed()]);
     expect(m.notify).toHaveBeenCalledTimes(1);
 });
+it('a live failure shows in every open window, the order list only once', async () => {
+    lib.onConditionFailedEvent(event());
+    vi.resetModules();
+    const other = await import('./condition-failure');
+    other.onConditionFailedEvent(event());
+    other.reportConditionFailures([failed()]);
+    expect(m.notify).toHaveBeenCalledTimes(2);
+});
 it('reports two different orders separately', () => {
     lib.onConditionFailedEvent(event());
     lib.onConditionFailedEvent(event({ id: 'B:A:2026/12/16:S10' }));

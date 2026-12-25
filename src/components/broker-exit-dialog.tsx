@@ -51,7 +51,7 @@ export function BrokerExitDialog({ draft, getLast, onClose }: {
     const [end, setEnd] = useState(() => dateStrOffset(-7));
     const [error, setError] = useState('');
     const [notice, setNotice] = useState('');
-    // 畫面上已顯示的平倉掛單提醒；送出前重查，內容不同就先顯示、不送出
+    // 畫面上已顯示的平倉掛單提醒。沒有提醒時送出前再查一次；已看過提醒仍要送出就不再查，避免耽誤停損
     const [conflict, setConflict] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     const busyRef = useRef(false);
@@ -121,9 +121,10 @@ export function BrokerExitDialog({ draft, getLast, onClose }: {
             // 送出前先由後端檢核：數量上限等明確拒絕不會留下「結果待核對」的鎖
             const checked = await validateNativeDraft(request);
             if (!send) { setNotice(checked.message); return; }
-            const found = await checkExitConflict(selected!, { market: draft.market, symbol: draft.symbol, side: draft.plan.side, quantity: wanted });
-            setConflict(found);
-            if (found && found !== conflict) { setNotice('尚未送出。請看完提醒，仍要建立請再按一次。'); return; }
+            if (!conflict) {
+                const found = await checkExitConflict(selected!, { market: draft.market, symbol: draft.symbol, side: draft.plan.side, quantity: wanted });
+                if (found) { setConflict(found); setNotice('尚未送出。請看完提醒，仍要建立請再按一次。'); return; }
+            }
             body(); // 檢核期間價格或環境可能改變
             await submitNativeAction(request, mode!);
             notify({ kind: 'ok', title: `${title}條件單已送至富邦`, body: `${draft.symbol} 成交價 ${sign} ${trigger} → ${sideText} ${quantity} ${unit}。是否生效、取消請到「富邦智慧條件單」面板查詢` });

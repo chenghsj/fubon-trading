@@ -1,5 +1,6 @@
 // 富邦條件單觸發後委託失敗的通知。來源有二：券商主動回報（即時），以及今日委託清單
-// （觸發當下網頁沒開時補上）。兩者委託編號相同，同一筆只通知一次。只通知，不重送、不取消。
+// （觸發當下網頁沒開時補上）。兩者委託編號相同，同一個視窗同一筆只通知一次；即時回報每個
+// 開著的視窗都通知，避免只出現在被蓋住的彈出視窗。只通知，不重送、不取消。
 import { notify } from './trade';
 import type { Trade } from './types/order';
 
@@ -10,24 +11,24 @@ const CONDITION_ORDER_TAG = /^G\d{5}$/;
 
 export interface ConditionFailure { id: string; code: string; action: string; quantity: number; unit: string; reason: string }
 
-let memory: string[] = [];
-function seen(): string[] {
+const shownHere = new Set<string>();
+function saved(): string[] {
     try {
-        const saved: unknown = JSON.parse(localStorage.getItem(KEY) ?? '[]');
-        if (Array.isArray(saved)) memory = [...new Set([...memory, ...saved.filter((v): v is string => typeof v === 'string')])].slice(-KEEP);
-    } catch { /* 讀不到時本視窗照樣去重 */ }
-    return memory;
+        const value: unknown = JSON.parse(localStorage.getItem(KEY) ?? '[]');
+        return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+    } catch { return []; /* 讀不到時本視窗照樣去重 */ }
 }
-function claim(id: string): boolean {
-    const known = seen();
-    if (known.includes(id)) return false;
-    memory = [...known, id].slice(-KEEP);
-    try { localStorage.setItem(KEY, JSON.stringify(memory)); } catch { /* 同上 */ }
+function claim(id: string, late: boolean): boolean {
+    if (shownHere.has(id)) return false;
+    shownHere.add(id);
+    const known = saved();
+    if (known.includes(id)) return !late;
+    try { localStorage.setItem(KEY, JSON.stringify([...known, id].slice(-KEEP))); } catch { /* 同上 */ }
     return true;
 }
 
 function report(f: ConditionFailure, late: boolean) {
-    if (!claim(f.id)) return;
+    if (!claim(f.id, late)) return;
     const side = f.action === 'Sell' ? '賣出' : f.action === 'Buy' ? '買進' : '';
     const closable = f.reason.includes('可平倉') ? '通常是平倉掛單占用了口數，或部位已經平掉。' : '';
     notify({
