@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -546,8 +547,8 @@ def test_futopt_matched_pnl_rejects_stock_and_long_ranges(native):
     native.adapter._pacing_seconds = 0
     with pytest.raises(ValueError, match='帳戶'):
         native.adapter.query(query('futopt_matched_pnl', STOCK, start=TODAY, end=TODAY))
-    with pytest.raises(ValueError, match='31'):
-        native.adapter.query(query('futopt_matched_pnl', FUTURE, start=TODAY-timedelta(days=32), end=TODAY))
+    with pytest.raises(ValidationError, match='一年'):
+        query('futopt_matched_pnl', FUTURE, start=TODAY-timedelta(days=367), end=TODAY)
     assert read_calls(native) == 0
 
 
@@ -1012,6 +1013,124 @@ def test_futopt_matched_pnl_warns_when_pairing_against_an_unclassified_lookback_
     view = _matched_pnl(native, monkeypatch, day=day, closes=[_tmf_close('2026/12/14', 100., 'a')])
     assert view['summary']['round_trip_count'] == 1
     assert ('期初部位' in (view['metadata'].get('warning') or '')) is warns
+
+
+def test_matched_pnl_segments_are_calendar_months_newest_first():
+    split = NativePanels._matched_pnl_segments
+    assert split(date(2026, 11, 14), date(2026, 12, 15)) == [(date(2026, 11, 14), date(2026, 12, 15))]
+    assert split(date(2025, 12, 20), date(2026, 2, 3)) == [
+        (date(2026, 2, 1), date(2026, 2, 3)),
+        (date(2026, 1, 1), date(2026, 1, 31)),
+        (date(2025, 12, 20), date(2025, 12, 31)),
+    ]
+
+
+def test_futopt_matched_pnl_accepts_a_full_year(monkeypatch, native):
+    view = _matched_pnl(native, monkeypatch, day=_DAY_PAIR, closes=_BOTH_CLOSES[:1], start=date(2025, 12, 14))
+    assert view['summary']['matched_gross_pnl'] == 100
+    # 沒有任何資料的舊月份不能算「已涵蓋」
+    assert view['metadata']['covered_start'] == '2026-12-01'
+    assert '2025-12-14 到 2026-11-30 查無成交與平倉紀錄' in view['metadata']['warning']
+
+
+def test_futopt_matched_pnl_long_range_pairs_across_months_and_counts_each_fill_once(monkeypatch, native):
+    # 10 月開倉、12 月平倉；11/30 夜盤的成交會同時出現在 11、12 月兩段查詢，跨午夜的那筆屬於 12/1
+    day = (_tmf_fill('2026/10/05', 'Buy', 100., 'New', '09:00:00', ''),
+           _tmf_fill('2026/12/14', 'Sell', 130., 'Close', '10:00:00', ''))
+    night = (_tmf_fill('2026/11/30', 'Buy', 200., 'New', '23:00:00', ''),
+             _tmf_fill('2026/11/30', 'Sell', 210., 'Close', '01:00:00', ''))
+    # 平倉紀錄替身每段都回傳全部資料，因此也驗證每段只取自己的日期
+    closes = [_tmf_close('2026/12/14', 130., 'x'), _tmf_close('2026/11/30', 210., 'y')]
+    view = _matched_pnl(native, monkeypatch, day=day, night=night, closes=closes, start=date(2026, 10, 1))
+    assert sorted((row['entry_price'], row['exit_price']) for row in view['rows']) == [(100, 130), (200, 210)]
+    assert view['summary']['matched_gross_pnl'] == 400
+    assert view['summary']['unmatched_open_lots'] == 0
+    assert (view['metadata']['day_fills'], view['metadata']['night_fills']) == (2, 2)
+    assert view['metadata']['close_records'] == 2
+    assert view['summary']['total_fee'] == 26
+    assert not view['metadata'].get('warning')
+
+
+def test_futopt_matched_pnl_long_range_reads_options_in_months_without_option_closes(monkeypatch, native):
+    option_close = NS(date='2026/12/14', position_kind=1, symbol='TXO', expiry_date='202612', strike_price=23000,
+                      call_put='Call', buy_sell='Sell', order_no='o', price=50., orig_lots=1, transaction_fee=1, tax=1)
+    native.broker.futopt_mock_convert = True
+    _matched_pnl(native, monkeypatch, closes=[option_close], start=date(2026, 10, 1))
+    asked = [call.args[1:3] for call in native.futopt.filled_history.call_args_list]
+    assert ('FutOptMarketType.Option', '20261001') in asked
+    assert ('FutOptMarketType.Option', '20261101') in asked
+
+
+def test_futopt_matched_pnl_long_range_reports_the_part_it_covers_when_old_months_fail(monkeypatch, native):
+    day = (_tmf_fill('2026/10/05', 'Buy', 100., 'New', '09:00:00', 'x'),
+           _tmf_fill('2026/10/06', 'Sell', 900., 'Close', '09:00:00', 'y'), *_DAY_PAIR)
+    view = _matched_pnl(native, monkeypatch, day=day, closes=_BOTH_CLOSES[:1],
+                        start=date(2026, 9, 1), fail_before='20261101')
+    assert view['summary']['matched_gross_pnl'] == 100
+    assert view['metadata']['covered_start'] == '2026-12-01'  # 11 月讀到了，但沒有資料
+    assert '只計入 2026-11-01 起' in view['metadata']['warning']
+    # 9 月不必再查：10 月已失敗，後面配對不能跨過缺口
+    assert not any(call.args[2] == '20260901' for call in native.futopt.filled_history.call_args_list)
+
+
+def test_futopt_matched_pnl_long_range_still_fails_when_the_newest_month_fails(monkeypatch, native):
+    with pytest.raises(ValueError, match='超出可查詢範圍'):
+        _matched_pnl(native, monkeypatch, start=date(2026, 9, 1), fail_before='20270101')
+
+
+def test_futopt_matched_pnl_long_range_stops_when_time_runs_out(monkeypatch, native):
+    import fubon_bridge.native_panels as module
+    monkeypatch.setattr(module, '_MATCHED_PNL_TOTAL_SECONDS', 0.0)
+    view = _matched_pnl(native, monkeypatch, day=_DAY_PAIR, closes=_BOTH_CLOSES[:1], start=date(2026, 9, 1))
+    assert view['summary']['matched_gross_pnl'] == 100
+    assert view['metadata']['covered_start'] == '2026-12-01'
+    assert '查詢時間已達上限' in view['metadata']['warning']
+
+
+def test_futopt_matched_pnl_looks_back_from_the_first_month_with_data(monkeypatch, native):
+    _matched_pnl(native, monkeypatch, day=_DAY_PAIR, closes=_BOTH_CLOSES[:1], start=date(2026, 9, 1))
+    assert native.futopt.filled_history.call_args_list[-1].args[2:] == ('20261117', '20261130')
+
+
+def test_futopt_matched_pnl_same_price_fill_months_apart_does_not_hide_a_missing_fill(monkeypatch, native):
+    # 10 月另一筆同價成交，不能拿來抵 12 月平倉紀錄缺少的成交
+    day = (_tmf_fill('2026/10/05', 'Buy', 50., 'New', '09:00:00', 'z'), *_DAY_PAIR)
+    view = _matched_pnl(native, monkeypatch, day=day, closes=_BOTH_CLOSES, start=date(2026, 10, 1))
+    assert '1 口平倉紀錄找不到對應成交' in view['metadata']['warning']
+    assert view['summary']['estimated_net_pnl'] is None
+
+
+def test_futopt_matched_pnl_keeps_recent_months_when_the_sdk_raises_on_an_old_one(monkeypatch, native):
+    adapter, real = native.adapter, native.adapter._call_sdk_optional
+
+    def flaky(fn, *args, **kwargs):
+        if args[-1] == '20261031':
+            raise RuntimeError('connection lost')
+        return real(fn, *args, **kwargs)
+    monkeypatch.setattr(adapter, '_call_sdk_optional', flaky)
+    view = _matched_pnl(native, monkeypatch, day=_DAY_PAIR, closes=_BOTH_CLOSES[:1], start=date(2026, 9, 1))
+    assert view['summary']['matched_gross_pnl'] == 100
+    assert '只計入 2026-11-01 起' in view['metadata']['warning']
+
+
+def test_futopt_matched_pnl_newer_query_from_the_same_panel_stops_the_older_one(monkeypatch, native):
+    adapter, real = native.adapter, native.adapter._call_sdk_optional
+    calls = []
+
+    def superseded_midway(fn, *args, **kwargs):
+        calls.append(args)
+        if len(calls) == 3:
+            adapter.matched_pnl_runs['panel-a'] = object()
+        return real(fn, *args, **kwargs)
+    monkeypatch.setattr(adapter, '_call_sdk_optional', superseded_midway)
+    adapter._pacing_seconds = 0
+    native.futopt.filled_history.return_value = ok([])
+    native.fut_accounting.close_position_record.return_value = ok([])
+    with pytest.raises(HTTPException) as stopped:
+        adapter.query(query('futopt_matched_pnl', FUTURE, start=date(2026, 1, 1), end=TODAY, panel_id='panel-a'))
+    assert stopped.value.status_code == 409
+    assert len(calls) == 3
+    assert 'panel-a' in adapter.matched_pnl_runs  # 較新的查詢仍登記著
 
 
 def _fill(filled_no, symbol, **extra):

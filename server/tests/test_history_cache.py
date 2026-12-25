@@ -96,3 +96,18 @@ def test_limiter_is_shared_across_threads():
     for th in threads:
         th.join()
     assert slept  # the second five had to wait for the window
+
+
+def test_yesterday_stays_live_until_its_night_session_has_closed(monkeypatch):
+    from datetime import datetime
+
+    import fubon_bridge.history_cache as module
+    from fubon_bridge.mapping import TAIPEI
+
+    def close_position_record():
+        pass
+
+    november = (ACCOUNT, "20261101", "20261130")
+    for hour, cached in ((1, False), (5, False), (6, True), (15, True)):
+        monkeypatch.setattr(module, "now", lambda hour=hour: datetime(2026, 12, 1, hour, tzinfo=TAIPEI))
+        assert (HistoryCache().key(close_position_record, november, "live") is not None) is cached

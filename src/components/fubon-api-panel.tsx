@@ -33,7 +33,7 @@ const views: Record<FubonApiPanelType, View[]> = {
         { title: '證券已實現', path: 'trading/library/python/accountManagement/RealizedPnLDetail/', fields: [account, ...range], columns: ['日期', '股票', '成交股數', '成交價', '已實現損益'], note: '日期篩選僅作用於來源實際回傳範圍，不保證涵蓋所有歷史。' },
         { title: '期權平倉紀錄', path: 'trading-future/library/python/accountManagement/ClosePositionRecord/', fields: [account, ...range], columns: ['日期', '契約', '方向', '原始口數', '價格', '手續費', '稅'], note: '平倉紀錄未提供配對開倉價，此處保留券商原始明細；要看損益請切換至「期權配對損益（估算）」或「期權當日損益／權益」。' },
         { title: '信用維持率', path: 'trading/library/python/accountManagement/Maintenance/', fields: [account], metrics: ['整戶維持率', '融資市值', '融券市值'], columns: ['股票', '融資／融券', '市值', '維持率'], note: '與 Paper 權益分開呈現，僅使用券商核定的信用帳務資料。' },
-        { title: '期權配對損益（估算）', path: 'trading-future/library/python/trade/FilledHistory/', fields: [account, ...range], metrics: ['已配對估算毛利', '手續費合計', '稅合計', '扣費稅估算淨利'], columns: ['日期', '契約', '方向', '數量', '進場時間', '進場價', '出場時間', '出場價', '契約乘數', '估算毛利'], note: '依區間內富邦日夜盤成交明細 FIFO 配對與官方契約乘數估算毛利，區間前留倉之平倉不推造開倉價。' },
+        { title: '期權配對損益（估算）', path: 'trading-future/library/python/trade/FilledHistory/', fields: [account, ...range], metrics: ['已配對估算毛利', '手續費合計', '稅合計', '扣費稅估算淨利'], columns: ['日期', '契約', '方向', '數量', '進場時間', '進場價', '出場時間', '出場價', '契約乘數', '估算毛利'], note: '區間最長一年，超過 31 天會逐月查詢、需要較久。依區間內富邦日夜盤成交明細 FIFO 配對與官方契約乘數估算毛利，區間前留倉之平倉不推造開倉價。' },
         { title: '期權當日損益／權益', path: 'trading-future/library/python/accountManagement/QueryEquity/', fields: [account], metrics: ['本日權益', '期貨平倉損益', '期貨未平倉損益', '可動用保證金'], columns: ['幣別', '本日權益', '昨日權益', '期貨平倉損益', '期貨未平倉損益', '選擇權損益', '當日手續費', '當日交易稅', '可動用保證金'], note: '富邦券商官方當日期權權益與已實現／未實現損益（唯讀），與本機 Paper 模擬帳戶分開。' },
         { title: '期權目前持倉', path: 'trading-future/library/python/accountManagement/SinglePosition/', fields: [account], columns: ['契約', '方向', '可平倉口數', '成本價', '市價', '未實現損益'], note: '富邦券商官方目前期權未平倉部位與浮動損益（唯讀），與本機 Paper 模擬持倉分開。' },
         { title: '期權成交明細', path: 'trading-future/library/python/trade/FilledHistory/', fields: [account, ...range], columns: ['盤別', '日期', '成交時間', '商品', '到期日', '履約價', '買賣權', '方向', '成交口數', '成交價', '委託類型', '成交流水號'], note: '富邦原生期權歷史成交明細（唯讀），日盤與夜盤、期貨與選擇權一起查詢；富邦文件標示僅可查最近兩日。夜盤（15:00～次日 05:00）成交明細日期以富邦回傳之夜盤開盤日為準。' },
@@ -261,7 +261,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  const [error,setError]=useState(''),[notice,setNotice]=useState(''),[loading,setLoading]=useState(false),[sending,setSending]=useState(false);
  const [liveSource,setLiveSource]=useState<'snapshot'|'stream'>('snapshot');
  const [review,setReview]=useState<Record<string,unknown>|null>(null),[live,setLive]=useState(false),[liveData,setLiveData]=useState<Record<string,unknown>|null>(null),[guid,setGuid]=useState('');
- const lease=useRef(crypto.randomUUID()),pending=useRef<AbortController|null>(null);
+ const lease=useRef(crypto.randomUUID()),panelId=useRef(crypto.randomUUID()),pending=useRef<AbortController|null>(null);
  const selected=accountIndex!==''?accounts[Number(accountIndex)]:undefined,modeWrites=caps.brokerWrites;
  const accountKey=selected?nativeAccountKey(selected,info?.mode??'paper'):'';
  const localAttempt=useNativeAttempt(accountKey);
@@ -280,7 +280,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  const accountBody=()=>{if(!kind)return undefined;if(!selected)throw new Error('請選擇券商查詢帳戶');return {account_type:selected.account_type,broker_id:selected.broker_id,account_id:selected.account_id};};
  const convert=(key:string,value:string)=>numericKeys.has(key)?Number(value):choices[value]??(key==='symbol'?value.trim().toUpperCase():value);
  const queryBody=(operation=op)=>{
-  const body:Record<string,unknown>={operation,...(operation==='futopt_matched_pnl'?cost:{})};if(kind)body.account=accountBody();
+  const body:Record<string,unknown>={operation,...(operation==='futopt_matched_pnl'?{...cost,panel_id:panelId.current}:{})};if(kind)body.account=accountBody();
   for(const [key,value]of Object.entries(values))if(queryKeys.has(key)&&value!=='')body[key]=convert(key,value);
   if(action&&operation!=='condition_history'&&operation!=='trail_history'){delete body.start;delete body.end;}
   if(operation==='order_history'&&action){body.start=offsetDate(-1);body.end=todayStr();}

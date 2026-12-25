@@ -10,12 +10,17 @@ export interface NativeResult {
     metadata:Record<string,unknown>;note:string;submitted?:boolean;
 }
 export const fetchNativeAccounts=(signal?:AbortSignal)=>apiGet<NativeAccount[]>('/api/v1/native/accounts',{signal});
+/** 配對損益要連續查日夜盤成交與期初部位，比單一查詢久；超過 31 天時後端還會逐月查（後端自己約 90 秒內收尾）。 */
+export function nativeQueryTimeout(body:Record<string,unknown>):number {
+    if(body.operation!=='futopt_matched_pnl')return 25_000;
+    const days=(Date.parse(String(body.end))-Date.parse(String(body.start)))/86_400_000;
+    return days>31?120_000:45_000;
+}
 export async function queryNative(body:Record<string,unknown>,signal?:AbortSignal) {
     if(signal?.aborted)throw new DOMException('查詢已取消','AbortError');
     let timer:ReturnType<typeof setTimeout>|undefined;
     let result:NativeResult;
-    // 配對損益要連續查日夜盤成交與期初部位，比單一查詢久
-    const timeout=body.operation==='futopt_matched_pnl'?45_000:25_000;
+    const timeout=nativeQueryTimeout(body);
     try{
         result=await Promise.race([
             fubonPost<NativeResult>('/api/v1/native/query',body,timeout).catch(error=>{
