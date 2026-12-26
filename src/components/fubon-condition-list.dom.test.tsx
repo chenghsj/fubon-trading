@@ -163,17 +163,60 @@ it('主單已成交但附掛的停損停利仍在：列在預設清單，同單�
     await waitFor(() => expect(mocks.submit.mock.calls[0]![0]).toMatchObject({ guid: 'CHILD' }));
 });
 
-it('委託回報後重查一次，連續回報合併', async () => {
+it('連續回報合併，從最後一次起算 1 秒後查，再補查一次', async () => {
     await show();
     vi.useFakeTimers();
     try {
         mocks.post.mockClear();
-        for (let i = 0; i < 5; i++) mocks.stream.get('fubon_reconcile_required')!('{}');
-        await act(() => vi.advanceTimersByTimeAsync(1100));
-        expect(mocks.post.mock.calls.length).toBe(1); // mock 只留最後註冊的帳戶
+        const report = () => mocks.stream.get('fubon_reconcile_required')!('{}'); // mock 只留最後註冊的帳戶
+        report();
+        await act(() => vi.advanceTimersByTimeAsync(900));
+        report();
+        await act(() => vi.advanceTimersByTimeAsync(900));
+        expect(mocks.post).toHaveBeenCalledTimes(0);
+        await act(() => vi.advanceTimersByTimeAsync(200));
+        expect(mocks.post).toHaveBeenCalledTimes(1);
         await act(() => vi.advanceTimersByTimeAsync(60_000));
-        expect(mocks.post.mock.calls.length).toBe(1);
+        expect(mocks.post).toHaveBeenCalledTimes(2);
     } finally { vi.useRealTimers(); }
+});
+
+it('隱藏時的回報，切回來就查，即使另一次查詢還沒回來', async () => {
+    await show();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    vi.useFakeTimers();
+    try {
+        let finish = (_: unknown) => {};
+        mocks.post.mockClear().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        mocks.stream.get('fubon_reconcile_required')!('{}');
+        await act(() => vi.advanceTimersByTimeAsync(1100));
+        visibility.mockReturnValue('hidden');
+        mocks.stream.get('fubon_reconcile_required')!('{}');
+        visibility.mockReturnValue('visible');
+        act(() => { window.dispatchEvent(new Event('focus')); });
+        await act(() => vi.advanceTimersByTimeAsync(1100));
+        expect(mocks.post).toHaveBeenCalledTimes(1);
+        await act(async () => { finish(reply([])); await vi.advanceTimersByTimeAsync(0); });
+        expect(mocks.post).toHaveBeenCalledTimes(2);
+    } finally { visibility.mockRestore(); vi.useRealTimers(); }
+});
+
+it('核對期間主單成交：附掛的仍有效，也要關閉主單的取消核對', async () => {
+    const child = record('附掛', { guid: 'CHILD', state: 'pending' });
+    lists.F = reply([record('進場單', { attached: [child] })]);
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: /^取消 進場單/ }));
+    lists.F = reply([record('進場單', { state: 'ended', attached: [child] })]);
+    fireEvent.click(screen.getByRole('button', { name: /^重查/ }));
+    await screen.findByText(/已關閉取消核對/);
+    expect(screen.queryByRole('button', { name: '確認取消條件單' })).toBeNull();
+});
+
+it('盤別不明的條件單，核對時寫明會以哪一盤送出', async () => {
+    lists.F = reply([record('兩盤都有', { session: null })]);
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: /^取消 兩盤都有/ }));
+    expect(screen.getByRole('region', { name: '取消條件單前核對' }).textContent).toContain('將以期貨日盤送出取消');
 });
 
 it('進階查詢保留單號與歷史查詢，夜盤單號取消帶夜盤', async () => {

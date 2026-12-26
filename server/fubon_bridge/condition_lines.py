@@ -216,8 +216,10 @@ def condition_records(sessions, ended_words):
         for row in rows:
             guid = _text(row, "guid")
             trail = trail_query or "移動鎖利" in _text(row, "condition_type")
-            if guid and guid in seen:
-                known = seen[guid]
+            # A stop and a take can share one guid: only the same conditions are the same record.
+            identity = (guid, _text(row, "condition_content"))
+            if guid and identity in seen:
+                known = seen[identity]
                 known["trail"] = known["trail"] or trail
                 if known["query_session"] != session:
                     known["session"] = None
@@ -237,5 +239,5 @@ def condition_records(sessions, ended_words):
                           active=bool(state) or any(child["state"] != "ended" for child in attached))
             records.append(record)
             if guid:
-                seen[guid] = record
+                seen[identity] = record
     return records

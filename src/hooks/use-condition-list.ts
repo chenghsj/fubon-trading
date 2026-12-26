@@ -3,14 +3,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onConditionChange } from '../lib/condition-change';
 import { fetchConditionList, type ConditionListResult } from '../lib/condition-list';
-import { createFubonReconciler } from '../lib/fubon-reconcile';
 import { nativeAccountKey, type NativeAccount } from '../lib/native-panels';
 import { getStreamStatus, onStreamEvent, subscribeStatusStore } from '../lib/stream';
 
 export interface ConditionListView { loading: boolean; result: ConditionListResult | null; error: string | null }
 const NONE: ConditionListView = { loading: false, result: null, error: null };
-// 至少要晚於後端共用查詢結果的 0.9 秒
+// 從「最後一次」通知起算，要晚於後端共用查詢結果的 0.9 秒，才不會拿到通知之前的資料
 const CHANGE_DELAY_MS = 1000;
+/** 通知一直來時，最晚多久先查一次 */
+const MAX_WAIT_MS = 5000;
+/** 取消或觸發後的狀態，富邦可能晚一點才更新 */
 const FOLLOW_UP_MS = 6000;
 const FOCUS_STALE_MS = 60_000;
 
@@ -28,7 +30,7 @@ export function useConditionList(account: NativeAccount | undefined) {
             if (running) { dirty = true; return; }
             running = true;
             do {
-                dirty = stale = false;
+                dirty = false;
                 update(old => ({ ...old, loading: true }));
                 try { update({ loading: false, result: await fetchConditionList(account), error: null }); }
                 catch (reason) { update({ loading: false, result: null, error: reason instanceof Error ? reason.message : String(reason) }); }
@@ -37,21 +39,28 @@ export function useConditionList(account: NativeAccount | undefined) {
             running = false;
         };
         reload.current = () => void load();
-        const reconcile = createFubonReconciler(load, CHANGE_DELAY_MS);
-        // 看不到面板時先記著，切回來再查，把帳務查詢次數留給下單
-        const request = (after?: number[]) => {
-            if (document.visibilityState === 'hidden') stale = true;
-            else reconcile.request(after);
+        let soon: ReturnType<typeof setTimeout> | undefined, later: ReturnType<typeof setTimeout> | undefined, waitingSince = 0;
+        const request = () => {
+            // 看不到面板時先記著，切回來再查，把帳務查詢次數留給下單
+            if (document.visibilityState === 'hidden') { stale = true; return; }
+            const now = Date.now();
+            if (soon === undefined) waitingSince = now;
+            clearTimeout(soon); clearTimeout(later);
+            soon = setTimeout(() => { soon = undefined; void load(); }, Math.max(0, Math.min(CHANGE_DELAY_MS, waitingSince + MAX_WAIT_MS - now)));
+            later = setTimeout(() => void load(), FOLLOW_UP_MS);
         };
         const onFocus = () => {
-            if (document.visibilityState !== 'hidden' && !running && (stale || Date.now() - at > FOCUS_STALE_MS)) reconcile.request();
+            if (document.visibilityState === 'hidden') return;
+            // 隱藏期間的通知可能晚於正在進行的查詢，所以查詢中也要再排一次
+            if (stale) { stale = false; request(); }
+            else if (!running && Date.now() - at > FOCUS_STALE_MS) void load();
         };
         let status = getStreamStatus();
         window.addEventListener('focus', onFocus);
         document.addEventListener('visibilitychange', onFocus);
         const stops = [
-            onConditionChange(() => request([FOLLOW_UP_MS])),
-            onStreamEvent('fubon_reconcile_required', () => request()),
+            onConditionChange(request),
+            onStreamEvent('fubon_reconcile_required', request),
             subscribeStatusStore(() => {
                 const next = getStreamStatus();
                 if (next === 'live' && status !== 'live') request();
@@ -62,7 +71,7 @@ export function useConditionList(account: NativeAccount | undefined) {
         return () => {
             active = false;
             reload.current = null;
-            reconcile.stop();
+            clearTimeout(soon); clearTimeout(later);
             stops.forEach(stop => stop());
             window.removeEventListener('focus', onFocus);
             document.removeEventListener('visibilitychange', onFocus);

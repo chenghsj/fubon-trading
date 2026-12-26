@@ -1930,8 +1930,9 @@ class Broker:
             live.append(dict(guid=str(field(row, "guid", "") or ""), status=status or "狀態不明"))
         return live
 
-    # Charts and the 條件單 list ask again at least one second after a report, so
-    # rows this fresh never predate the change they are asking about.
+    # The 條件單 list asks again at least one second after the last report, so rows
+    # this fresh never predate the change it is asking about. Charts may ask
+    # sooner after a running read, and read once more six seconds later.
     _CONDITION_SHARE_SECONDS = 0.9
 
     def _shared_condition_rows(self, account, futures, method="get_condition_order"):

@@ -124,3 +124,8 @@ def test_charts_and_the_list_share_one_read():
     account = broker.account_rows()[0]
     broker.condition_lines(account, "TXFK6")
     assert len(broker.condition_list(account)["records"]) == 1 and len(calls) == 2
+
+
+def test_two_conditions_sharing_one_guid_are_both_listed():
+    pair = [row("G"), row("G", content="台指期202611成交價大於等於22400點")]
+    assert len(condition_records([("regular", False, pair), ("afterhours", False, pair)], ENDED)) == 2

@@ -331,7 +331,7 @@ class ReadGroup:
         if method in {'place_order','batch_place_order','multi_condition','trail_profit','cancel_condition_orders'}:return forbidden('sdkWrites')
         if method not in reads[self.name]:count('sdkTransactions');raise AssertionError('Unapproved SDK method '+method)
         def call(*args,**kw):
-            count('sdkReads',self.name+'.'+method,dict(args=[getattr(x,'marker',str(x)) for x in args],kwargs=kw))
+            count('sdkReads',self.name+'.'+method,dict(args=[getattr(x,'marker',str(x)) for x in args],kwargs={k:str(v) for k,v in kw.items()}))
             return ok(read_payload(method,args,kw))
         return call
 market_map={('ownership','institutional_trades'):'INSTITUTIONAL',('ownership','director_holdings'):'DIRECTOR',('ownership','etf_holdings'):'ETF',('ownership','tdcc_distribution'):'TDCC',('corporate_actions','dividends'):'DIVIDENDS',('corporate_actions','capital_changes'):'CAPITAL',('corporate_actions','listing_applicants'):'LISTINGS',('historical','stats'):'STATS',('historical','daily'):'DAILY'}

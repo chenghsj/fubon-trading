@@ -20,7 +20,8 @@ const KIND_TEXT = { F: '期權', S: '證券' } as const;
 const KINDS: AccountKind[] = ['F', 'S'];
 const identity = (account: Pick<NativeAccount, 'account_type' | 'broker_id' | 'account_id'>) => nativeAccountKey(account, '');
 
-export interface ConditionCancel { kind: AccountKind; guid: string; session: ConditionSession; label: string }
+/** label 只給清單以外的單號；清單上的列在顯示時才組字，遮金額才跟得上 */
+export interface ConditionCancel { kind: AccountKind; guid: string; session: ConditionSession; label?: string }
 export interface ConditionLookupContext {
     accounts: Partial<Record<AccountKind, NativeAccount>>;
     /** 按鈕停用的原因；undefined = 可以取消 */
@@ -66,18 +67,25 @@ export function FubonConditionList({ lookup }: { lookup?: (context: ConditionLoo
     const futuresLock = useAttemptLock(chosen.F, info), stockLock = useAttemptLock(chosen.S, info);
     const locks = { F: futuresLock, S: stockLock };
 
-    const rows = KINDS.flatMap(kind => (lists[kind].view.result?.records ?? []).map((record, index) => ({ kind, record, key: `${kind}:${record.guid || `#${index}`}` })))
+    const rows = KINDS.flatMap(kind => (lists[kind].view.result?.records ?? []).map((record, index, records) => ({ kind, record,
+        // 同單號可能有兩筆（內容不同），用出現次序區分
+        key: `${kind}:${record.guid || '#'}:${records.slice(0, index).filter(other => other.guid === record.guid).length}` })))
         .sort((a, b) => Number(b.record.active) - Number(a.record.active) || b.record.created.localeCompare(a.record.created));
     const activeCount = rows.filter(row => row.record.active).length;
     const shown = all ? rows : rows.filter(row => row.record.active);
     const queried = KINDS.filter(kind => chosen[kind]);
     const loading = queried.some(kind => lists[kind].view.loading);
     const incomplete = queried.some(kind => lists[kind].view.error !== null || (lists[kind].view.result?.failed.length ?? 0) > 0);
-    const settled = queried.length > 0 && queried.every(kind => lists[kind].view.result || lists[kind].view.error !== null);
+    const answered = (kind: AccountKind) => !!lists[kind].view.result || lists[kind].view.error !== null;
+    const settled = queried.length > 0 && queried.every(answered);
 
     // 核對中的條件單換了帳戶，或重查後已不在、已結束，就不能再送出
+    // 看的是那一個單號本身：主單成交後附掛的還有效，也不能再取消主單
+    const reviewed = review && rows.filter(row => row.kind === review.kind)
+        .flatMap(({ kind, record }) => [record, ...record.attached].map(detail => ({ kind, record, detail })))
+        .find(({ detail }) => detail.guid === review.guid && detail.state !== 'ended');
     const reviewStale = !!review && (!chosen[review.kind] || identity(chosen[review.kind]!) !== identity(review.account)
-        || (review.place !== 'lookup' && settled && !rows.some(row => row.record.active && review.place.startsWith(`${row.key}|`))));
+        || (review.place !== 'lookup' && answered(review.kind) && !reviewed));
     useEffect(() => {
         if (!reviewStale) return;
         setReview(null);
@@ -114,10 +122,11 @@ export function FubonConditionList({ lookup }: { lookup?: (context: ConditionLoo
     };
     const reviewBox = (place: string) => review?.place === place && <section className={c.review} aria-label='取消條件單前核對'>
         <strong>{info?.mode === 'sandbox' ? '官方 Sandbox 測試請求' : '正式券商請求'} · 最後核對</strong>
-        <div>取消 {review.label}</div>
+        <div>取消 {review.label ?? (reviewed && conditionSummary(reviewed.kind, reviewed.record, reviewed.detail, money))}</div>
+        {!review.label && reviewed?.kind === 'F' && !reviewed.record.session && <div>富邦在日盤與夜盤都回傳這張，將以{marketText('F', review.session)}送出取消。</div>}
         <div className={s.muted}>{KIND_TEXT[review.kind]}帳戶 {accountText(review.account)} · 單號 {review.guid}。取消後這張不會再觸發。</div>
         <div className={c.buttons}>
-            <Button size='sm' variant='destructive' disabled={!!blockedReason(review.kind)} onClick={() => void send()}>確認取消條件單</Button>
+            <Button size='sm' variant='destructive' disabled={reviewStale || !!blockedReason(review.kind)} onClick={() => void send()}>確認取消條件單</Button>
             <Button size='sm' variant='ghost' onClick={() => setReview(null)}>返回</Button>
         </div>
     </section>;
@@ -126,7 +135,7 @@ export function FubonConditionList({ lookup }: { lookup?: (context: ConditionLoo
         if (detail.state === 'ended') return null;
         const reason = detail.guid ? blockedReason(kind) : '富邦沒有提供這張的單號，無法從這裡取消';
         return <Button size='compact' variant='outline' disabled={!!reason} title={reason} aria-label={`${text} ${record.name || record.symbol} ${triggerText(detail, record.name, money)}`}
-            onClick={() => openReview({ kind, guid: detail.guid, session: record.query_session, label: conditionSummary(kind, record, detail, money) }, place)}>{text}</Button>;
+            onClick={() => openReview({ kind, guid: detail.guid, session: record.query_session }, place)}>{text}</Button>;
     };
 
     return <>

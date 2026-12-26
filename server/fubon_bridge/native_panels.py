@@ -1213,7 +1213,7 @@ class NativePanels:
                 rows = native_json(unwrap(self.broker._account_read(lambda: client.get_condition_order_by_id(account,b.guid,**params)))) or []
             except ValueError as error:
                 raise HTTPException(422,f'取消前查不到這張條件單，沒有送出取消：{error}') from error
-            if not any(str(row.get('guid')) == b.guid for row in rows):
+            if not any(str(row.get('guid')) == b.guid for row in (rows if isinstance(rows,list) else [rows])):
                 raise HTTPException(422,'此帳戶沒有回傳指定條件單號，沒有送出取消')
             return lambda: client.cancel_condition_orders(account,b.guid,**params)
         if b.operation == 'batch_place':
