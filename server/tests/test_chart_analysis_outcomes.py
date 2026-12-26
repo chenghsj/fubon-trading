@@ -1906,3 +1906,189 @@ def test_scorecard_route_requires_a_session_and_returns_totals(tmp_path):
         assert (body["baseline_days"], body["baseline_near"]) == ([30, 45], 15)
         assert (body["baseline_pending"], body["baseline_waiting"]) == (0, 0)
         assert body["summary"]["favored"]["base"] is None
+
+
+# --- plans graded as written -------------------------------------------------------
+
+def plan_job(long=None, short=None, **kwargs):
+    """A job whose summary names its own prices; a side given as (entry, stop, target)."""
+    def prices(plan):
+        return None if plan is None else dict(zip(("entry", "stop", "target"), plan))
+    planned = job(**kwargs)
+    planned["summary"] = planned["summary"] | {"trade_plans": {"long": prices(long), "short": prices(short)}}
+    return planned
+
+
+def graded(planned, rows, *, now=LATER, complete=False):
+    return co.grade(planned, co.parse_bars(rows, day_only=False), now=now, data_complete=complete)
+
+
+def test_a_planned_side_waits_for_its_entry_price_and_uses_its_own_stop_and_target():
+    # Entered at 995 on the pullback, not at the 1,000 the analysis was made at.
+    rows = rows_from("2026-12-21T09:01", [1000, (1000, 1001, 994, 996), (996, 1006, 996, 1005)])
+    out = graded(plan_job(long=(995, 985, 1005)), rows)
+    assert out["entry"] == 1000
+    long = out["long"]
+    assert (long["how"], long["entry"], long["stop"], long["target"]) == ("plan", 995, 985, 1005)
+    assert long["entry_time"].startswith("2026-12-21T09:02")
+    assert (long["result"], long["exit"], long["r"]) == ("target", 1005, 1.0)
+    # The summary's invalidation levels and target text are not read for a record with plans.
+    assert out["short"] == co._skip("這一邊沒有計畫")
+
+
+def test_the_bar_a_plan_is_entered_on_does_not_reach_its_target():
+    # 09:02 trades at the entry and at the target; which came first is not known.
+    rows = rows_from("2026-12-21T09:01", [1000, (1000, 1006, 994, 996), 996, 996])
+    assert graded(plan_job(long=(995, 985, 1005)), rows)["long"]["result"] == "pending"
+
+
+def test_an_entry_above_the_market_is_entered_on_the_way_up():
+    rows = rows_from("2026-12-21T09:01", [1000, (1000, 1004, 1000, 1003), (1003, 1012, 1003, 1010)])
+    long = graded(plan_job(long=(1003, 995, 1011)), rows)["long"]
+    assert (long["entry"], long["result"], long["exit"], long["r"]) == (1003, "target", 1011, 1.0)
+    short = graded(plan_job(short=(1003, 1011, 995)), rows)["short"]
+    assert (short["entry"], short["entry_time"][:16]) == (1003, "2026-12-21T09:02")
+
+
+def test_a_gap_across_the_entry_is_entered_at_the_open():
+    rows = rows_from("2026-12-21T09:01", [1000, (992, 993, 991, 992), 992, 992])
+    long = graded(plan_job(long=(995, 985, 1005)), rows)["long"]
+    assert (long["entry"], long["result"]) == (992, "pending")
+    # A gap that lands beyond the stop leaves no trade to take.
+    beyond = graded(plan_job(long=(995, 993, 1005)), rows)["long"]
+    assert (beyond["result"], beyond["reason"], beyond["entry_time"]) == ("no_fill", "開盤就跳過計畫的停損或目標", None)
+
+
+@pytest.mark.parametrize(("plan", "prices", "reason"), [
+    # A breakout entry whose stop is closed beyond first: 09:05 closes its 3m bar at 994.
+    ({"long": (1003, 995, 1011)}, [1000, 999, 998, 997, 994], "還沒到進場價就先失效"),
+    ({"short": (997, 1005, 989)}, [1000, 1001, 1002, 1003, 1006], "還沒到進場價就先失效"),
+    ({"long": (995, 985, 1005)}, [1000] * 61, "20 根內沒到進場價"),
+])
+def test_a_plan_whose_entry_never_trades_is_not_entered(plan, prices, reason):
+    out = graded(plan_job(**plan), rows_from("2026-12-21T09:01", prices))
+    side = out["long" if "long" in plan else "short"]
+    assert (side["result"], side["reason"], side["r"], side["exit"]) == ("no_fill", reason, None, None)
+    assert out["status"] == "final"
+
+
+def test_price_reaching_the_target_first_does_not_cancel_a_plan():
+    # The target is touched at 09:02, before the pullback; the order still rests at 995.
+    rows = rows_from("2026-12-21T09:01", [1000, (1000, 1006, 999, 1005), (1005, 1005, 994, 996), (996, 1006, 996, 1004)])
+    long = graded(plan_job(long=(995, 985, 1005)), rows)["long"]
+    assert (long["entry_time"][:16], long["result"], long["r"]) == ("2026-12-21T09:03", "target", 1.0)
+    # So does a plan whose target price is already behind the market when it is made.
+    late = graded(plan_job(long=(995, 985, 999)), rows)["long"]
+    assert (late["entry"], late["result"], late["exit"]) == (995, "target", 999)
+
+
+def test_a_plan_still_waiting_is_pending_until_no_more_bars_can_come():
+    rows = rows_from("2026-12-21T09:01", [1000, 1001, 1002])
+    now = at("2026-12-21T09:04")
+    waiting = graded(plan_job(long=(995, 985, 1005)), rows, now=now)
+    assert (waiting["status"], waiting["long"]["result"], waiting["long"]["r"]) == ("pending", "pending", None)
+    done = graded(plan_job(long=(995, 985, 1005)), rows, now=now, complete=True)
+    assert (done["status"], done["long"]["result"], done["long"]["reason"]) == ("final", "no_fill", "行情結束前沒到進場價")
+    # One entered before the bars ran out is closed at the last of them.
+    held = graded(plan_job(long=(1001, 991, 1011)), rows, now=now, complete=True)
+    assert (held["long"]["result"], held["long"]["exit"], held["long"]["r"]) == ("open", 1002, 0.1)
+
+
+def test_a_plan_can_be_entered_late_in_the_wait_and_still_gets_its_whole_walk():
+    # 3m bars: the wait's twentieth close is the 09:59 bar. Entered at 09:58, inside that bar,
+    # whose close counts as the walk's first as an entry's own bar always does; the twentieth is 10:56.
+    prices = [1000] * 57 + [(1000, 1000, 995, 996)] + [996] * 70
+    out = graded(plan_job(long=(995, 985, 1005)), rows_from("2026-12-21T09:01", prices))
+    assert out["long"]["entry_time"].startswith("2026-12-21T09:58")
+    assert (out["long"]["result"], out["long"]["exit_time"][:16]) == ("open", "2026-12-21T10:56")
+
+
+def test_plans_with_no_usable_side_are_not_graded():
+    rows = rows_from("2026-12-21T09:01", [1000] * 5)
+    out = graded(plan_job(), rows)
+    assert (out["status"], out["reason"]) == ("ungraded", "多空都沒有計畫可評")
+    # Stored prices out of trade order, or a stop on top of the entry, are refused again here.
+    odd = plan_job(long=(995, 985, 1005))
+    odd["summary"]["trade_plans"]["long"]["stop"] = 999
+    assert graded(odd, rows)["long"]["reason"] == "這一邊沒有計畫"
+    assert graded(plan_job(long=(995, 994.9, 1005)), rows)["long"]["reason"] == "停損距離太近"
+
+
+def test_a_planned_record_reads_bars_for_the_wait_and_the_walk():
+    base = {"id": "r1", "symbol": "TMFA7", "security_type": "FUT", "interval": "4h", "session_mode": "day",
+            "generated_at": "2026-12-21T09:00:00+08:00"}
+    plain, _ = co.prepare(base | {"summary": summary()})
+    planned, _ = co.prepare(base | {"summary": summary() | {"trade_plans": {"long": None, "short": None}}})
+    assert (planned["last"] - planned["first"]).days > (plain["last"] - plain["first"]).days
+    assert co._walk_days(base | {"summary": planned["summary"]}) > co._walk_days(base | {"summary": summary()})
+
+
+def test_the_stop_distance_and_baseline_of_a_planned_side_are_taken_from_its_own_entry():
+    frame = {"bars": [{"time": at("2026-12-21T09:01")}], "atr": [4.0]}
+    entered = {"start": at("2026-12-21T09:00:30"), "entered": at("2026-12-21T09:01")}
+    outcome = {"entry": 1000.0,
+               "long": {"result": "target", "entry": 995.0, "stop": 985.0, "target": 1005.0, "how": "plan"},
+               "short": {"result": "no_fill", "entry": 1004.0, "stop": 1012.0, "target": 990.0, "how": "plan"}}
+    assert co.stop_risks(entered, frame, outcome) == {"long": 2.5}
+
+
+def test_totals_count_planned_sides_and_those_entered():
+    def item(long_, short_):
+        return _item("bullish", (long_, 1.0 if long_ == "target" else None), (short_, None)) | {}
+    items = [item("target", "no_fill"), item("no_fill", "skip")]
+    for entry in items:
+        for side in ("long", "short"):
+            if entry[side]["result"] != "skip":
+                entry[side]["how"] = "plan"
+    totals = co.summarize(items + [_item("bullish", ("target", 2.0), ("stop", -1.0))])
+    assert totals["plans"] == {"sides": 3, "filled": 1}
+    # A side that was never entered is in no total.
+    assert totals["favored"]["n"] == 2 and totals["short"]["n"] == 1
+
+
+def test_scorecard_settles_a_planned_record_no_side_of_which_was_entered(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    plan = summary() | {"trade_plans": {"long": {"entry": 995, "stop": 985, "target": 1005}, "short": None}}
+    _save(store, plan=plan)
+    fetch = FakeFetch(rows_from("2026-12-21T09:01", [1000] * 70))
+    card = co.ChartAnalysisScorecard(store, fetch, clock=lambda: at("2026-12-21T10:40"))
+    result = card.build()
+    item = result["items"][0]
+    assert (item["status"], item["long"]["result"], item["long"]["reason"]) == ("final", "no_fill", "20 根內沒到進場價")
+    # Nothing was entered, so no weeks are read for a baseline and nothing waits for one.
+    assert len(fetch.calls) == 1 and result["errors"] == [] and _baselines(result)[1:] == (0, 0)
+    assert result["summary"]["plans"] == {"sides": 1, "filled": 0}
+    assert store.scorecard_rows()[0]["summary"]["trade_plans"] == plan["trade_plans"]
+    card.build()
+    assert len(fetch.calls) == 1
+
+
+def test_the_bar_that_enters_a_plan_can_close_its_interval_beyond_the_stop():
+    # 09:02 is the last minute of its 3m bar: it trades through the entry and closes below the stop.
+    rows = rows_from("2026-12-21T09:01", [1000, (1000, 1000, 980, 983), 990, 990, 990, (990, 1006, 990, 1005)])
+    long = graded(plan_job(long=(995, 985, 1005)), rows)["long"]
+    assert (long["result"], long["exit"], long["r"]) == ("stop", 983, -1.2)
+    assert long["entry_time"][:16] == long["exit_time"][:16] == "2026-12-21T09:02"
+    # A minute earlier it is not a close of the interval, and the side is walked on.
+    early = rows_from("2026-12-21T09:00", [1000, (1000, 1000, 980, 983), 990, 990])
+    assert graded(plan_job(long=(995, 985, 1005), start="2026-12-21T08:59:30"), early)["long"]["result"] == "pending"
+
+
+def test_a_plan_record_graded_at_the_analysis_by_another_server_is_graded_again(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    plan = summary() | {"trade_plans": {"long": {"entry": 995, "stop": 985, "target": 1005}, "short": None}}
+    record = _save(store, plan=plan)
+    plain = _save(store, generated_at="2026-12-21T09:00:40+08:00")
+    rows = rows_from("2026-12-21T09:01", [1000, (1000, 1012, 1000, 1011)] + [1000] * 70)
+    # What a server that knows nothing of plan prices keeps: both entered at 1,000.
+    old = co.grade(job(), co.parse_bars(rows, day_only=False), now=LATER, data_complete=False)
+    assert old["status"] == "final" and "plans" not in old
+    store.save_outcomes({record: old, plain: old})
+    card = co.ChartAnalysisScorecard(store, FakeFetch(rows), clock=lambda: at("2026-12-21T11:40"))
+    by_id = {item["id"]: item for item in card.build()["items"]}
+    assert (by_id[record]["long"]["how"], by_id[record]["long"]["result"]) == ("plan", "no_fill")
+    assert by_id[record]["short"]["reason"] == "這一邊沒有計畫"
+    # A record without plan prices keeps the grade it has.
+    assert by_id[plain]["long"]["result"] == "target" and "how" not in by_id[plain]["long"]
+    saved = {row["id"]: row["outcome"] for row in store.scorecard_rows()}
+    assert saved[record]["plans"] is True and "plans" not in saved[plain]

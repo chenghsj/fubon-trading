@@ -398,6 +398,45 @@ describe('ChartAiScorecard', () => {
         expect(screen.getByTestId('chart-ai-scorecard-method')).toBeTruthy();
     });
 
+    it('shows a planned side at its own entry price and one whose price never traded as not entered', async () => {
+        const planned = (result: ChartAiOutcomeSide['result'], r: number | null, entry: number, entered: boolean, reason: string | null = null) => ({
+            ...side(result, r, reason), how: 'plan' as const, entry, entry_time: entered ? '2026-12-21T09:05:00+08:00' : null,
+        });
+        const plain = response();
+        mocks.fetchScorecard.mockResolvedValue(response({
+            items: [
+                item('p1', { long: planned('target', 1.5, 39800, true), short: planned('no_fill', null, 39900, false, '20 根內沒到進場價') }),
+                item('p2', { status: 'pending', long: planned('pending', null, 39790, false), short: side('skip', null, '這一邊沒有計畫') }),
+                item('a1'),
+            ],
+            summary: { ...plain.summary, plans: { sides: 2, filled: 1 } },
+        }));
+        render(<ChartAiScorecard active symbol="TMFA7" reloadTick={0} onOpenRecord={vi.fn()} />);
+
+        const method = await screen.findByTestId('chart-ai-scorecard-method');
+        expect(method.textContent).toContain('價格到進場價才算進場，停損與目標用計畫自己的');
+        expect(method.textContent).toContain('等了 20 根沒到，或還沒進場就先失效，就算「未進場」，不列入統計');
+        expect(screen.getByTestId('chart-ai-scorecard-plans').textContent)
+            .toBe('照計畫評分的有 2 個計畫，其中 1 個到了進場價；沒進場的不在下表內。');
+
+        const [first, second, third] = screen.getAllByTestId('chart-ai-scorecard-item').map((row) => row.textContent ?? '');
+        // The price the analysis was made at is no longer the entry of a planned side.
+        expect(first).toContain('分析時39,855');
+        expect(first).toContain('做多39,800 目標先到 +1.50R');
+        expect(first).toContain('做空39,900 未進場（20 根內沒到進場價）');
+        expect(second).toContain('做多39,790 等進場價');
+        expect(second).toContain('做空不評（這一邊沒有計畫）');
+        expect(third).toContain('進場39,855');
+        expect(third).not.toContain('分析時');
+    });
+
+    it('says nothing about plans from a server or a scope that has none', async () => {
+        mocks.fetchScorecard.mockResolvedValue(response());
+        render(<ChartAiScorecard active symbol="TMFA7" reloadTick={0} onOpenRecord={vi.fn()} />);
+        await screen.findByTestId('chart-ai-scorecard-method');
+        expect(screen.queryByTestId('chart-ai-scorecard-plans')).toBeNull();
+    });
+
     it('says so when there is nothing to grade', async () => {
         const empty = response({ items: [] });
         mocks.fetchScorecard.mockResolvedValue(empty);
