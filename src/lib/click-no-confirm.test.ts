@@ -21,6 +21,7 @@ vi.mock('./stream', () => ({ getStreamStatus: () => 'live' }));
 vi.mock('./trading-mirror-lease', () => ({ getTradingMirrorFresh: () => true }));
 vi.mock('./activity', () => ({ trackActivity: vi.fn() }));
 vi.mock('./risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: true }) }));
+vi.mock('./close-order-conflict', () => ({ mayHoldCloseQuantity: () => false, checkCloseConflict: vi.fn() }));
 vi.mock('./order-confirm', () => ({ accountConfirmLabel: () => '', requestOrderConfirm: m.confirm }));
 vi.mock('./shioaji', () => ({ placeFuturesOrder: m.place, placeStockOrder: m.place, cancelOrders: vi.fn(), fetchTrades: vi.fn() }));
 

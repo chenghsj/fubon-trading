@@ -87,6 +87,8 @@ function ConfirmModal({ request }: { request: OrderConfirmRequest }) {
                     {request.note && (
                         <span className={styles.note}>{request.note}</span>
                     )}
+                    {request.checkingWarning && <span role="status" className={styles.note}>檢查停損停利條件單中…</span>}
+                    {request.warning && <span role="alert" className={styles.warning}>{request.warning}</span>}
                 </div>
                 <div className={styles.footer}>
                     <Button size="compact" variant="outline"
@@ -98,11 +100,11 @@ function ConfirmModal({ request }: { request: OrderConfirmRequest }) {
                     </Button>
                     <Button size="compact" variant={dir === 'up' ? 'buy' : 'sell'}
                         className={styles.confirmBtn[dir]}
-                        disabled={(!!request.livePriceCode && livePrice === undefined) || !!request.awaitingMode || request.simulation === null || !!request.serverChanged}
-                        title={request.awaitingMode ? '正在確認伺服器模式（模擬／正式），請稍候' : undefined}
+                        disabled={(!!request.livePriceCode && livePrice === undefined) || !!request.awaitingMode || !!request.checkingWarning || request.simulation === null || !!request.serverChanged}
+                        title={request.awaitingMode ? '正在確認伺服器模式（模擬／正式），請稍候' : request.checkingWarning ? '正在檢查停損停利條件單，請稍候' : undefined}
                         onClick={() => resolveOrderConfirm(true)}
                     >
-                        確認{actionText}
+                        {request.warning ? '仍要' : '確認'}{actionText}
                     </Button>
                 </div>
         </TerminalDialog>

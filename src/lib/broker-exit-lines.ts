@@ -4,6 +4,7 @@
 import { onConditionChange } from './condition-change';
 import { createFubonReconciler, createQueryRetry } from './fubon-reconcile';
 import { fetchConditionLines } from './shioaji';
+import { knownServerInfo } from './server-info-store';
 import { getStreamStatus, onStreamEvent, subscribeStatusStore } from './stream';
 import type { Account } from './types/portfolio';
 import { fmtPrice } from './utils/format';
@@ -62,6 +63,9 @@ const READ_TIMEOUT_MS = 20_000;
 
 interface Entry { target: ExitLinesTarget; view: BrokerExitView; listeners: Set<() => void>; running: boolean; dirty: boolean }
 const entries = new Map<string, Entry>();
+
+export const exitLinesEnvironment = (info: { instance_id?: string; mode?: string } | null | undefined) =>
+    JSON.stringify([info?.instance_id, info?.mode]);
 
 export const exitLinesKey = (t: ExitLinesTarget) =>
     JSON.stringify([t.environment, t.account.account_type, t.account.broker_id, t.account.account_id, t.code]);
@@ -153,6 +157,11 @@ export function subscribeExitLines(target: ExitLinesTarget, listener: () => void
 }
 export function getExitLines(target: ExitLinesTarget): BrokerExitView {
     return entries.get(exitLinesKey(target))?.view ?? EMPTY;
+}
+/** 本視窗的圖表目前完整確認過這個帳戶與商品沒有條件單（查詢中、失敗、判讀不全都不算）。 */
+export function knownNoExitLines(account: ExitLinesTarget['account'], code: string): boolean {
+    const view = entries.get(exitLinesKey({ environment: exitLinesEnvironment(knownServerInfo()), account, code }))?.view;
+    return !!view && !view.loading && !incomplete(view) && view.result?.conditions.length === 0 && !view.result.unreadable;
 }
 export function refreshExitLines(target: ExitLinesTarget) {
     const key = exitLinesKey(target), entry = entries.get(key);

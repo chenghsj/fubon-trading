@@ -5,6 +5,7 @@ const m = vi.hoisted(() => ({
     fetch: vi.fn(), events: new Map<string, (raw: string) => void>(), status: 'live', statusListener: () => {},
 }));
 vi.mock('./shioaji', () => ({ fetchConditionLines: m.fetch }));
+vi.mock('./server-info-store', () => ({ knownServerInfo: () => ({ instance_id: 'i', mode: 'live' }) }));
 vi.mock('./stream', () => ({
     onStreamEvent: (name: string, cb: (raw: string) => void) => { m.events.set(name, cb); return () => m.events.delete(name); },
     getStreamStatus: () => m.status,
@@ -12,7 +13,7 @@ vi.mock('./stream', () => ({
 }));
 
 import { announceConditionChange } from './condition-change';
-import { exitLineRow, exitLineTitle, exitLinesSummary, getExitLines, refreshExitLines, subscribeExitLines, type BrokerExitLine, type ExitLinesTarget } from './broker-exit-lines';
+import { exitLineRow, exitLineTitle, exitLinesSummary, getExitLines, knownNoExitLines, refreshExitLines, subscribeExitLines, type BrokerExitLine, type ExitLinesTarget } from './broker-exit-lines';
 
 const target = (code = 'TMFL6', environment = 'live'): ExitLinesTarget => ({ environment, code, account: { account_type: 'F', broker_id: 'B', account_id: '1' } });
 const line = (over: Partial<BrokerExitLine> = {}): BrokerExitLine => ({
@@ -119,4 +120,21 @@ it('line text states direction, quantity, session and doubt', () => {
     expect(exitLineRow(line({ kind: 'take', comparison: '>=', session: 'afterhours', state: 'pending' }), true)).toBe('富邦停利 ≥22,280 賣2口 夜盤 未生效');
     expect(exitLineTitle(line({ unit: '張', kind: 'other', side: null, quantity: null, combined: true, basis: '買進價' }), false)).toBe('富邦條件單 買進價 ≤ 方向不明數量不明 另有條件');
     expect(exitLineTitle(line({ session: null, state: 'unknown', status: '處理中' }), true)).toBe('富邦停損 ≤ 賣2口 盤別不明 待確認（處理中）');
+});
+
+it('only a complete, settled answer counts as known to have none', async () => {
+    const t = target('TMFL6', JSON.stringify(['i', 'live']));
+    const known = () => knownNoExitLines(t.account, 'TMFL6');
+    expect(known()).toBe(false); // 沒有圖表在看
+    m.fetch.mockResolvedValue(result({ conditions: [] }));
+    open(t);
+    expect(known()).toBe(false); // 查詢中
+    await settle();
+    expect(known()).toBe(true);
+    for (const other of [result(), result({ conditions: [], unreadable: 1 }), result({ conditions: [], failed: [{ session: 'regular', message: 'x' }] })]) {
+        m.fetch.mockResolvedValue(other);
+        refreshExitLines(t);
+        await settle();
+        expect(known()).toBe(false);
+    }
 });

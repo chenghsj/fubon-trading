@@ -1,7 +1,7 @@
 // 這張圖要顯示的富邦條件單。不適用（Paper／展示、非富邦、組合單、選擇權…）時回傳 null，不查詢。
 import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { brokerCapabilities } from '../lib/broker-capabilities';
-import { exitLinesKey, getExitLines, refreshExitLines, subscribeExitLines, type BrokerExitView, type ExitLinesTarget } from '../lib/broker-exit-lines';
+import { exitLinesEnvironment, exitLinesKey, getExitLines, refreshExitLines, subscribeExitLines, type BrokerExitView, type ExitLinesTarget } from '../lib/broker-exit-lines';
 import { useServerInfo } from '../lib/server-info-store';
 import type { ContractBase } from '../lib/types/contract';
 import type { Account } from '../lib/types/portfolio';
@@ -20,7 +20,7 @@ export function useBrokerExitLines(contract: ContractBase, account: Account | un
     const wasShown = useRef(false);
     if (info) wasShown.current = caps.brokerExits && caps.brokerWrites;
     const lost = !info && wasShown.current && supported;
-    const environment = JSON.stringify([info?.instance_id, info?.mode]);
+    const environment = exitLinesEnvironment(info);
     const code = contract.target_code || contract.code;
     const [type, broker, id] = [account?.account_type, account?.broker_id, account?.account_id];
     const target = useMemo<ExitLinesTarget | null>(() => applies && type && broker !== undefined && id !== undefined
