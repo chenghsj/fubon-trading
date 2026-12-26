@@ -6,6 +6,7 @@ import re
 import sys
 import tempfile
 import zipfile
+import zlib
 
 from dotenv import dotenv_values
 import httpx
@@ -63,7 +64,7 @@ def newest_certificate(package, current):
                 readable += 1
                 if cert.not_valid_before_utc <= current < cert.not_valid_after_utc:
                     found.append((expiry(cert), name, data))
-    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, OSError):
+    except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, EOFError, OSError):
         raise SandboxCertError("測試包內容無法讀取") from None
     if not found:
         raise SandboxCertError("測試包裡的憑證都不在有效期內，需等富邦更新測試包" if readable
@@ -115,7 +116,8 @@ def install(root=ROOT, package=None, current=None):
     installed = installed_expiry(env_path)
     if installed is not None and installed >= end:
         return f"目前的測試憑證已是最新（{installed:%Y-%m-%d} 到期），沒有變更"
-    folder = root / ".sandbox"
+    # 跟著實際的 .env 放：.env 若連到別的工作目錄，憑證不能留在可能被清掉的這一個
+    folder = env_path.parent / ".sandbox"
     folder.mkdir(mode=0o700, exist_ok=True)
     # 檔名帶 ID：執行中的服務仍用舊 ID，換檔不會讓它拿舊 ID 配新憑證
     target = folder.resolve() / f"{name}.pfx"

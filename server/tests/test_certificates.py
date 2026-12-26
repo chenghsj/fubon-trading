@@ -109,6 +109,17 @@ def test_install_replaces_a_certificate_that_does_not_match_the_id(tmp_path):
     assert '已安裝' in install(tmp_path, package(a=pfx('10000001')), NOW)
 
 
+def test_shared_env_keeps_the_certificate_beside_the_real_file(tmp_path):
+    main, worktree = tmp_path / 'main', tmp_path / 'worktree'
+    main.mkdir()
+    worktree.mkdir()
+    (main / '.env').write_text('FUBON_MODE=paper\n')
+    (worktree / '.env').symlink_to(main / '.env')
+    install(worktree, package(a=pfx('10000001')), NOW)
+    assert (worktree / '.env').is_symlink() and not (worktree / '.sandbox').exists()
+    assert dotenv_values(main / '.env')['FUBON_TEST_CERT_PATH'] == str((main / '.sandbox' / '10000001.pfx').resolve())
+
+
 @pytest.mark.parametrize('data,message', [
     (b'not a zip', '無法讀取'),
     (package(), '找不到'),
