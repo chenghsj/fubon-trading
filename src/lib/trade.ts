@@ -19,6 +19,7 @@ import { classifyOrderError, orderNotSent, type OrderErrorKind } from './order-o
 import { fmtPrice } from './utils/format';
 import { checkOrderAllowed, getRiskSettings } from './risk';
 import { clickNoConfirmActive, withClickLock } from './click-no-confirm';
+import { checkCloseConflict, mayHoldCloseQuantity } from './close-order-conflict';
 import {
     cancelOrders,
     fetchTrades,
@@ -386,12 +387,18 @@ async function runSubmission(
             throw mutationNotStartedError(e instanceof Error ? e.message : String(e));
         }
     }
-    const confirmShown = orderNeedsConfirmation(source);
+    // 會掛著的平倉單可能讓已設定的富邦停損停利觸發時被拒：在確認視窗提醒。
+    // 免確認的來源先查，有提醒（或查不到）才改開確認視窗
+    const asks = orderNeedsConfirmation(source);
+    const conflict = source === 'ticket' || source === 'point'
+        ? closeConflictWarning(contract, action, prepared, { ocType: opts.ocType, orderCond, daytradeShort, odd, trustChart: !asks })
+        : null;
+    const confirmShown = asks || !!(await conflict);
     if (confirmShown) {
         // 開始時模式未知（冷啟動）：在按下確認的當下，以確認視窗顯示的模式為準
         const approved = await requestOrderConfirm(
             confirmPayload(contract, action, prepared, opts, credit, odd),
-            { serverMode: sameServerMode },
+            { serverMode: sameServerMode, ...(conflict ? { warning: conflict } : {}) },
         );
         if (!approved) throw new OrderConfirmCancelled();
     }
@@ -481,6 +488,29 @@ async function runSubmission(
         }
     }
     return results;
+}
+
+/** 依帳戶合計這批會掛著的平倉數量，查是否影響富邦停損停利；不適用時回傳 null（不查詢）。 */
+function closeConflictWarning(
+    contract: ContractBase,
+    action: Action,
+    prepared: readonly PreparedLeg[],
+    o: { ocType?: FuturesOCType; orderCond?: StockOrderCond; daytradeShort: boolean; odd: boolean; trustChart: boolean },
+): Promise<string | null> | null {
+    const futures = isFuturesContract(contract);
+    const byAccount = new Map<string, { account: Account; quantity: number }>();
+    for (const p of prepared) {
+        if (!mayHoldCloseQuantity(contract, { action, priceType: p.priceType, orderType: p.orderType, ...o })) continue;
+        const key = `${p.account.broker_id}:${p.account.account_id}`;
+        const entry = byAccount.get(key) ?? { account: p.account, quantity: 0 };
+        entry.quantity += futures || o.odd ? p.leg.quantity : p.leg.quantity * 1000;
+        byAccount.set(key, entry);
+    }
+    if (!byAccount.size) return null;
+    const symbol = contract.target_code || contract.code;
+    return Promise.all([...byAccount.values()].map(e => checkCloseConflict(e.account,
+        { market: futures ? 'F' : 'S', symbol, side: action, quantity: e.quantity }, { trustChart: o.trustChart }),
+    )).then(texts => [...new Set(texts.filter(Boolean))].join('\n') || null);
 }
 
 function confirmPayload(

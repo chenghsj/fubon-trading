@@ -106,6 +106,14 @@ export const note = style({
     color: vars.color.mutedForeground,
 });
 
+export const warning = style({
+    fontSize: '0.75rem',
+    fontWeight: 600,
+    lineHeight: 1.5,
+    whiteSpace: 'pre-line',
+    color: vars.color.danger,
+});
+
 export const footer = style({
     display: 'flex',
     gap: '8px',
