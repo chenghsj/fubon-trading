@@ -569,7 +569,7 @@ export const BLOCK_META: Record<
     },
     conditional: {
         label: '條件單管理',
-        description: '觸價單、二擇一、括號單集中查看、修改、暫停與取消',
+        description: '集中查看、建立與取消條件單（停損、停利、觸價）',
         category: 'trading',
         pinnable: false,
         singleton: true,
@@ -1262,6 +1262,20 @@ function mergeRetiredAccountPanels(w: Workspace): Workspace {
 }
 
 /**
+ * 舊的「富邦智慧條件單」併入「條件單管理」（只能有一個）：留第一個，位置與大小不變。
+ * 版面原本就有「條件單管理」時拿掉那一格：併入前它在富邦上只顯示未支援。
+ */
+function mergeRetiredConditionPanels(w: Workspace): Workspace {
+    const kept = w.blocks.find((b) => b.type === 'fuboncondition');
+    if (!kept) return w;
+    const blocks = w.blocks
+        .filter((b) => b === kept || (b.type !== 'fuboncondition' && b.type !== 'conditional'))
+        .map((b): Block => (b === kept ? { ...b, type: 'conditional' } : b));
+    const ids = new Set(blocks.map((b) => b.id));
+    return { ...w, blocks, layout: w.layout.filter((l) => ids.has(l.i)) };
+}
+
+/**
  * 讀入邊界的唯一關卡：較新版本存的版面可能含這版不認得的面板類型
  * （BLOCK_META 查不到 → 渲染時整個 App 崩潰）。未知類型的面板連同
  * 對應的 layout 格子移到 `unsupported`，不渲染但跟著存檔原樣保留；
@@ -1269,7 +1283,7 @@ function mergeRetiredAccountPanels(w: Workspace): Workspace {
  * 已知類型完全不動；沒有未知面板時回傳原物件。
  */
 export function sanitizeWorkspace(input: Workspace): Workspace {
-    const w = mergeRetiredAccountPanels(input);
+    const w = mergeRetiredConditionPanels(mergeRetiredAccountPanels(input));
     const carried = w.unsupported;
     const unknownIds = new Set(
         w.blocks.filter((b) => !isKnownBlockType(b.type)).map((b) => b.id),

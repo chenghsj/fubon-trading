@@ -151,7 +151,7 @@ function BrokerExitRows({ view, futures, refresh }: ChartExitLines) {
             {lines.slice(0, MAX_EXIT_ROWS).map(line => (
                 <div key={line.id} className={styles.exitRow[line.state === 'unknown' ? 'unknown' : 'normal']}>{exitLineRow(line, futures)}</div>
             ))}
-            {lines.length > MAX_EXIT_ROWS && <div className={styles.exitRow.normal}>另有 {lines.length - MAX_EXIT_ROWS} 條，見圖線或「富邦智慧條件單」面板</div>}
+            {lines.length > MAX_EXIT_ROWS && <div className={styles.exitRow.normal}>另有 {lines.length - MAX_EXIT_ROWS} 條，見圖線或「條件單管理」面板</div>}
         </>
     );
 }

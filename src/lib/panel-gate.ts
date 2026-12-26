@@ -4,8 +4,8 @@
 //
 // 面板庫「能不能加入」只看券商能力（broker-capabilities 的 panelUnavailable），
 // 不在這裡。
-import { panelUnavailable, type CapabilityInfo } from './broker-capabilities';
-import { isFubonApiPanel } from './fubon-api-panels';
+import { nativePanelType, panelUnavailable, type CapabilityInfo } from './broker-capabilities';
+import type { FubonApiPanelType } from './fubon-api-panels';
 import { quickOrderBlockMessage } from './quick-order-support';
 import type { BlockType } from './workspace';
 import type { SecurityType } from './types/contract';
@@ -14,7 +14,7 @@ export type PanelGate =
     /** 服務功能還沒讀到 */
     | { kind: 'loading' }
     /** 富邦原生 API 面板：由它自己顯示可用狀態 */
-    | { kind: 'fubonApi' }
+    | { kind: 'fubonApi'; panel: FubonApiPanelType }
     /** 券商／模式不支援 */
     | { kind: 'unavailable'; message: string }
     /** 指數商品沒有這種資料或不可下單 */
@@ -54,7 +54,8 @@ export function comboBlockMessage(type: BlockType): string | null {
  */
 export function panelGate(type: BlockType, info: CapabilityInfo | null | undefined, contract: GateContract): PanelGate | null {
     if (!info) return { kind: 'loading' };
-    if (isFubonApiPanel(type)) return { kind: 'fubonApi' };
+    const native = nativePanelType(type, info);
+    if (native) return { kind: 'fubonApi', panel: native };
     const unavailable = panelUnavailable(type, info, contract);
     if (unavailable) return { kind: 'unavailable', message: unavailable };
     const index = contract?.security_type === 'IND' ? indexBlockMessage(type) : null;

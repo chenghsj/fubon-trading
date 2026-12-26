@@ -61,7 +61,7 @@ describe('closePosition', () => {
     it('refuses while a broker 條件單 on the product may still fire, or cannot be confirmed (Fubon)', async () => {
         const live = ports({ conditions: [{ guid: 'G1', status: '條件比對中' }] });
         const out = await closePosition(fut(2), 'reverse', {}, live);
-        expect(out).toMatchObject({ kind: 'refused', reason: expect.stringContaining('富邦智慧條件單') });
+        expect(out).toMatchObject({ kind: 'refused', reason: expect.stringContaining('條件單管理') });
         expect((out as { reason: string }).reason).toContain('條件比對中');
         expect(live.brokerConditions).toHaveBeenCalledWith(futAcct, ['TXFR1', 'TXFJ6']);
         // nothing ended, nothing sent

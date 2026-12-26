@@ -452,7 +452,7 @@ export function OrderSettingsPanel({
                 <div className={styles.row}>
                     <span className={styles.label}>免確認</span>
                     <div className={styles.seg} role='group' aria-label='停損停利免確認'
-                        title='開啟後，Sandbox 與正式模式點價即送出市價條件單，期限用下方的設定。所有圖表共用；取消請到「富邦智慧條件單」面板'>
+                        title='開啟後，Sandbox 與正式模式點價即送出市價條件單，期限用下方的設定。所有圖表共用；取消請到「條件單管理」面板'>
                         {([[true, '開'], [false, '關']] as const).map(([on, text]) => (
                             <Button size="compact" variant="outline" key={text} type='button' className={styles.segBtn[layout.exitNoConfirm!.on === on ? 'on' : 'off']}
                                 aria-pressed={layout.exitNoConfirm!.on === on}

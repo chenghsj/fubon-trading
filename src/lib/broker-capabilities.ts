@@ -4,7 +4,7 @@
 // 呼叫端自己傳入 knownServerInfo() 或 useServerInfo() 的結果。
 import type { ServerInfo } from './shioaji';
 import type { BlockType } from './workspace';
-import { isFubonApiPanel } from './fubon-api-panels';
+import { FUBON_API_PANELS, isFubonApiPanel, type FubonApiPanelType } from './fubon-api-panels';
 
 export type TradingMode = NonNullable<ServerInfo['mode']>;
 /** 只用到 /info 的這些欄位；測試可直接給部分物件。mode 放寬成 string（costs.ts 的呼叫端型別）。 */
@@ -113,7 +113,6 @@ const unavailable: Partial<Record<BlockType, string>> = {
     warrants: '尚未轉接完整權證清單與標的篩選',
     combo: '尚未轉接複式單解析與原子委託',
     combolist: '尚未轉接組合商品清單與報價',
-    conditional: '尚未支援富邦觸價單與成交後自動停損停利',
     oddspread: '尚未支援零股即時行情與兩腳自動執行',
     heatmap: '尚未轉接完整指數成分與貢獻資料',
     chainmap: '尚未轉接產業鏈所需的即時分 K 資金流',
@@ -139,6 +138,15 @@ const limitations: Partial<Record<BlockType, string>> = {
 const OPTION_TRADING_PANELS = new Set<BlockType>(['ticket', 'flash', 'grid']);
 
 /**
+ * 由券商原生面板顯示的類型。「條件單管理」在富邦列的是券商端條件單（App 內的
+ * 觸價引擎停用），其他券商才是 App 自己盯價的觸價單與括號單。
+ */
+export function nativePanelType(type: BlockType, info: CapabilityInfo | null | undefined): FubonApiPanelType | undefined {
+    if (type === 'conditional') return info?.broker === 'fubon' ? 'fuboncondition' : undefined;
+    return isFubonApiPanel(type) ? type : undefined;
+}
+
+/**
  * 面板在這個服務上不能用的原因；undefined = 可用。
  * 給 contract 時另外檢查「富邦選擇權交易級距尚未完成」：下單類面板對選擇權只能唯讀。
  */
@@ -146,8 +154,9 @@ export function panelUnavailable(
     type: BlockType, info: CapabilityInfo | null | undefined,
     contract?: { security_type?: string | null } | null,
 ): string | undefined {
-    if (isFubonApiPanel(type) && info?.broker !== 'fubon') return '此功能需要富邦 API 服務';
-    if (isFubonApiPanel(type) && info?.native_panel_api !== 1) return '後端尚未更新至原生面板 API 版本';
+    const native = nativePanelType(type, info);
+    if (native && info?.broker !== 'fubon') return '此功能需要富邦 API 服務';
+    if (native && info?.native_panel_api !== 1) return '後端尚未更新至原生面板 API 版本';
     if (info?.broker !== 'fubon') return undefined;
     if (type === 'chips' && info.native_panel_api !== 1) return '籌碼查詢需要新版富邦原生面板 API';
     if (type === 'pnl' && info.mode !== 'paper' && info.mode !== 'demo') {
@@ -162,7 +171,9 @@ export function panelUnavailable(
 }
 
 export function panelLimitation(type: BlockType, info: CapabilityInfo | null | undefined): string | undefined {
-    if (isFubonApiPanel(type)) return type==='fuboncondition'||type==='fubonadvanced'
+    const native = nativePanelType(type, info);
+    if (native === 'fuboncondition') return `${FUBON_API_PANELS.fuboncondition.description}；Paper 不送出券商委託`;
+    if (native) return native === 'fubonadvanced'
         ? '原生查詢與草稿檢核；Paper 不送出券商委託'
         : '富邦原生 API 資料查詢';
     if (info?.broker !== 'fubon') return undefined;

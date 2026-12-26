@@ -1,4 +1,4 @@
-// 「富邦智慧條件單」的第一頁：期貨日夜盤與股票的條件單一次列出，逐列取消。
+// 「條件單管理」的第一頁：期貨日夜盤與股票的條件單一次列出，逐列取消。
 import { useEffect, useState, type ReactNode } from 'react';
 import { RefreshCw, TriangleAlert } from 'lucide-react';
 import { Button } from './ui/button';

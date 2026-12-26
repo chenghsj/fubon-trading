@@ -2,7 +2,7 @@
 export const FUBON_API_PANELS = {
     fuboncredit: { label: '資券與當沖配額', description: '融資、融券額度與個股當沖資格' },
     fubonaccount: { label: '券商交割與損益', description: '交割明細、已實現損益、期權平倉／配對損益與權益持倉' },
-    fuboncondition: { label: '富邦智慧條件單', description: '查看與取消現有條件單，建立觸發條件、停損停利與移動鎖利' },
+    fuboncondition: { label: '條件單管理', description: '查看與取消富邦條件單，建立觸發條件、停損停利與移動鎖利' },
     fubonownership: { label: '法人與股權分布', description: '三大法人、董監、ETF 持股與集保分布' },
     fuboncorporate: { label: '股務行事曆', description: '除權息與資本變動的日期檢視' },
     fubontechnical: { label: '富邦指標與統計', description: '官方 SMA、RSI、MACD、KDJ 與布林通道' },
@@ -21,7 +21,8 @@ function meta(type: FubonApiPanelType) {
 }
 export const FUBON_API_BLOCK_META = {
     fuboncredit: meta('fuboncredit'), fubonaccount: { ...meta('fubonaccount'), retired: true as const },
-    fuboncondition: meta('fuboncondition'), fubonownership: meta('fubonownership'),
+    // 入口是「條件單管理」（conditional）；這個類型只留給舊版面讀入時換掉
+    fuboncondition: { ...meta('fuboncondition'), retired: true as const }, fubonownership: meta('fubonownership'),
     fuboncorporate: meta('fuboncorporate'), fubontechnical: meta('fubontechnical'),
     fubonhistory: meta('fubonhistory'), fubonindices: meta('fubonindices'),
     fubonadvanced: meta('fubonadvanced'),

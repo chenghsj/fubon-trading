@@ -87,6 +87,9 @@ describe('panelUnavailable', () => {
         ['Shioaji 原生面板需要富邦', ['fuboncredit', { simulation: true }], '此功能需要富邦 API 服務'],
         ['富邦原生面板缺旗標', ['fuboncredit', { ...FUBON, mode: 'paper' }], '後端尚未更新至原生面板 API 版本'],
         ['富邦原生面板有旗標', ['fuboncredit', { ...FUBON, mode: 'paper', native_panel_api: 1 }], undefined],
+        ['富邦條件單管理有旗標', ['conditional', { ...FUBON, mode: 'live', native_panel_api: 1 }], undefined],
+        ['富邦條件單管理缺旗標', ['conditional', { ...FUBON, mode: 'live' }], '後端尚未更新至原生面板 API 版本'],
+        ['Shioaji 條件單管理', ['conditional', { simulation: true }], undefined],
         ['富邦籌碼缺旗標', ['chips', { ...FUBON, mode: 'paper' }], /籌碼查詢需要/],
         ['富邦籌碼有旗標', ['chips', { ...FUBON, mode: 'paper', native_panel_api: 1 }], undefined],
         ['富邦 paper 損益', ['pnl', { ...FUBON, mode: 'paper' }], undefined],
@@ -114,6 +117,8 @@ describe('panelLimitation', () => {
     it('Shioaji 沒有限制說明，富邦有', () => {
         expect(panelLimitation('tape', { simulation: true })).toBeUndefined();
         expect(panelLimitation('tape', { ...FUBON, mode: 'paper' })).toMatch(/逐筆/);
-        expect(panelLimitation('fuboncondition', undefined)).toMatch(/草稿檢核/);
+        expect(panelLimitation('fubonadvanced', undefined)).toMatch(/草稿檢核/);
+        expect(panelLimitation('conditional', { ...FUBON, mode: 'live' })).toMatch(/富邦條件單.*Paper 不送出/);
+        expect(panelLimitation('conditional', { simulation: true })).toBeUndefined();
     });
 });

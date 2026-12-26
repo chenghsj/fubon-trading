@@ -54,7 +54,6 @@ import { PanelErrorBoundary } from './components/panel-error-boundary';
 import { PanelLibrary } from './components/panel-library';
 import { panelUnavailable } from './lib/broker-capabilities';
 import { knownServerInfo, useServerInfo } from './lib/server-info-store';
-import { isFubonApiPanel } from './lib/fubon-api-panels';
 import { FubonApiPanel } from './components/fubon-api-panel';
 import * as libraryStyles from './components/panel-library.css';
 import * as panel from './components/panel.css';
@@ -631,7 +630,7 @@ function PanelGateView({ type, gate }: { type: BlockType; gate: PanelGate }) {
         case 'loading':
             return <div className={styles.blockPlaceholder}>讀取服務功能…</div>;
         case 'fubonApi':
-            return isFubonApiPanel(type) ? <FubonApiPanel key={type} type={type} /> : null;
+            return <FubonApiPanel key={gate.panel} type={gate.panel} />;
         case 'unavailable':
             return <div className={styles.blockPlaceholder} data-panel-unavailable={type} role='status'>
                 未支援：{gate.message}

@@ -15,7 +15,7 @@ const temporary = await mkdtemp(path.join(tmpdir(), 'fubon-panel-apis-'));
 const artifacts = process.env.PANEL_API_ARTIFACT_DIR || path.join(temporary, 'artifacts');
 const launch = randomBytes(32).toString('base64url');
 const children = [], results = [], pageErrors = [], blocked = [], mutations = [], watchlistMutations = [], responses = [], apiRequests = [], sourceErrors = [];
-const unavailableTypes = ['chips', 'warrants', 'combo', 'combolist', 'conditional', 'oddspread',
+const unavailableTypes = ['chips', 'warrants', 'combo', 'combolist', 'oddspread',
     'heatmap', 'chainmap', 'holdingmap', 'pulse', 'signals', 'assistant', 'optchain'];
 const newPanelTypes = ['fuboncredit', 'fuboncondition', 'fubonownership', 'fuboncorporate',
     'fubontechnical', 'fubonhistory', 'fubonindices', 'fubonadvanced'];
@@ -282,7 +282,7 @@ async function newFunctionPanelChecks() {
     }, newPanelTypes);
     const ids = [];
     for (const { type, label } of metadata) {
-        const id = await addPanel(label, type); ids.push(id);
+        const id = await addPanel(label, type === 'fuboncondition' ? 'conditional' : type); ids.push(id);
         await expect(panel(id).locator(`[data-api-panel="${type}"]`)).toBeVisible();
     }
     // Retain only the new panels in the temporary workspace so the supported
