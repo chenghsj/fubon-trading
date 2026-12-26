@@ -125,6 +125,7 @@ it('line text states direction, quantity, session and doubt', () => {
 it('only a complete, settled answer counts as known to have none', async () => {
     const t = target('TMFL6', JSON.stringify(['i', 'live']));
     const known = () => knownNoExitLines(t.account, 'TMFL6');
+    vi.setSystemTime(Date.now() + 86_400_000); // 前面測試的條件單異動已過
     expect(known()).toBe(false); // 沒有圖表在看
     m.fetch.mockResolvedValue(result({ conditions: [] }));
     open(t);
@@ -137,4 +138,23 @@ it('only a complete, settled answer counts as known to have none', async () => {
         await settle();
         expect(known()).toBe(false);
     }
+});
+
+it('right after a condition is sent, an earlier or too early "none" is not trusted', async () => {
+    const t = target('TMFL6', JSON.stringify(['i', 'live']));
+    const known = () => knownNoExitLines(t.account, 'TMFL6');
+    m.fetch.mockResolvedValue(result({ conditions: [] }));
+    vi.setSystemTime(Date.now() + 2 * 86_400_000); // 前面測試的條件單異動已過
+    open(t);
+    await settle();
+    expect(known()).toBe(true);
+    announceConditionChange();
+    expect(known()).toBe(false);
+    await settle(1000); // 第一次重查，富邦可能還沒列出
+    expect(m.fetch).toHaveBeenCalledTimes(2);
+    expect(known()).toBe(false);
+    await settle(20_000);
+    expect(known()).toBe(true);
+    await settle(60_000); // 手機可能已設定條件單，這裡不會收到通知
+    expect(known()).toBe(false);
 });

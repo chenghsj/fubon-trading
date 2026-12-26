@@ -63,6 +63,9 @@ const READ_TIMEOUT_MS = 20_000;
 
 interface Entry { target: ExitLinesTarget; view: BrokerExitView; listeners: Set<() => void>; running: boolean; dirty: boolean }
 const entries = new Map<string, Entry>();
+/** 最近一次送出或取消條件單的時間（含其他視窗） */
+let changedAt = 0;
+onConditionChange(() => { changedAt = Date.now(); });
 
 export const exitLinesEnvironment = (info: { instance_id?: string; mode?: string } | null | undefined) =>
     JSON.stringify([info?.instance_id, info?.mode]);
@@ -158,10 +161,13 @@ export function subscribeExitLines(target: ExitLinesTarget, listener: () => void
 export function getExitLines(target: ExitLinesTarget): BrokerExitView {
     return entries.get(exitLinesKey(target))?.view ?? EMPTY;
 }
-/** 本視窗的圖表目前完整確認過這個帳戶與商品沒有條件單（查詢中、失敗、判讀不全都不算）。 */
+/** 本視窗的圖表一分鐘內完整確認過這個帳戶與商品沒有條件單（查詢中、失敗、判讀不全都不算）。
+ *  剛送出條件單時富邦可能晚一點才列出，要等補查之後的結果才算；
+ *  手機設定的條件單不會通知這裡，所以太舊的結果也不算。 */
 export function knownNoExitLines(account: ExitLinesTarget['account'], code: string): boolean {
     const view = entries.get(exitLinesKey({ environment: exitLinesEnvironment(knownServerInfo()), account, code }))?.view;
-    return !!view && !view.loading && !incomplete(view) && view.result?.conditions.length === 0 && !view.result.unreadable;
+    return !!view && !view.loading && view.at !== null && view.at >= changedAt + FOLLOW_UP_MS
+        && Date.now() - view.at <= FOCUS_STALE_MS && !incomplete(view) && view.result?.conditions.length === 0 && !view.result.unreadable;
 }
 export function refreshExitLines(target: ExitLinesTarget) {
     const key = exitLinesKey(target), entry = entries.get(key);
