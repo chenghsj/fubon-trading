@@ -235,10 +235,27 @@ it('進階查詢保留單號與歷史查詢，夜盤單號取消帶夜盤', asyn
     await waitFor(() => expect(mocks.submit.mock.calls[0]![0]).toMatchObject({ guid: 'ABC-1', session: 'afterhours' }));
 });
 
-it('原本的建立分頁都還在', async () => {
+it('建立頁預設期貨、可改選股票，不另設期貨分頁', async () => {
     await show();
     const nav = screen.getByRole('navigation', { name: '條件單管理功能' });
-    expect(within(nav).getAllByRole('button').map(button => button.textContent)).toEqual(['我的條件單', '單一／多條件', '停損停利', '移動鎖利', '期貨條件單']);
-    fireEvent.click(within(nav).getByRole('button', { name: '期貨條件單' }));
-    expect(screen.getByRole('button', { name: '核對券商送出內容' })).toBeTruthy();
+    expect(within(nav).getAllByRole('button').map(button => button.textContent)).toEqual(['我的條件單', '單一／多條件', '停損停利', '移動鎖利']);
+    for (const name of ['單一／多條件', '停損停利', '移動鎖利']) {
+        fireEvent.click(within(nav).getByRole('button', { name }));
+        expect(screen.getByLabelText('條件商品')).toHaveProperty('value', 'F');
+        expect(screen.getByLabelText('具體月份契約')).toHaveProperty('placeholder', '例如 TMFK6');
+        expect(screen.getByLabelText('口數')).toHaveProperty('value', '1');
+    }
+    fireEvent.click(within(nav).getByRole('button', { name: '單一／多條件' }));
+    fireEvent.change(await screen.findByLabelText('具體月份契約'), { target: { value: 'tmfa7' } });
+    await waitFor(() => expect(screen.getByLabelText('券商查詢帳戶')).toHaveProperty('value', '0'));
+    fireEvent.change(screen.getByLabelText('委託價格'), { target: { value: '20000' } });
+    fireEvent.change(screen.getByLabelText('門檻'), { target: { value: '20010' } });
+    fireEvent.click(screen.getByRole('button', { name: '核對券商送出內容' }));
+    const review = screen.getByRole('region', { name: '券商送出前核對' }).textContent!;
+    for (const text of ['condition_create', '"account_type": "F"', 'TMFA7', '"session": "regular"', '"order_type": "New"']) expect(review).toContain(text);
+
+    fireEvent.change(screen.getByLabelText('條件商品'), { target: { value: 'S' } });
+    expect(screen.getByLabelText('股票代號')).toHaveProperty('value', '2330');
+    expect(screen.queryByLabelText('盤別')).toBeNull();
+    expect(screen.queryByRole('region', { name: '券商送出前核對' })).toBeNull();
 });

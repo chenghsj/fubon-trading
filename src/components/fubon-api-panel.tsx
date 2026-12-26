@@ -47,7 +47,6 @@ const views: Record<FubonApiPanelType, View[]> = {
         { title: '單一／多條件', path: 'smart-condition/library/python/MultiCondition/', fields: [account, stock, { label: '條件模式', options: ['多條件（原生規則待核對）'] }, { label: '有效日期', type: 'date' }], columns: ['條件單號', '商品', '觸發條件', '有效期間', '狀態'], note: '此為券商條件單草稿；尚未建立、啟用任何自動保護。', action: '建立條件單' },
         { title: '停損停利', path: 'smart-condition/library/python/SingleConditionTPSL/', fields: [account, stock, { label: '停損觸發價', type: 'number' }, { label: '停利觸發價', type: 'number' }], columns: ['條件單號', '商品', '停損價', '停利價', '委託狀態'], note: '觸發與委託執行為不同階段；未送出前沒有停損停利保護。', action: '送出停損停利' },
         { title: '移動鎖利', path: 'smart-condition/library/python/trailprofit/TrailOrder/', fields: [account, stock, { label: '啟動價', type: 'number' }, { label: '回撤價差', type: 'number' }], columns: ['條件單號', '商品', '啟動價', '回撤設定', '追蹤狀態'], note: '先編輯並檢核草稿；送出後須查詢券商實際生效狀態。', action: '建立移動鎖利' },
-        { title: '期貨條件單', path: 'smart-condition-future/introduction/', fields: [account, { label: '具體月份契約', placeholder: '例如 TMFK6' }, { label: '觸發價', type: 'number' }, { label: '有效日期', type: 'date' }], columns: ['條件單號', '契約', '方向', '觸發價', '狀態'], note: '期貨條件單與證券條件單各自管理；本版未接受或代簽券商使用同意書。', action: '建立期貨條件單' },
     ],
     fubonownership: [
         { title: '三大法人', path: 'market-data/http-api/ownership/institutional-trades/', fields: [stock, ...range], metrics: ['外資買賣超（股）', '投信買賣超（股）', '自營商買賣超（股）'], columns: ['日期', '法人別', '買進股數', '賣出股數', '買賣超股數'], note: '保留官方股數單位；未回傳資料不會顯示為零。' },
@@ -85,7 +84,7 @@ const views: Record<FubonApiPanelType, View[]> = {
 
 const operations: Record<FubonApiPanelType,string[]> = {
  fuboncredit:['credit_margin','credit_daytrade'],fubonaccount:['settlements','realized','close_records','maintenance','futopt_matched_pnl','broker_equity','broker_positions','filled_history','broker_positions','filled_history','today_orders','today_orders'],
- fuboncondition:['conditions','conditions','trails','conditions'],fubonownership:['institutional','director','etf','tdcc'],
+ fuboncondition:['conditions','conditions','trails'],fubonownership:['institutional','director','etf','tdcc'],
  fuboncorporate:['dividends','capital','listings'],fubontechnical:['sma','rsi','macd','kdj','bb','stats'],
  fubonhistory:['daily','option_candles'],fubonindices:['indices','index_quote'],fubonadvanced:['order_history','batch_lists','order_history'],
 };
@@ -239,13 +238,13 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  const info=useServerInfo(),caps=brokerCapabilities(info),op=operations[type][tab]!;
  const cost=useTradeReviewCost(),costed=op==='futopt_matched_pnl';
  const priv=usePrivacyMode(),money=usePrivacyMoney();
- const action=type==='fuboncondition'?['condition_create','condition_tpsl','trail_create','condition_create'][tab]:type==='fubonadvanced'&&tab<2?['dualleg_place','batch_place'][tab]:undefined;
- const kind=type==='fuboncredit'?'S':type==='fubonaccount'?accountKinds[tab]:type==='fuboncondition'?(tab===3?'F':conditionMarket):type==='fubonadvanced'?(tab===0?'F':tab===1?'S':'any'):undefined;
+ const action=type==='fuboncondition'?['condition_create','condition_tpsl','trail_create'][tab]:type==='fubonadvanced'&&tab<2?['dualleg_place','batch_place'][tab]:undefined;
+ const kind=type==='fuboncredit'?'S':type==='fubonaccount'?accountKinds[tab]:type==='fuboncondition'?conditionMarket:type==='fubonadvanced'?(tab===0?'F':tab===1?'S':'any'):undefined;
  let fields=view.fields.filter(field=>field.label!=='券商帳戶'&&fieldKeys[field.label]);
  if(type==='fuboncorporate'&&tab<2)fields=[...fields,...range];
  if(op==='option_candles')fields=[...fields,{label:'盤別',options:['日盤','夜盤']},{label:'K 線週期',options:['日 K','週 K','月 K','1 分 K','5 分 K','15 分 K','60 分 K']}];
  if(type==='fuboncondition')fields=[...fields,{label:'有效開始日',type:'date'},{label:'買賣方向',options:['買進','賣出']},{label:kind==='F'?'口數':'股數',type:'number'},...(tab!==2?[{label:'委託價格',type:'number'}] satisfies Field[]:[]),...(kind==='F'?[{label:'盤別',options:tab===2?['日盤']:['日盤','夜盤']},{label:'倉別',options:['新倉','平倉']}] satisfies Field[]:[]),...(tab===2?[{label:'追蹤方向',options:['向下回撤','向上回升']},{label:'加減檔數',type:'number'}] satisfies Field[]:[])];
- if(type==='fuboncondition'&&kind==='F')fields=fields.map(field=>field.label==='股票代號'?{...field,label:'具體月份契約'}:field);
+ if(type==='fuboncondition'&&kind==='F')fields=fields.map(field=>field.label==='股票代號'?{...field,label:'具體月份契約',placeholder:'例如 TMFK6'}:field);
  if(type==='fuboncondition'&&!fields.some(field=>fieldKeys[field.label]==='end'))fields=[...fields,{label:'有效日期',type:'date'}];
  const [values,setValues]=useState<Record<string,string>>(()=>Object.fromEntries(fields.map(field=>{
   const key=fieldKeys[field.label]!;
@@ -323,7 +322,7 @@ function NativeView({type,tab,view,indexCode,onIndex,conditionMarket,initialSymb
  <div className={s.actions}><Button size='sm' variant='outline' disabled={loading||sending||caps.syntheticData||!info?.connected} title={caps.syntheticData?'展示模式無券商資料，請先連接 Paper 行情':undefined} onClick={()=>void query()}>{loading?'查詢中…':action?'查詢券商紀錄':'查詢資料'}</Button>
  {op==='index_quote'&&<Button size='sm' variant={live?'secondary':'outline'} disabled={!symbol} onClick={()=>{setError('');setLiveData(null);setLive(!live);}}>{live?'停止訂閱':'訂閱指數'}</Button>}
  {action&&<><Button size='sm' variant='outline' disabled={sending} onClick={()=>void validate()}>檢核草稿</Button><Button size='sm' disabled={!canWrite||sending} title={canWrite?'先核對再送出':'Paper／展示模式不送券商'} onClick={()=>prepare()}>核對券商送出內容</Button></>}
- <a className={s.muted} href={base+view.path} target='_blank' rel='noreferrer'>官方文件 <ExternalLink size={11} style={{display:'inline'}}/></a></div>
+ <a className={s.muted} href={base+(type==='fuboncondition'&&kind==='F'?'smart-condition-future/introduction/':view.path)} target='_blank' rel='noreferrer'>官方文件 <ExternalLink size={11} style={{display:'inline'}}/></a></div>
  {type==='fubonadvanced'&&tab===1&&<div className={s.actions}><QueryField field={{label:'批次序號'}} value={values.batch_id??''} onChange={value=>change('batch_id',value)}/><Button size='compact' variant='outline' onClick={()=>void query('batch_detail')}>查詢批次執行明細</Button></div>}
  {review&&<section className={s.notice} aria-label='券商送出前核對'><div><strong>{info?.mode==='sandbox'?'官方 Sandbox 測試請求':'正式券商請求'} · 最後核對</strong><p>{selected?`${selected.account_type==='S'?'證券':'期權'} ${maskAccountId(selected.broker_id,priv)}-${maskAccountId(selected.account_id,priv)}`:''} · 請核對商品、股／口數、價格與有效期間。</p><pre style={{whiteSpace:'pre-wrap'}}>{JSON.stringify(nativeDisplay(review,'',priv,money,true),null,2)}</pre><Button size='sm' variant='destructive' disabled={sending||!canWrite} onClick={()=>void send()}>確認送出至券商</Button><Button size='sm' variant='ghost' onClick={()=>setReview(null)}>返回編輯</Button></div></section>}
  {sending&&<div role='status'>等待券商回覆，請勿重複送出…</div>}{error&&<div role='alert'>{money&&kind?'查詢或送出失敗；券商原始訊息已依遮金額設定隱藏。':revealText(error,{priv,privMoney:money,accountIds:accounts.flatMap(row=>[row.account_id,row.broker_id])})}</div>}{notice&&<div role='status'>{notice}</div>}
@@ -386,8 +385,8 @@ export function FubonAccountQuery({tab,shared,onShared}:{tab:number}&SharedProps
 // 條件單面板的第一頁是現有條件單，不屬於 views 的查詢／草稿頁
 const CONDITION_LIST_TAB=-1;
 export function FubonApiPanel({type,initialSymbol}:{type:FubonApiPanelType;initialSymbol?:string}){
- const info=useServerInfo(),[tab,setTab]=useState(type==='fuboncondition'?CONDITION_LIST_TAB:0),[indexCode,setIndexCode]=useState(''),[conditionMarket,setConditionMarket]=useState<'S'|'F'>('S'),tabs=views[type],view=tabs[tab]??tabs[0]!;
+ const info=useServerInfo(),[tab,setTab]=useState(type==='fuboncondition'?CONDITION_LIST_TAB:0),[indexCode,setIndexCode]=useState(''),[conditionMarket,setConditionMarket]=useState<'S'|'F'>('F'),tabs=views[type],view=tabs[tab]??tabs[0]!;
  if(!brokerCapabilities(info).nativePanels)return <div className={s.root} role='status'>原生面板需要新版富邦 API 服務，請先更新服務後重新連線。</div>;
  const groups=tabGroups[type],tabButton=(index:number,label:string)=><Button key={index} size='compact' variant={tab===index?'secondary':'ghost'} aria-pressed={tab===index} onClick={()=>setTab(index)}>{label}</Button>;
- return <div className={s.root} data-api-panel={type}><nav className={groups?s.tabGroups:s.tabs} aria-label={`${FUBON_API_PANELS[type].label}功能`}>{groups?groups.map(group=><div key={group.label} className={s.tabGroup} role='group' aria-label={group.label}><span className={s.tabGroupLabel}>{group.label}</span><div className={s.tabs}>{group.items.map(item=>tabButton(item.tab,item.label))}</div></div>):<>{type==='fuboncondition'&&tabButton(CONDITION_LIST_TAB,'我的條件單')}{tabs.map((item,index)=>tabButton(index,item.title))}</>}</nav>{tab===CONDITION_LIST_TAB?<FubonConditionList key={info?.instance_id} lookup={context=><ConditionLookup {...context}/>}/>:<>{type==='fuboncondition'&&tab!==3&&<label className={s.label}>條件商品<select className={s.input} value={conditionMarket} onChange={e=>setConditionMarket(e.target.value as 'S'|'F')}><option value='S'>股票</option><option value='F'>期貨</option></select></label>}<NativeView key={`${type}:${tab}:${conditionMarket}:${info?.instance_id}:${initialSymbol??''}`} initialSymbol={initialSymbol} conditionMarket={conditionMarket} type={type} tab={tab} view={view} indexCode={indexCode} onIndex={code=>{setIndexCode(code);setTab(1);}}/></>}</div>;
+ return <div className={s.root} data-api-panel={type}><nav className={groups?s.tabGroups:s.tabs} aria-label={`${FUBON_API_PANELS[type].label}功能`}>{groups?groups.map(group=><div key={group.label} className={s.tabGroup} role='group' aria-label={group.label}><span className={s.tabGroupLabel}>{group.label}</span><div className={s.tabs}>{group.items.map(item=>tabButton(item.tab,item.label))}</div></div>):<>{type==='fuboncondition'&&tabButton(CONDITION_LIST_TAB,'我的條件單')}{tabs.map((item,index)=>tabButton(index,item.title))}</>}</nav>{tab===CONDITION_LIST_TAB?<FubonConditionList key={info?.instance_id} lookup={context=><ConditionLookup {...context}/>}/>:<>{type==='fuboncondition'&&<label className={s.label}>條件商品<select className={s.input} value={conditionMarket} onChange={e=>setConditionMarket(e.target.value as 'S'|'F')}><option value='F'>期貨</option><option value='S'>股票</option></select></label>}<NativeView key={`${type}:${tab}:${conditionMarket}:${info?.instance_id}:${initialSymbol??''}`} initialSymbol={initialSymbol} conditionMarket={conditionMarket} type={type} tab={tab} view={view} indexCode={indexCode} onIndex={code=>{setIndexCode(code);setTab(1);}}/></>}</div>;
 }
