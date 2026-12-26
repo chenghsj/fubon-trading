@@ -82,6 +82,8 @@ pnpm credentials delete   # 刪除儲存資料；另需停止服務才能結束�
 
 設定時指定憑證完整路徑；憑證檔案必須只允許擁有者存取（權限 `600`）。Keychain 儲存登入欄位與憑證路徑，憑證檔案本身仍由你保管。若 macOS 詢問 Keychain 存取權限，請核對是本專案使用的 Python 執行檔。
 
+憑證到期前 30 天起，畫面上方會持續提醒；到期日也列在「富邦連線設定」。正式憑證需本人到[富邦網頁](https://www.fbs.com.tw/TradeAPI/docs/key/)以 OTP 申請，再更新憑證路徑與密碼；Sandbox 測試憑證可執行 `pnpm sandbox:cert` 更新。
+
 未設定 `FUBON_MODE` 時即為 `paper`；`.env` 若設為其他模式，改回 `paper` 後重啟 `pnpm start`。API Key、憑證與帳號需完成富邦規定的申請及權限設定。建議先使用僅行情權限的金鑰，設定有效期限及可用的 IP 白名單。
 
 舊版 `.env` 的四個登入欄位已停用；若其中仍有值，paper/live 會拒絕啟動；未設定 `FUBON_MODE` 即為 paper，所以原本不設模式、以展示模式啟動的 `.env` 也會受影響（要繼續用展示模式請明確設 `FUBON_MODE=demo`）。請先執行 `pnpm credentials set`，確認設定成功，再自行清除舊檔與備份中的明文資料。程式不會自動搬移或刪除你的秘密。

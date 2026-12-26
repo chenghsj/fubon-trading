@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
+from .certificates import certificate_rows
 from .broker import MUTATION_LOG, SDK_BROKEN_MESSAGE, Broker, OrderNotSent, is_sdk_panic
 from .config import Config, ROOT
 from .data_dir import data_paths
@@ -603,6 +604,11 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
         return dict(mode=cfg.mode, live_enabled=cfg.live_enabled, session=cfg.session, instance_id=broker.instance_id,
                     available=on_restart is not None, saved=settings.path.exists(),
                     sandbox_configured=bool(cfg.test_id and cfg.test_cert_path and Path(cfg.test_cert_path).expanduser().is_file()))
+
+    @app.get('/api/v1/settings/certificates')
+    def certificates():
+        # broker.config 才有登入時讀到的憑證；回應只有到期日，不含路徑與身分
+        return dict(certificates=certificate_rows(broker.config), instance_id=broker.instance_id)
 
     @app.post('/api/v1/settings/mode')
     def change_mode(body: ModeChange):

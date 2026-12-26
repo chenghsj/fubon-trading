@@ -10,4 +10,7 @@ export const banner = style({
 
 export const warning = style([banner, { color: '#f59e0b' }]);
 
+export const notice = style({ color: '#f59e0b' });
+export const noticeLink = style({ color: 'inherit', textDecoration: 'underline' });
+
 export const link = style({ marginLeft: 'auto', color: 'inherit', textDecoration: 'underline' });

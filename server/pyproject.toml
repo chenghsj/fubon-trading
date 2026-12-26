@@ -9,6 +9,7 @@ dependencies = [
     "python-dotenv>=1,<2",
     "webauthn>=2.7,<3",
     "httpx>=0.27,<1",
+    "cryptography>=44",
 ]
 
 [project.optional-dependencies]
@@ -23,6 +24,7 @@ learning = [
 fubon-bridge = "fubon_bridge.__main__:main"
 fubon-credentials = "fubon_bridge.credentials:main"
 fubon-passkeys = "fubon_bridge.passkey_cli:main"
+fubon-sandbox-cert = "fubon_bridge.sandbox_cert:main"
 
 [build-system]
 requires = ["hatchling"]
