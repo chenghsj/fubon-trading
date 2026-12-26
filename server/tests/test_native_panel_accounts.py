@@ -1224,3 +1224,13 @@ def test_futopt_filled_history_retries_broker_throttle_once(native):
     assert calls == ['FutOptMarketType.Future', 'FutOptMarketType.Option', 'FutOptMarketType.Option']
     assert len(view['rows']) == 2
     assert '查詢失敗' not in view['note']
+
+
+@pytest.mark.parametrize('operation', ['conditions', 'trails', 'condition_by_id'])
+def test_condition_queries_take_a_slot_of_the_shared_account_quota(native, monkeypatch, operation):
+    import fubon_bridge.native_panels as module
+    waits = Mock()
+    monkeypatch.setattr(module, 'ACCOUNT_READS', NS(wait=waits))
+    native.adapter._pacing_seconds = 0.25
+    native.adapter.query(query(operation, STOCK, guid='parent-guid'))
+    waits.assert_called_once_with()

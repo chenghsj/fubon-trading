@@ -75,9 +75,9 @@ function update(key: string, entry: Entry, view: BrokerExitView) {
     retry?.check();
 }
 
-async function withDeadline<T>(read: Promise<T>): Promise<T> {
+export async function withDeadline<T>(read: Promise<T>, ms = READ_TIMEOUT_MS): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('富邦太久沒有回覆')), READ_TIMEOUT_MS); });
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('富邦太久沒有回覆')), ms); });
     try { return await Promise.race([read, late]); } finally { clearTimeout(timer); }
 }
 
