@@ -94,6 +94,7 @@ import {
 } from '../lib/price-band';
 import { addIndicatorLineSeries } from '../lib/gapped-line';
 import { notify } from '../lib/trade';
+import type { BrokerExitLine } from '../lib/broker-exit-lines';
 import { knownServerInfo } from '../lib/server-info-store';
 import { brokerCapabilities } from '../lib/broker-capabilities';
 import {
@@ -148,7 +149,8 @@ import {
 import { createChartClickHandler } from '../lib/chart-click-order';
 import { useChartAiSource } from '../hooks/use-chart-ai-source';
 import { useChartOrderSettings } from '../hooks/use-chart-order-settings';
-import { useTriggerLines, useWorkingOrderLines } from '../hooks/use-chart-price-lines';
+import { useBrokerExitLines } from '../hooks/use-broker-exit-lines';
+import { useBrokerExitPriceLines, useTriggerLines, useWorkingOrderLines } from '../hooks/use-chart-price-lines';
 import { useControlledToggle } from '../hooks/use-controlled-toggle';
 import { useIndicatorInstances } from '../hooks/use-indicator-instances';
 import { ChartOrderList } from './candle-chart-order-list';
@@ -157,6 +159,8 @@ import { IndicatorLegendRow } from './indicator-legend-row';
 
 
 export type { ChartSessionMode };
+
+const NO_EXIT_LINES: BrokerExitLine[] = [];
 
 export function CandleChart({
     panelId,
@@ -444,6 +448,7 @@ export function CandleChart({
             ),
         [trades, contract],
     );
+    const brokerExits = useBrokerExitLines(contract, order.orderAccountView.active, isCombo);
     const workingOrdersRef = useRef(workingOrders);
     workingOrdersRef.current = workingOrders;
     const orderLinesRef = useRef(new Map<string, IPriceLine>());
@@ -2008,6 +2013,7 @@ export function CandleChart({
     }, [drawingNotices]);
 
     useTriggerLines({ seriesRef: candleSeriesRef, triggers, themeKey, contract, colors });
+    useBrokerExitPriceLines({ seriesRef: candleSeriesRef, lines: brokerExits?.view.result?.conditions ?? NO_EXIT_LINES, themeKey, contract, colors });
 
     // 主圖堆疊只放：主圖疊加類、被隱藏/此時框停用、或 pane 尚未量到位置的
     const mainLegendInsts = instances.filter((inst) => {
@@ -2211,7 +2217,7 @@ export function CandleChart({
                             className={panel.mono} />
                     </div>
                 )}
-                <ChartOrderList hint={modeHintEl} workingOrders={workingOrders} triggers={triggers}
+                <ChartOrderList hint={modeHintEl} workingOrders={workingOrders} triggers={triggers} brokerExits={brokerExits}
                     onOrdersChangedRef={onOrdersChangedRef} />
                 {/* Opaque headers reserve their own strip above each pane's data. */}
                 {instances.map((inst) => {

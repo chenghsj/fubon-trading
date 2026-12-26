@@ -1,3 +1,4 @@
+import type { ConditionLinesResult } from './broker-exit-lines';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
 import { getApiBase, isTauri } from './runtime';
@@ -1280,6 +1281,12 @@ export function fetchPositions(
 export function fetchExitConditions(account: Pick<Account, 'account_type' | 'broker_id' | 'account_id'>, codes: readonly string[]) {
     return accountQueryPost<{ conditions: { guid: string; status: string }[] }>('/api/v1/portfolio/exit_conditions',
         account.account_type as AccountTypeName, account, { codes: [...codes] });
+}
+
+/** Broker 條件單 on exactly this contract month, with trigger prices, for the chart (display only). */
+export function fetchConditionLines(account: Pick<Account, 'account_type' | 'broker_id' | 'account_id'>, code: string) {
+    return accountQueryPost<ConditionLinesResult>('/api/v1/portfolio/condition_lines',
+        account.account_type as AccountTypeName, account, { code });
 }
 
 export function fetchAccountBalance(account?: AccountSelector) {
