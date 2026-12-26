@@ -28,7 +28,8 @@ MAX_DRAWINGS = 30
 MAX_CUSTOM_PROMPT_LEN = 500
 MAX_ANSWER_LEN = 400
 # Room for a five-line plan whose lines run well past the 30 characters the prompt asks for.
-MAX_PLAN_LEN = 500
+# The payoff line the system writes into a plan is counted in it too.
+MAX_PLAN_LEN = 600
 MAX_TARGET_LEN = 120
 # Share of stops k ATR from a next-bar-open entry that price touched within 20 bars, from a year of
 # day-session bars (TMF and four large stocks, 2025-11 to 2026-11, 1-minute to 60-minute and daily).
@@ -2076,8 +2077,20 @@ def _result_warnings(req: "ChartAnalysisRequest", result: dict[str, Any]) -> lis
         )
         until = _format_timestamp(req.candles[-1].time, req.interval, multi_year)
         warnings.append(f"圖表沒有顯示到最新 K 棒：這次分析的是畫面上到 {until} 為止的歷史區段，不含之後的走勢與即時報價")
-    if result.get("summary") is None:
+    summary = result.get("summary")
+    if summary is None:
         warnings.append("AI 沒有依指定格式回覆，無法整理出方向與做多做空條件，建議重新分析")
+    elif FOCUS_OUTPUT_SHAPES.get(req.focus, _DEFAULT_OUTPUT_SHAPE)["plans_field"]:
+        plans = summary.get("trade_plans") or {}
+        unpriced = [
+            label for side, label in (("long", "做多"), ("short", "做空"))
+            if not plans.get(side) and "進場" in _plan_line_kinds(str(summary.get(f"{side}_plan") or "").split("\n"))
+        ]
+        if unpriced:
+            warnings.append(
+                f"AI 沒有附上{'、'.join(unpriced)}計畫可用的進場、停損、目標價，"
+                "所以沒有賺賠比，成績單也無法照這個計畫評分，建議重新分析"
+            )
     return warnings
 
 

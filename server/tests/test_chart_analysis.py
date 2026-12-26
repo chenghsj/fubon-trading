@@ -2924,3 +2924,46 @@ def test_saved_summaries_keep_their_trade_plans():
     plans = {"long": {"entry": 1020, "stop": 1000, "target": 1050}, "short": None}
     saved = _sanitize_summary({"bias": "bullish", "direction": "偏多", "long_plan": _PLAN_TEXT, "trade_plans": plans})
     assert saved["trade_plans"] == plans
+
+
+def test_a_wordy_plan_keeps_its_last_line_when_the_payoff_line_is_added():
+    # A plan that fitted before the system wrote into it must not lose its give-up line to that.
+    wordy = "\n".join([
+        "- 進場：" + "回測多方區間後等收盤確認，" * 11 + "5m 收盤站回 **1,020** 之上",
+        "- 停損：" + "前低與區間下緣之下，" * 11 + "**1,000**",
+        "- 目標：" + "前高與上方壓力區下緣，" * 11 + "**1,050**",
+        "- 放棄：5m 收盤跌破 **1,010** 就不多",
+    ])
+    assert 400 < len(wordy) < 500
+    reply = _plan_reply(long_plan=wordy, trade_plans={"long": {"entry": 1020, "stop": 1000, "target": 1050}})
+    summary, _, _ = chart_analysis._extract_structured_for_request(reply, _plan_request())
+    lines = summary["long_plan"].splitlines()
+    assert lines[-2].startswith("- 賺賠：") and lines[-1] == "- 放棄：5m 收盤跌破 **1,010** 就不多"
+    # Saving the record applies the limit again and changes nothing.
+    assert _sanitize_summary(summary)["long_plan"] == summary["long_plan"]
+
+
+@pytest.mark.parametrize(
+    ("plans", "warning"),
+    [
+        ({"long": {"entry": 1020, "stop": 1000, "target": 1050}, "short": None}, None),
+        # The long plan has an entry line, but its stop is on the wrong side.
+        ({"long": {"entry": 1020, "stop": 1030, "target": 1050}, "short": None}, "做多"),
+        (None, "做多"),
+    ],
+)
+def test_a_plan_without_usable_prices_is_said_so(plans, warning):
+    req = _plan_request()
+    reply = _plan_reply(**({} if plans is None else {"trade_plans": plans}))
+    summary, _, _ = chart_analysis._extract_structured_for_request(reply, req)
+    warnings = chart_analysis._result_warnings(req, {"summary": summary})
+    if warning is None:
+        assert warnings == []
+    else:
+        assert warnings == [
+            f"AI 沒有附上{warning}計畫可用的進場、停損、目標價，所以沒有賺賠比，成績單也無法照這個計畫評分，建議重新分析"
+        ]
+    # Other focuses never carry plan prices and are not asked for them.
+    other = _plan_request("overview")
+    plain, _, _ = chart_analysis._extract_structured_for_request(reply, other)
+    assert chart_analysis._result_warnings(other, {"summary": plain}) == []

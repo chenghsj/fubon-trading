@@ -363,6 +363,9 @@ def grade_plan(bars: list[dict], flags: list[bool], start: int, plan: Any, side:
                 return _skip(TOO_CLOSE, target=target, stop=stop)
             filled = {"reason": None, "target": target, "stop": stop, "how": "plan",
                       "entry": price, "entry_time": bar["time"].isoformat()}
+            if closing and ((bar["close"] < stop) if side == "long" else (bar["close"] > stop)):
+                # The bar that enters it also closes its interval beyond the stop.
+                return filled | _exit("stop", bar["close"], bar, price, abs(price - stop), sign)
             rest = flags[offset + 1:]
             if not rest:
                 # Entered on the last bar there is: nothing has happened to it yet.
@@ -658,7 +661,18 @@ def _outcome(status: str, reason: str | None, **fields: Any) -> dict:
         "entry_time": fields.get("entry_time"),
         "long": fields.get("long") or _skip(None),
         "short": fields.get("short") or _skip(None),
-    }
+        # Set on an outcome whose sides were graded as their plans are written.
+    } | ({"plans": True} if fields.get("plans") else {})
+
+
+def _graded_another_way(row: dict, outcome: dict) -> bool:
+    """Whether a stored outcome was graded at the analysis for a record whose plans name their prices.
+
+    A server that knows nothing of plan prices grades such a record from its
+    invalidation levels and keeps that as final. It shares this database, so
+    the grade is taken up again here instead of standing for the plan.
+    """
+    return _plans(row.get("summary")) is not None and outcome.get("entry") is not None and not outcome.get("plans")
 
 
 def _per_day(kind: str, day_only: bool) -> int:
@@ -783,7 +797,7 @@ def grade(job: dict, bars: list[dict], *, now: datetime, data_complete: bool) ->
         else:
             graded = grade_side(bars, flags, start, entry, stop, target, side)
             sides[side] = {"reason": None, "target": target, "stop": stop} | graded
-    fields = {"entry": entry, "entry_time": bars[start]["time"].isoformat(), **sides}
+    fields = {"entry": entry, "entry_time": bars[start]["time"].isoformat(), "plans": plans is not None, **sides}
     graded_sides = [result for result in sides.values() if result["result"] != "skip"]
     if not graded_sides:
         return _outcome("ungraded", NOTHING_GRADED if plans is None else NO_PLANS, **fields)
@@ -1193,6 +1207,7 @@ class ChartAnalysisScorecard:
                 isinstance(cached, dict)
                 and cached.get("v") == METHOD_VERSION
                 and cached.get("status") in ("final", "ungraded")
+                and not _graded_another_way(row, cached)
             ):
                 outcomes[row["id"]] = cached
                 continue

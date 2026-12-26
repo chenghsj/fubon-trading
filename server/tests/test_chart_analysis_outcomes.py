@@ -2061,3 +2061,34 @@ def test_scorecard_settles_a_planned_record_no_side_of_which_was_entered(tmp_pat
     assert store.scorecard_rows()[0]["summary"]["trade_plans"] == plan["trade_plans"]
     card.build()
     assert len(fetch.calls) == 1
+
+
+def test_the_bar_that_enters_a_plan_can_close_its_interval_beyond_the_stop():
+    # 09:02 is the last minute of its 3m bar: it trades through the entry and closes below the stop.
+    rows = rows_from("2026-12-21T09:01", [1000, (1000, 1000, 980, 983), 990, 990, 990, (990, 1006, 990, 1005)])
+    long = graded(plan_job(long=(995, 985, 1005)), rows)["long"]
+    assert (long["result"], long["exit"], long["r"]) == ("stop", 983, -1.2)
+    assert long["entry_time"][:16] == long["exit_time"][:16] == "2026-12-21T09:02"
+    # A minute earlier it is not a close of the interval, and the side is walked on.
+    early = rows_from("2026-12-21T09:00", [1000, (1000, 1000, 980, 983), 990, 990])
+    assert graded(plan_job(long=(995, 985, 1005), start="2026-12-21T08:59:30"), early)["long"]["result"] == "pending"
+
+
+def test_a_plan_record_graded_at_the_analysis_by_another_server_is_graded_again(tmp_path):
+    store = ChartAnalysisStore(ResearchStore(tmp_path / "research.sqlite3"))
+    plan = summary() | {"trade_plans": {"long": {"entry": 995, "stop": 985, "target": 1005}, "short": None}}
+    record = _save(store, plan=plan)
+    plain = _save(store, generated_at="2026-12-21T09:00:40+08:00")
+    rows = rows_from("2026-12-21T09:01", [1000, (1000, 1012, 1000, 1011)] + [1000] * 70)
+    # What a server that knows nothing of plan prices keeps: both entered at 1,000.
+    old = co.grade(job(), co.parse_bars(rows, day_only=False), now=LATER, data_complete=False)
+    assert old["status"] == "final" and "plans" not in old
+    store.save_outcomes({record: old, plain: old})
+    card = co.ChartAnalysisScorecard(store, FakeFetch(rows), clock=lambda: at("2026-12-21T11:40"))
+    by_id = {item["id"]: item for item in card.build()["items"]}
+    assert (by_id[record]["long"]["how"], by_id[record]["long"]["result"]) == ("plan", "no_fill")
+    assert by_id[record]["short"]["reason"] == "這一邊沒有計畫"
+    # A record without plan prices keeps the grade it has.
+    assert by_id[plain]["long"]["result"] == "target" and "how" not in by_id[plain]["long"]
+    saved = {row["id"]: row["outcome"] for row in store.scorecard_rows()}
+    assert saved[record]["plans"] is True and "plans" not in saved[plain]
