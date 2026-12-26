@@ -2,6 +2,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BrokerExitDialog, type BrokerExitDraft } from './broker-exit-dialog';
+import { getExitNoConfirm, setExitNoConfirm } from '../lib/broker-exit-prefs';
+import { getExitValidity, setExitValidity } from '../lib/broker-exit-validity';
+import { dateStrOffset } from '../lib/utils/kbars';
 
 const m = vi.hoisted(() => ({
     accounts: vi.fn(), submit: vi.fn(), validate: vi.fn(), notify: vi.fn(), conflict: vi.fn(),
@@ -32,6 +35,7 @@ const ready = async (name: RegExp) => {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    setExitNoConfirm(false); setExitValidity('week');
     m.info = { broker: 'fubon', mode: 'sandbox', instance_id: 'inst' };
     m.accounts.mockResolvedValue([account('111111')]);
     m.submit.mockResolvedValue({});
@@ -169,4 +173,71 @@ it('paper never asks the broker for pending closes', async () => {
     fireEvent.click(await ready(/檢核內容/));
     await screen.findByText('檢核通過');
     expect(m.conflict).not.toHaveBeenCalled();
+});
+
+const sent = () => m.submit.mock.calls[0]![0] as { start: string; end: string };
+const pick = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+
+it('the chosen term is sent, and remembered only once the send succeeds', async () => {
+    m.submit.mockRejectedValueOnce(new Error('x'));
+    show();
+    pick('30 天');
+    fireEvent.click(await ready(/確認送出至 Sandbox/));
+    await screen.findByRole('alert');
+    expect(getExitValidity()).toBe('week');
+    fireEvent.click(await ready(/確認送出至 Sandbox/));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(m.submit.mock.calls[1]![0].end).toBe(dateStrOffset(-30));
+    expect(getExitValidity()).toBe('month');
+});
+
+it('a custom date is sent but not remembered', async () => {
+    show();
+    pick('自訂');
+    const input = screen.getByLabelText<HTMLInputElement>('有效至');
+    expect(input.value).toBe(dateStrOffset(-7));
+    fireEvent.change(input, { target: { value: dateStrOffset(-3) } });
+    fireEvent.click(await ready(/確認送出至 Sandbox/));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(sent().end).toBe(dateStrOffset(-3));
+    expect(getExitValidity()).toBe('week');
+});
+
+it('never outlives the contract, and refuses a custom date after settlement', async () => {
+    const deliveryDate = dateStrOffset(-2);
+    render(<BrokerExitDialog draft={{ ...draft, deliveryDate }} getLast={() => 100} onClose={onClose} />);
+    expect(screen.getByText(/合約結算日/)).toBeTruthy();
+    pick('自訂');
+    fireEvent.change(screen.getByLabelText('有效至'), { target: { value: dateStrOffset(-5) } });
+    fireEvent.click(await ready(/確認送出至 Sandbox/));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/不可晚於合約結算日/);
+    expect(m.submit).not.toHaveBeenCalled();
+    pick('最長');
+    fireEvent.click(await ready(/確認送出至 Sandbox/));
+    await waitFor(() => expect(m.submit).toHaveBeenCalled());
+    expect(sent().end).toBe(deliveryDate);
+});
+
+it('"do not show again" takes effect only after that order was sent', async () => {
+    m.submit.mockRejectedValueOnce(new Error('x'));
+    show();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(await ready(/確認送出至 Sandbox/));
+    await screen.findByRole('alert');
+    expect(getExitNoConfirm()).toBe(false);
+    fireEvent.click(await ready(/確認送出至 Sandbox/));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(getExitNoConfirm()).toBe(true);
+    expect(m.notify.mock.calls[0]![0].body).toContain('免確認');
+});
+
+it('does not offer it when nothing is sent, or when it is already on', async () => {
+    m.info = { ...m.info, mode: 'paper' };
+    show();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    cleanup();
+    m.info = { ...m.info, mode: 'live' };
+    setExitNoConfirm(true);
+    show();
+    expect(screen.queryByRole('checkbox')).toBeNull();
 });

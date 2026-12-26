@@ -117,6 +117,10 @@ it('partial knowledge never reads as none', () => {
 
 it('line text states direction, quantity, session and doubt', () => {
     expect(exitLineTitle(line(), true)).toBe('富邦停損 ≤ 賣2口 日盤');
+    vi.setSystemTime(new Date('2026-12-26T10:00:00+08:00'));
+    expect(exitLineRow(line({ end: '2027-01-02' }), true)).toBe('富邦停損 ≤22,280 賣2口 日盤 至1/2');
+    expect(exitLineTitle(line({ end: '2026-12-26' }), true)).toContain('今天到期');
+    expect(exitLineTitle(line({ end: '2026-12-25' }), true)).toContain('期限已過');
     expect(exitLineRow(line({ kind: 'take', comparison: '>=', session: 'afterhours', state: 'pending' }), true)).toBe('富邦停利 ≥22,280 賣2口 夜盤 未生效');
     expect(exitLineTitle(line({ unit: '張', kind: 'other', side: null, quantity: null, combined: true, basis: '買進價' }), false)).toBe('富邦條件單 買進價 ≤ 方向不明數量不明 另有條件');
     expect(exitLineTitle(line({ session: null, state: 'unknown', status: '處理中' }), true)).toBe('富邦停損 ≤ 賣2口 盤別不明 待確認（處理中）');

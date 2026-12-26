@@ -142,6 +142,7 @@ export function createChartClickHandler({
                 symbol: c.target_code || c.code, name: (c as { name?: string }).name,
                 ...(account ? { account: { broker_id: account.broker_id, account_id: account.account_id } } : {}),
                 session,
+                ...(market === 'F' ? { deliveryDate: (c as { delivery_date?: string }).delivery_date } : {}),
             };
             if (!getExitNoConfirm()) { setExitDraft(draft); return; }
             const isCurrent = () => contractRef.current.code === c.code && isAccountCurrent() && getExitNoConfirm();
