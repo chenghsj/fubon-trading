@@ -466,7 +466,7 @@ export function OrderSettingsPanel({
             )}
             {layout.exitNoConfirm && (
                 <div className={styles.row}>
-                    <span className={styles.label}>停損停利期限</span>
+                    <span className={styles.label}>有效期限</span>
                     <div className={styles.seg} role='group' aria-label='停損停利有效期限'
                         title='最短：日盤與股票到當天收盤日，夜盤到下一個交易日。期貨一律不超過合約結算日，最長 90 天'>
                         {EXIT_VALIDITIES.map(v => (
