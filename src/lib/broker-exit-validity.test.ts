@@ -52,8 +52,29 @@ it('拒絕過去、超過 90 天、超過結算日的日期', () => {
     expect(exitDateProblem('2026-12-23', { ...day, deliveryDate: '2026-12-16' })).toContain('已過結算日');
 });
 
+it('拒絕涵蓋不到所選盤別的日期', () => {
+    at('2026-12-23T10:00');
+    expect(exitDateProblem('2026-12-23', night)).toContain('最早要到 12/24');
+    expect(exitDateProblem('2026-12-24', night)).toBeNull();
+    at('2026-12-23T14:00');
+    expect(exitDateProblem('2026-12-23', day)).toContain('最早要到 12/24');
+    expect(exitDateProblem('2026-12-23', stock)).toContain('最早要到 12/24');
+    expect(exitDateProblem('2026-12-24', day)).toBeNull();
+});
+
+it('結算日收盤後，或結算日當晚的夜盤，不能再建立', () => {
+    const settles = { deliveryDate: '2026-12-23' };
+    at('2026-12-22T20:00');
+    expect(exitDateProblem(exitEndDate('week', { ...night, ...settles }), { ...night, ...settles })).toBeNull();
+    at('2026-12-23T10:00');
+    expect(exitDateProblem(exitEndDate('week', { ...day, ...settles }), { ...day, ...settles })).toBeNull();
+    expect(exitDateProblem(exitEndDate('week', { ...night, ...settles }), { ...night, ...settles })).toContain('結算');
+    at('2026-12-23T14:00');
+    expect(exitDateProblem(exitEndDate('week', { ...day, ...settles }), { ...day, ...settles })).toContain('結算');
+});
+
 it('圖上的期限文字', () => {
     at('2026-12-23T10:00');
-    expect([undefined, null, 'x', '2026-12-24', '2026-12-23', '2026-12-22'].map(exitEndText)).toEqual(['', '', '', '至12/24', '今天到期', '期限已過']);
+    expect([undefined, null, 'x', '2026-12-24', '2026-12-23', '2026-12-22'].map(exitEndText)).toEqual(['', '', '', '至12/24', '至12/23（最後一天）', '至12/22（已過期）']);
     expect(exitWeekday('2026-12-23')).toBe('三');
 });

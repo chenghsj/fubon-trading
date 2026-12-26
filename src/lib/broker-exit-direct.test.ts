@@ -25,6 +25,7 @@ const ctx = { getLast: () => 100 as number | null, isCurrent: () => true };
 
 beforeEach(() => {
     vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-23T10:00:00+08:00') });
     m.info = { mode: 'live', instance_id: 'inst' };
     m.accounts.mockResolvedValue([account]);
     m.validate.mockResolvedValue({});

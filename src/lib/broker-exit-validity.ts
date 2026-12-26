@@ -62,16 +62,17 @@ function nightTradingDay(now: number): string {
     return tradingDayKey(taipeiInstant(p.y, p.mo, p.d + toWeekday, 15, 0));
 }
 
-export function exitEndDate(validity: ExitValidity, t: ExitTerm): string {
+/** 至少涵蓋目前或下一段所選盤別的日期；比這更早的條件單不會有作用。 */
+function firstExitDate(t: ExitTerm): string {
     const now = Date.now();
-    let end: string;
-    if (validity !== 'short') end = dateStrOffset(-DAYS[validity]);
     // 盤別未定時照夜盤算，不會太短
-    else if (t.market === 'F' && t.session !== 'regular') end = nightTradingDay(now);
-    else {
-        const p = taipeiParts(dayEnd(now, t.market === 'F' ? 'futures' : 'stock'));
-        end = `${p.y}-${pad(p.mo)}-${pad(p.d)}`;
-    }
+    if (t.market === 'F' && t.session !== 'regular') return nightTradingDay(now);
+    const p = taipeiParts(dayEnd(now, t.market === 'F' ? 'futures' : 'stock'));
+    return `${p.y}-${pad(p.mo)}-${pad(p.d)}`;
+}
+
+export function exitEndDate(validity: ExitValidity, t: ExitTerm): string {
+    const end = validity === 'short' ? firstExitDate(t) : dateStrOffset(-DAYS[validity]);
     const last = lastExitDate(t);
     return end < last ? end : last;
 }
@@ -81,6 +82,9 @@ export function exitDateProblem(end: string, t: ExitTerm): string | null {
     const today = dateStrOffset(0);
     if (t.market === 'F' && isDate(t.deliveryDate) && t.deliveryDate < today) return `合約已過結算日 ${fmtExitDate(t.deliveryDate)}`;
     if (!isDate(end) || end < today) return '有效日期不可早於今天';
+    const first = firstExitDate(t);
+    if (first > lastExitDate(t)) return `合約在 ${fmtExitDate(t.deliveryDate!)} 結算，之後沒有這個盤別可用`;
+    if (end < first) return `${t.market === 'F' && t.session !== 'regular' ? '夜盤' : '今天已收盤，'}有效日期最早要到 ${fmtExitDate(first)}`;
     if (end > dateStrOffset(-EXIT_MAX_DAYS)) return '有效期間不可超過 90 天';
     if (end > lastExitDate(t)) return `有效日期不可晚於合約結算日 ${fmtExitDate(t.deliveryDate!)}`;
     return null;
@@ -94,5 +98,6 @@ export const exitWeekday = (date: string) => '日一二三四五六'[new Date(`$
 export function exitEndText(end: string | null | undefined): string {
     if (!end || !isDate(end)) return '';
     const today = dateStrOffset(0);
-    return end > today ? `至${fmtExitDate(end)}` : end === today ? '今天到期' : '期限已過';
+    // 一律帶日期：圖表開過午夜而沒有重查時，字樣仍然正確
+    return `至${fmtExitDate(end)}${end > today ? '' : end === today ? '（最後一天）' : '（已過期）'}`;
 }

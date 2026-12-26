@@ -36,13 +36,14 @@ const ready = async (name: RegExp) => {
 beforeEach(() => {
     vi.clearAllMocks();
     setExitNoConfirm(false); setExitValidity('week');
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-23T10:00:00+08:00') });
     m.info = { broker: 'fubon', mode: 'sandbox', instance_id: 'inst' };
     m.accounts.mockResolvedValue([account('111111')]);
     m.submit.mockResolvedValue({});
     m.conflict.mockResolvedValue(null);
     m.validate.mockResolvedValue({ message: '檢核通過', submitted: false });
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 it('opening or cancelling sends nothing', async () => {
     show();
