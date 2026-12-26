@@ -51,6 +51,31 @@ describe('requestOrderConfirm', () => {
         resolveOrderConfirm(false);
         await promise;
     });
+    it('提醒查完之前不能確認；查完顯示提醒並可確認', async () => {
+        let settle!: (text: string | null) => void;
+        const done = vi.fn();
+        const promise = requestOrderConfirm(req, { warning: new Promise(r => { settle = r; }) }).then(done);
+        await vi.waitFor(() => expect(getPendingOrderConfirm()?.simulation).toBe(true));
+        expect(getPendingOrderConfirm()?.checkingWarning).toBe(true);
+        resolveOrderConfirm(true);
+        expect(getPendingOrderConfirm()).not.toBeNull();
+        settle('會占用');
+        await vi.waitFor(() => expect(getPendingOrderConfirm()?.warning).toBe('會占用'));
+        resolveOrderConfirm(true);
+        await promise;
+        expect(done).toHaveBeenCalledWith(true);
+    });
+    it('提醒在視窗顯示前就查完也不會遺失；查詢中仍可取消', async () => {
+        const early = requestOrderConfirm(req, { warning: Promise.resolve('會占用') });
+        await vi.waitFor(() => expect(getPendingOrderConfirm()?.simulation).toBe(true));
+        expect(getPendingOrderConfirm()).toMatchObject({ warning: '會占用', checkingWarning: false });
+        resolveOrderConfirm(false);
+        expect(await early).toBe(false);
+        const waiting = requestOrderConfirm(req, { warning: new Promise(() => {}) });
+        await vi.waitFor(() => expect(getPendingOrderConfirm()).not.toBeNull());
+        resolveOrderConfirm(false);
+        expect(await waiting).toBe(false);
+    });
     it('確認 → resolve true，pending 清空', async () => {
         const promise = requestOrderConfirm(req);
         await vi.waitFor(() =>

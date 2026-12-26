@@ -10,6 +10,7 @@ const m = vi.hoisted(() => ({
     blocked: null as string | ((q: number) => string | null) | null,
     stream: 'live',
     confirm: vi.fn(),
+    conflict: vi.fn(),
     stock: vi.fn(),
     future: vi.fn(),
     accounts: [
@@ -34,6 +35,7 @@ vi.mock('./risk', () => ({
     checkOrderAllowed: (q: number) => (typeof m.blocked === 'function' ? m.blocked(q) : m.blocked),
     getRiskSettings: () => ({ confirmManualOrders: m.confirmOn }),
 }));
+vi.mock('./close-order-conflict', async original => ({ ...await original<typeof import('./close-order-conflict')>(), checkCloseConflict: m.conflict }));
 vi.mock('./order-confirm', () => ({ accountConfirmLabel: (a: Account) => a.account_id, requestOrderConfirm: m.confirm }));
 vi.mock('./shioaji', () => ({ placeFuturesOrder: m.future, placeStockOrder: m.stock, cancelOrders: vi.fn(), fetchTrades: vi.fn() }));
 
@@ -53,6 +55,7 @@ beforeEach(async () => {
     m.blocked = null;
     m.stream = 'live';
     m.confirm.mockReset().mockResolvedValue(true);
+    m.conflict.mockReset().mockResolvedValue(null);
     m.stock.mockReset().mockResolvedValue(sent);
     m.future.mockReset().mockResolvedValue(sent);
     const saved = new Map<string, string>();
@@ -65,6 +68,44 @@ beforeEach(async () => {
     clickPref = await import('./click-no-confirm');
     trade = await import('./trade');
     outcome = await import('./order-outcome');
+});
+
+describe('掛著的平倉單與富邦停損停利', () => {
+    const warning = async () => m.confirm.mock.calls[0]![1].warning as Promise<string | null> | undefined;
+    beforeEach(() => { m.info = { broker: 'fubon', mode: 'live' }; });
+
+    it('確認視窗先開，提醒隨後補上', async () => {
+        m.conflict.mockResolvedValue('會占用');
+        await trade.placeQuickOrder(fut, 'Sell', 100, 2, { account: f1 });
+        expect(await warning()).toBe('會占用');
+        expect(m.conflict).toHaveBeenCalledWith(f1, { market: 'F', symbol: 'TMFL6', side: 'Sell', quantity: 2 }, { trustChart: false });
+        expect(m.future).toHaveBeenCalledOnce();
+    });
+    it('免確認點價：沒有提醒直接送；有提醒改開確認視窗，取消就不送', async () => {
+        clickPref.setClickNoConfirm(true);
+        await trade.placeQuickOrder(fut, 'Sell', 100, 1, { account: f1, source: 'point' });
+        expect(m.conflict).toHaveBeenLastCalledWith(f1, expect.anything(), { trustChart: true });
+        expect(m.confirm).not.toHaveBeenCalled();
+        expect(m.future).toHaveBeenCalledOnce();
+        await new Promise(r => setTimeout(r, clickPref.CLICK_COOLDOWN_MS + 20));
+        m.conflict.mockResolvedValue('會占用');
+        m.confirm.mockResolvedValue(false);
+        await expect(trade.placeQuickOrder(fut, 'Sell', 100, 1, { account: f1, source: 'point' })).rejects.toThrow('已取消下單');
+        expect(m.future).toHaveBeenCalledOnce();
+    });
+    it('市價、新倉、系統來源與平倉流程都不查', async () => {
+        await trade.placeQuickOrder(fut, 'Sell', null, 1, { account: f1 });
+        await trade.placeQuickOrder(fut, 'Sell', 100, 1, { account: f1, ocType: 'New' });
+        await trade.placeQuickOrder(fut, 'Sell', 100, 1, { account: f1, source: 'system' });
+        await trade.placeQuickOrder(fut, 'Sell', 100, 1, { account: f1, source: 'closeout' });
+        expect(m.conflict).not.toHaveBeenCalled();
+    });
+    it('整批依帳戶合計，股票換成股數，相同提醒只列一次', async () => {
+        m.conflict.mockResolvedValue('會占用');
+        await trade.submitOrderBatch(stock, 'Sell', [{ price: 100, quantity: 1 }, { price: 101, quantity: 2 }, { price: 100, quantity: 1, account: s2 }], { account: s1 });
+        expect(m.conflict.mock.calls.map(c => [c[0].account_id, c[1].quantity])).toEqual([['S1', 3000], ['S2', 1000]]);
+        expect(await warning()).toBe('會占用');
+    });
 });
 
 describe('來源決定是否確認', () => {

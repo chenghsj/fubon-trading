@@ -20,6 +20,7 @@ MONTH_LETTERS = "ABCDEFGHIJKL"
 _PRICE = re.compile(r"(成交價|買進價|賣出價)(大於等於|小於等於|大於|小於)\s*(\d[\d,]*(?:\.\d+)?)\s*(?:元|點)?(?=\s|$)")
 _COMPARISONS = {"大於等於": ">=", "小於等於": "<=", "大於": ">", "小於": "<"}
 _AMOUNT = re.compile(r"(\d[\d,]*)\s*(張|口|股)")
+_END = re.compile(r"(?:自|從)\s*\d{4}/\d{2}/\d{2}\s*(?:至|到)\s*(\d{4})/(\d{2})/(\d{2})")
 _COMPARING = ("洗價中", "條件比對中")
 _PARTIAL = ("部分成交", "部份成交")
 # An entry that ended this way never filled, so exits attached to it cannot start.
@@ -98,8 +99,15 @@ def _text(row, key):
     return str(field(row, key, "") or "").strip()
 
 
+def last_day(content):
+    """The last valid day (YYYY-MM-DD) in one condition text, or None."""
+    match = _END.search(str(content or ""))
+    return "-".join(match.groups()) if match else None
+
+
 def _lines(row, state, session, trail):
-    triggers, combined = price_triggers(field(row, "condition_content", ""))
+    content = field(row, "condition_content", "")
+    triggers, combined = price_triggers(content)
     triggers = [t for t in triggers if t[2] > 0]
     if not triggers:
         return []
@@ -119,7 +127,7 @@ def _lines(row, state, session, trail):
             kind = "stop" if (side == "Sell") == comparison.startswith("<") else "take"
         guid = str(field(row, "guid", "") or "")
         result.append(dict(id=f"{guid}:{index}", guid=guid, kind=kind, basis=basis, comparison=comparison, price=price,
-                           combined=combined, side=side, quantity=quantity, unit=unit, session=session, state=state,
+                           combined=combined, side=side, quantity=quantity, unit=unit, session=session, state=state, end=last_day(content),
                            status=str(field(row, "status", "") or "").strip() or "狀態不明"))
     return result
 

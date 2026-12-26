@@ -1,9 +1,11 @@
 // K 線圖上的富邦券商端條件單（唯讀）：同商品、同帳戶的多張圖共用一次查詢。
 // 只在切換商品、送出／取消後、委託或成交回報後、行情連線恢復、切回視窗時查，不定時輪詢。
 // 查不到就是「未知」：不留舊的線，也不顯示成沒有。
+import { exitEndText } from './broker-exit-validity';
 import { onConditionChange } from './condition-change';
 import { createFubonReconciler, createQueryRetry } from './fubon-reconcile';
 import { fetchConditionLines } from './shioaji';
+import { knownServerInfo } from './server-info-store';
 import { getStreamStatus, onStreamEvent, subscribeStatusStore } from './stream';
 import type { Account } from './types/portfolio';
 import { fmtPrice } from './utils/format';
@@ -27,6 +29,8 @@ export interface BrokerExitLine {
     session: ConditionSession | null;
     state: 'comparing' | 'pending' | 'unknown';
     status: string;
+    /** 最後有效日 YYYY-MM-DD；讀不出來或舊版後端沒有 */
+    end?: string | null;
 }
 export interface ConditionLinesResult {
     conditions: BrokerExitLine[];
@@ -62,6 +66,12 @@ const READ_TIMEOUT_MS = 20_000;
 
 interface Entry { target: ExitLinesTarget; view: BrokerExitView; listeners: Set<() => void>; running: boolean; dirty: boolean }
 const entries = new Map<string, Entry>();
+/** 最近一次送出或取消條件單的時間（含其他視窗） */
+let changedAt = 0;
+onConditionChange(() => { changedAt = Date.now(); });
+
+export const exitLinesEnvironment = (info: { instance_id?: string; mode?: string } | null | undefined) =>
+    JSON.stringify([info?.instance_id, info?.mode]);
 
 export const exitLinesKey = (t: ExitLinesTarget) =>
     JSON.stringify([t.environment, t.account.account_type, t.account.broker_id, t.account.account_id, t.code]);
@@ -154,6 +164,14 @@ export function subscribeExitLines(target: ExitLinesTarget, listener: () => void
 export function getExitLines(target: ExitLinesTarget): BrokerExitView {
     return entries.get(exitLinesKey(target))?.view ?? EMPTY;
 }
+/** 本視窗的圖表一分鐘內完整確認過這個帳戶與商品沒有條件單（查詢中、失敗、判讀不全都不算）。
+ *  剛送出條件單時富邦可能晚一點才列出，要等補查之後的結果才算；
+ *  手機設定的條件單不會通知這裡，所以太舊的結果也不算。 */
+export function knownNoExitLines(account: ExitLinesTarget['account'], code: string): boolean {
+    const view = entries.get(exitLinesKey({ environment: exitLinesEnvironment(knownServerInfo()), account, code }))?.view;
+    return !!view && !view.loading && view.at !== null && view.at >= changedAt + FOLLOW_UP_MS
+        && Date.now() - view.at <= FOCUS_STALE_MS && !incomplete(view) && view.result?.conditions.length === 0 && !view.result.unreadable;
+}
 export function refreshExitLines(target: ExitLinesTarget) {
     const key = exitLinesKey(target), entry = entries.get(key);
     if (entry) void load(key, entry);
@@ -173,6 +191,7 @@ export function exitLineTitle(line: BrokerExitLine, futures: boolean): string {
         `${side}${line.quantity === null ? '數量不明' : `${line.quantity}${line.unit}`}`,
         futures ? line.session ? SESSION_TEXT[line.session] : '盤別不明' : '',
         line.combined ? '另有條件' : '',
+        exitEndText(line.end),
         line.state === 'comparing' ? '' : line.state === 'pending' ? '未生效' : `待確認（${line.status}）`,
     ].filter(Boolean).join(' ');
 }

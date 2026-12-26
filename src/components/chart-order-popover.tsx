@@ -2,6 +2,7 @@ import { knownServerInfo } from '../lib/server-info-store';
 import { brokerCapabilities } from '../lib/broker-capabilities';
 import type { OrderOptions } from '../lib/order-rules';
 import { setExitNoConfirm, useExitNoConfirm } from '../lib/broker-exit-prefs';
+import { EXIT_VALIDITIES, EXIT_VALIDITY_TEXT, setExitValidity, useExitValidity, type ExitValidity } from '../lib/broker-exit-validity';
 import { Button } from '@/components/ui/button';
 import { SelectControl, SelectOption } from '@/components/ui/select-control';
 import { Input } from '@/components/ui/input';
@@ -76,7 +77,7 @@ export interface OrderSettingsLayout {
     /** read-only 停損停利 behaviour row */
     exitText?: string;
     /** 富邦券商停損停利：點價後是否略過確認視窗（所有圖表共用） */
-    exitNoConfirm?: { on: boolean; onToggle: (on: boolean) => void };
+    exitNoConfirm?: { on: boolean; onToggle: (on: boolean) => void; validity: ExitValidity; onValidity: (v: ExitValidity) => void };
     /** tooltip of 設為預設 */
     defaultNote: string;
     /** accessible name prefix of the quantity input */
@@ -251,6 +252,7 @@ export function ChartOrderButton({
     const rows = chartOrderRows(market, settings.lot);
     const label = chartOrderChipLabel(settings, market);
     const exitNoConfirm = useExitNoConfirm();
+    const exitValidity = useExitValidity();
     return (
         <OrderSettingsButton
             market={market}
@@ -269,7 +271,7 @@ export function ChartOrderButton({
                 orderType: rows.orderType,
                 octype: rows.octype,
                 exitText: chartExitText(settings, market),
-                ...(brokerCapabilities(knownServerInfo()).brokerExits ? { exitNoConfirm: { on: exitNoConfirm, onToggle: setExitNoConfirm } } : {}),
+                ...(brokerCapabilities(knownServerInfo()).brokerExits ? { exitNoConfirm: { on: exitNoConfirm, onToggle: setExitNoConfirm, validity: exitValidity, onValidity: setExitValidity } } : {}),
                 ...(credit ? { credit } : {}),
                 defaultNote: `新開的${market === 'F' ? '期貨' : '股票'}圖表使用這組設定（不含帳號）`,
                 qtyLabel: '圖表下單數量',
@@ -450,7 +452,7 @@ export function OrderSettingsPanel({
                 <div className={styles.row}>
                     <span className={styles.label}>免確認</span>
                     <div className={styles.seg} role='group' aria-label='停損停利免確認'
-                        title='開啟後，Sandbox 與正式模式點價即送出市價條件單（7 天）。所有圖表共用；取消請到「富邦智慧條件單」面板'>
+                        title='開啟後，Sandbox 與正式模式點價即送出市價條件單，期限用下方的設定。所有圖表共用；取消請到「富邦智慧條件單」面板'>
                         {([[true, '開'], [false, '關']] as const).map(([on, text]) => (
                             <Button size="compact" variant="outline" key={text} type='button' className={styles.segBtn[layout.exitNoConfirm!.on === on ? 'on' : 'off']}
                                 aria-pressed={layout.exitNoConfirm!.on === on}
@@ -460,6 +462,21 @@ export function OrderSettingsPanel({
                         ))}
                     </div>
                     <span className={styles.rowNote}>{layout.exitNoConfirm.on ? '點價即送出，含正式模式' : '點價後先確認'}</span>
+                </div>
+            )}
+            {layout.exitNoConfirm && (
+                <div className={styles.row}>
+                    <span className={styles.label}>有效期限</span>
+                    <div className={styles.seg} role='group' aria-label='停損停利有效期限'
+                        title='最短：日盤與股票到當天收盤日，夜盤到下一個交易日。期貨一律不超過合約結算日，最長 90 天'>
+                        {EXIT_VALIDITIES.map(v => (
+                            <Button size="compact" variant="outline" key={v} type='button' className={styles.segBtn[layout.exitNoConfirm!.validity === v ? 'on' : 'off']}
+                                aria-pressed={layout.exitNoConfirm!.validity === v}
+                                onClick={() => layout.exitNoConfirm!.onValidity(v)}>
+                                {EXIT_VALIDITY_TEXT[v]}
+                            </Button>
+                        ))}
+                    </div>
                 </div>
             )}
             <div className={styles.summary} data-testid='order-settings-summary'>{summary}</div>

@@ -39,6 +39,10 @@ export interface OrderConfirmRequest {
     awaitingMode?: boolean;
     // 開啟時的 /info 失敗：無法確認模式（請取消後重試）
     modeUnavailable?: boolean;
+    // 送出前的提醒（例如會占用停損停利條件單的可平倉數量）；不擋確認
+    warning?: string;
+    // 提醒還在查：先不能按確認
+    checkingWarning?: boolean;
     // 顯示後伺服器或模式變了：這個確認已失效（按確認也不會送出）
     serverChanged?: boolean;
 }
@@ -84,7 +88,7 @@ export function getPendingOrderConfirm(): OrderConfirmRequest | null {
 export function resolveOrderConfirm(approved: boolean): void {
     if (!pending) return;
     // 還沒顯示、或仍在取得最新模式的確認不能被按下確認
-    if (approved && !pending.shownKnown) return;
+    if (approved && (!pending.shownKnown || pending.request.checkingWarning)) return;
     const current = pending;
     pending = null;
     emit();
@@ -178,7 +182,7 @@ subscribeServerInfo(refreshPendingMode);
 
 export function requestOrderConfirm(
     request: Omit<OrderConfirmRequest, 'simulation'>,
-    opts?: { serverMode?: ServerModeGuard },
+    opts?: { serverMode?: ServerModeGuard; warning?: Promise<string | null> },
 ): Promise<boolean> {
     // 手動單一次一筆；已有待確認委託時直接拒絕新請求，
     // 不排隊（排隊會讓使用者對著過期價格按確認）
@@ -195,6 +199,7 @@ export function requestOrderConfirm(
         const withAccount = {
             ...request,
             accountLabel: request.accountLabel ?? selectedAccountLabel(request.unit),
+            ...(opts?.warning ? { checkingWarning: true } : {}),
         };
         const current: PendingConfirm = {
             request: { ...withAccount, simulation: currentSimulation() },
@@ -209,6 +214,13 @@ export function requestOrderConfirm(
             callerGate: opts?.serverMode,
         };
         pending = current;
+        void opts?.warning?.catch(() => null).then(text => {
+            const settled = { checkingWarning: false, ...(text ? { warning: text } : {}) };
+            Object.assign(withAccount, settled);
+            if (pending !== current) return;
+            current.request = { ...current.request, ...settled };
+            if (current.started) emit();
+        });
         // 開啟時一律另發一次 /info（不沿用可能卡住的預載請求）
         const prime = fetchInfo().then(() => undefined, () => { current.refreshFailed = true; });
         const start = () => {
