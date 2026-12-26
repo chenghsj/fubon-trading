@@ -16,6 +16,7 @@
         "stop": "node scripts/dev-fubon.mjs stop",
         "restart": "node scripts/dev-fubon.mjs restart",
         "credentials": "uv run --directory server fubon-credentials",
+        "sandbox:cert": "uv run --directory server --extra learning --extra fubon fubon-sandbox-cert",
         "passkeys": "uv run --directory server fubon-passkeys",
         "server": "uv run --directory server --extra learning fubon-bridge",
         "test:server": "uv run --directory server --extra test --extra learning pytest",

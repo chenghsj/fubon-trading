@@ -104,7 +104,15 @@ K 線圖的「停損」「停利」是例外：它們不使用上述引擎，點
 
 富邦目前提供證券、期貨測試帳戶，免申請。[官方下載入口](https://www.fbs.com.tw/TradeAPI/docs/welcome/#測試環境)。下載並解壓縮測試環境說明包，把測試憑證保存在本機（例如 worktree 的 `.sandbox/`，已排除 Git），不要使用正式憑證。
 
-在隔離 worktree 的 `.env` 設定：
+可用指令代替手動下載與設定：
+
+```sh
+pnpm sandbox:cert   # 之後執行 pnpm restart 生效
+```
+
+它從富邦固定網址下載測試包，挑出目前有效且到期最晚的憑證，存成此工作目錄的 `.sandbox/<ID>.pfx`，並只更新 `.env` 的 `FUBON_TEST_ID` 與 `FUBON_TEST_CERT_PATH`。已是最新、下載失敗或測試包沒有有效憑證時不會變更任何檔案；不讀取 Keychain，也不改變交易模式。到期日與正式憑證一起在畫面上方提醒。
+
+手動設定時，在隔離 worktree 的 `.env` 填入：
 
 ```dotenv
 FUBON_MODE=sandbox
