@@ -17,8 +17,14 @@ describe('panelGate：面板可用性', () => {
     });
 
     it('富邦原生 API 面板交給面板自己顯示，不論券商與商品', () => {
-        expect(panelGate('fubonaccount', shioaji, IND)).toEqual({ kind: 'fubonApi' });
-        expect(panelGate('fuboncredit', fubon, COMBO)).toEqual({ kind: 'fubonApi' });
+        expect(panelGate('fubonaccount', shioaji, IND)).toEqual({ kind: 'fubonApi', panel: 'fubonaccount' });
+        expect(panelGate('fuboncredit', fubon, COMBO)).toEqual({ kind: 'fubonApi', panel: 'fuboncredit' });
+    });
+
+    it('條件單管理：富邦開券商條件單，其他券商用 App 內的面板', () => {
+        expect(panelGate('conditional', fubon, IND)).toEqual({ kind: 'fubonApi', panel: 'fuboncondition' });
+        expect(panelGate('conditional', shioaji, STK)).toBeNull();
+        expect(panelGate('conditional', null, STK)).toEqual({ kind: 'loading' });
     });
 
     it.each([

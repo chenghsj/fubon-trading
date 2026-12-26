@@ -57,7 +57,7 @@ export async function trySendBrokerExit(
         const sign = draft.plan.comparison === 'LessThanOrEqual' ? '≤' : '≥';
         notify({
             kind: 'ok', title: `${title}條件單已送至富邦`,
-            body: `${draft.symbol} 成交價 ${sign} ${fmtPrice(draft.price)} → ${draft.market === 'F' ? '範圍市價平倉' : '市價賣出'} ${draft.quantity} ${draft.market === 'F' ? '口' : '張'}，有效至 ${fmtExitDate(end)}。取消請到「富邦智慧條件單」面板`,
+            body: `${draft.symbol} 成交價 ${sign} ${fmtPrice(draft.price)} → ${draft.market === 'F' ? '範圍市價平倉' : '市價賣出'} ${draft.quantity} ${draft.market === 'F' ? '口' : '張'}，有效至 ${fmtExitDate(end)}。取消請到「條件單管理」面板`,
         });
     } catch (reason) {
         notify({ kind: 'err', title: `${title}條件單未完成`, body: reason instanceof Error ? reason.message : String(reason) });

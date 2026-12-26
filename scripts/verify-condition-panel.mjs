@@ -1,4 +1,4 @@
-// Isolated browser acceptance of「富邦智慧條件單 › 我的條件單」against a fake sandbox broker.
+// Isolated browser acceptance of「條件單管理 › 我的條件單」against a fake sandbox broker.
 // Never uses the user's service, ports, credentials or accounts; every SDK method is a fixture.
 // Usage: pnpm build && FUBON_QA_PYTHON=/path/to/server/.venv/bin/python node scripts/verify-condition-panel.mjs
 import { spawn } from 'node:child_process';
@@ -114,8 +114,8 @@ try {
     await page.getByRole('button', { name: '建立 Passkey 並解鎖', exact: true }).click();
     await page.getByRole('button', { name: /新增面板/ }).click({ timeout: 30000 });
     const library = page.getByRole('dialog', { name: '新增面板', exact: true });
-    await library.getByPlaceholder('搜尋面板（名稱或用途）', { exact: true }).fill('富邦智慧條件單');
-    await library.getByRole('button', { name: /^富邦智慧條件單/ }).click();
+    await library.getByPlaceholder('搜尋面板（名稱或用途）', { exact: true }).fill('條件單管理');
+    await library.getByRole('button', { name: /^條件單管理/ }).click();
     const panel = page.locator('[data-api-panel="fuboncondition"]'), items = panel.getByRole('list', { name: '條件單清單' }).locator(':scope > li');
     const shot = name => panel.screenshot({ path: path.join(artifacts, `${name}.png`), animations: 'disabled' });
 
@@ -150,6 +150,34 @@ try {
     await page.setViewportSize({ width: 390, height: 844 }); await panel.scrollIntoViewIfNeeded(); await panel.getByText('進階查詢：依單號、建立日期歷史').click();
     const size = await panel.evaluate(node => ({ client: node.clientWidth, scroll: node.scrollWidth }));
     expect(size.scroll).toBeLessThanOrEqual(size.client + 1); await panel.evaluate(node => { node.scrollTop = 0; }); await shot('narrow'); checks.push('narrow-layout-does-not-overflow');
+
+    // 只有一個入口；舊版面的 fuboncondition 原地換掉；兩個版面範本都開富邦清單
+    await page.setViewportSize({ width: 1600, height: 1100 }); await qa({ fail: '', refuse: false });
+    await page.getByRole('button', { name: /新增面板/ }).click();
+    await library.getByPlaceholder('搜尋面板（名稱或用途）', { exact: true }).fill('條件單');
+    await expect(library.getByRole('button', { name: /^條件單管理/ })).toHaveCount(1); await expect(library).toContainText('已在版面中'); await expect(library).not.toContainText('未支援');
+    await library.screenshot({ path: path.join(artifacts, 'library.png'), animations: 'disabled' });
+    await page.keyboard.press('Escape'); await expect(library).toBeHidden(); checks.push('single-library-entry');
+
+    const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('sj-pro-workspace-v3')));
+    await page.evaluate(() => {
+        const cell = (i, x) => ({ i, x, y: 0, w: 108, h: 16 }), saved = { blocks: [{ id: 'dead', type: 'conditional', pin: null }, { id: 'old', type: 'fuboncondition', pin: null }], layout: [cell('dead', 0), cell('old', 120)] };
+        localStorage.setItem('sj-pro-workspace-v3', JSON.stringify(saved));
+    });
+    await page.reload();
+    await expect(page.locator('[data-block-id="old"] [data-api-panel="fuboncondition"]')).toBeVisible({ timeout: 30000 });
+    await expect(page.locator('[data-block-id="dead"]')).toHaveCount(0); await expect(items).toHaveCount(3, { timeout: 20000 });
+    await page.screenshot({ path: path.join(artifacts, 'migrated.png') }); checks.push('saved-layout-migrates-in-place');
+
+    for (const name of ['期貨當沖', '條件單監控']) {
+        await page.getByTitle(/^版面庫（/).click();
+        await page.getByTitle(`套用預設版面「${name}」`).click();
+        await expect.poll(async () => (await stored()).blocks.filter(block => block.type === 'conditional').length).toBe(1);
+        await page.keyboard.press('Escape');
+        await expect(items).toHaveCount(3, { timeout: 20000 }); await panel.scrollIntoViewIfNeeded(); await page.waitForTimeout(500);
+        await page.screenshot({ path: path.join(artifacts, `preset-${name}.png`) });
+    }
+    checks.push('presets-open-the-broker-list');
 
     const { reads } = await qa();
     const busiest = Math.max(...reads.map(at => reads.filter(other => other >= at && other < at + 1).length));

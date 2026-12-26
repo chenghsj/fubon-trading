@@ -125,10 +125,8 @@ function loadRecents(): BlockType[] {
         if (!raw) return [];
         const parsed: unknown = JSON.parse(raw);
         if (!Array.isArray(parsed)) return [];
-        return parsed.filter(
-            (value): value is BlockType =>
-                typeof value === 'string' && value in BLOCK_META,
-        );
+        // 已併入其他面板的類型不再列出
+        return parsed.filter((value): value is BlockType => ALL_TYPES.includes(value));
     } catch {
         return [];
     }

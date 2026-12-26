@@ -224,7 +224,7 @@ export function closePosition(p: PositionToClose, mode: CloseMode, guard: CloseG
                 if (conditions.length) {
                     const statuses = [...new Set(conditions.map(c => c.status))].join('、');
                     done({ kind: 'refused', mode, code, reason: `${code} 在富邦還有 ${conditions.length} 筆可能觸發的條件單（${statuses}）。`
-                        + `為避免${verb}後條件單再觸發、反向開倉，這筆沒有送出；請先到「富邦智慧條件單」面板取消後再${verb}` });
+                        + `為避免${verb}後條件單再觸發、反向開倉，這筆沒有送出；請先到「條件單管理」面板取消後再${verb}` });
                     return;
                 }
             } catch (error) {

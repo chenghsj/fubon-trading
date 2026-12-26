@@ -147,7 +147,7 @@ export function BrokerExitDialog({ draft, getLast, onClose }: {
             await submitNativeAction(request, mode!);
             if (validity !== 'custom') setExitValidity(validity);
             if (skipNext) setExitNoConfirm(true);
-            notify({ kind: 'ok', title: `${title}條件單已送至富邦`, body: `${draft.symbol} 成交價 ${sign} ${trigger} → ${sideText} ${quantity} ${unit}，有效至 ${fmtExitDate(String(request.end))}。${skipNext ? '下次點價會直接送出，要恢復確認請到圖表下單設定關閉「免確認」。' : ''}是否生效、取消請到「富邦智慧條件單」面板查詢` });
+            notify({ kind: 'ok', title: `${title}條件單已送至富邦`, body: `${draft.symbol} 成交價 ${sign} ${trigger} → ${sideText} ${quantity} ${unit}，有效至 ${fmtExitDate(String(request.end))}。${skipNext ? '下次點價會直接送出，要恢復確認請到圖表下單設定關閉「免確認」。' : ''}是否生效、取消請到「條件單管理」面板查詢` });
             onClose();
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : String(reason));
@@ -209,7 +209,7 @@ export function BrokerExitDialog({ draft, getLast, onClose }: {
                 </fieldset>
                 <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
                     <li>{futures ? '以平倉送出；請確認此帳戶有對應部位與口數。' : '賣出現股；請確認此帳戶有足夠的整股庫存。'}</li>
-                    <li>不會隨部位自動取消，停損與停利也不會互相取消。出場後請到「富邦智慧條件單」面板取消剩下的條件單。</li>
+                    <li>不會隨部位自動取消，停損與停利也不會互相取消。出場後請到「條件單管理」面板取消剩下的條件單。</li>
                     <li>觸發只代表送出委託，不保證成交{priceType === 'Limit' ? '；跳空時限價可能完全不成交' : ''}。</li>
                 </ul>
                 {!writable && <p role="status" className="text-xs text-muted-foreground">目前不是 Sandbox 或正式模式：只能檢核內容，不會送至券商。</p>}

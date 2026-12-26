@@ -237,7 +237,7 @@ it('進階查詢保留單號與歷史查詢，夜盤單號取消帶夜盤', asyn
 
 it('原本的建立分頁都還在', async () => {
     await show();
-    const nav = screen.getByRole('navigation', { name: '富邦智慧條件單功能' });
+    const nav = screen.getByRole('navigation', { name: '條件單管理功能' });
     expect(within(nav).getAllByRole('button').map(button => button.textContent)).toEqual(['我的條件單', '單一／多條件', '停損停利', '移動鎖利', '期貨條件單']);
     fireEvent.click(within(nav).getByRole('button', { name: '期貨條件單' }));
     expect(screen.getByRole('button', { name: '核對券商送出內容' })).toBeTruthy();

@@ -222,5 +222,5 @@ export function exitLinesSummary(view: BrokerExitView, futures: boolean): { text
 }
 export function exitLinesDetail(view: BrokerExitView): string {
     const reasons = [view.error, ...view.result?.failed.map(f => `${SESSION_TEXT[f.session]}：${f.message}`) ?? []].filter(Boolean);
-    return `${reasons.length ? `${reasons.join('；')}。` : ''}只顯示這張圖的下單帳號、同一月份的條件單；取消或查看原始內容請到「富邦智慧條件單」面板。點擊重新查詢`;
+    return `${reasons.length ? `${reasons.join('；')}。` : ''}只顯示這張圖的下單帳號、同一月份的條件單；取消或查看原始內容請到「條件單管理」面板。點擊重新查詢`;
 }

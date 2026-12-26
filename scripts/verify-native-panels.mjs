@@ -15,7 +15,7 @@ const temporary = await mkdtemp(path.join(tmpdir(), 'fubon-native-panels-'));
 const artifacts = process.env.NATIVE_PANEL_ARTIFACT_DIR || path.join(temporary, 'artifacts');
 const launch = randomBytes(32).toString('base64url');
 const children = [], results = [], pageErrors = [], blocked = [], mutations = [], watchlistMutations = [], responses = [], apiRequests = [], sourceErrors = [];
-const unavailableTypes = ['warrants', 'combo', 'combolist', 'conditional', 'oddspread',
+const unavailableTypes = ['warrants', 'combo', 'combolist', 'oddspread',
     'heatmap', 'chainmap', 'holdingmap', 'pulse', 'signals', 'assistant', 'optchain'];
 const newPanelTypes = ['fuboncredit', 'fuboncondition', 'fubonownership', 'fuboncorporate',
     'fubontechnical', 'fubonhistory', 'fubonindices', 'fubonadvanced'];
@@ -162,7 +162,7 @@ async function nativeQuery(scope,operation,status=200,button){
 }
 async function nativeQueryChecks(){
  const metadata=await page.evaluate(async types=>{const {BLOCK_META}=await import('/src/lib/workspace.ts');return types.map(type=>({type,label:BLOCK_META[type].label}));},newPanelTypes);
- for(const {type,label}of metadata)nativeIds[type]=await addPanel(label,type);
+ for(const {type,label}of metadata)nativeIds[type]=await addPanel(label,type==='fuboncondition'?'conditional':type);
  await page.evaluate(async ids=>{const m=await import('/src/lib/workspace.ts'),w=m.loadWorkspace(),keep=new Set(Object.values(ids));m.saveWorkspace({...w,blocks:w.blocks.filter(b=>keep.has(b.id)),layout:w.layout.filter(l=>keep.has(l.i))});},nativeIds);
  await page.reload();await expect(nativeScope('fuboncredit')).toBeVisible({timeout:30000});await exposeApi();
  const trading=await page.evaluate(()=>window.qaPanels.api.fetchAccounts());expect(trading.every(a=>a.broker_id==='LOCAL')).toBe(true);
