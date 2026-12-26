@@ -41,6 +41,7 @@ const RESULT_LABEL: Record<ChartAiOutcomeSide['result'], string> = {
     open: '都沒到',
     pending: '進行中',
     skip: '不評',
+    no_fill: '未進場',
 };
 
 function toneOf(value: number | null | undefined): string {
@@ -142,15 +143,28 @@ function StatsTable({ caption, rows }: { caption: string; rows: StatsRowData[] }
     );
 }
 
+/** What a side shows in place of a result: one not graded, or a plan whose entry price never traded. */
+function sideText(side: ChartAiOutcomeSide): string {
+    if (side.result === 'skip') return `不評（${side.reason ?? '缺價位'}）`;
+    if (side.result === 'no_fill') return side.reason ? `未進場（${side.reason}）` : '未進場';
+    // A plan that is still waiting for its price has no entry time yet.
+    if (side.result === 'pending' && side.how === 'plan' && !side.entry_time) return '等進場價';
+    return RESULT_LABEL[side.result];
+}
+
 function SideResult({ label, side }: { label: string; side: ChartAiOutcomeSide }) {
-    const graded = side.result !== 'skip';
+    const graded = side.result !== 'skip' && side.result !== 'no_fill';
     const base = graded ? side.base : null;
+    const planned = side.how === 'plan' && typeof side.entry === 'number';
     return (
         <span>
             <span className={s.sideLabel}>{label}</span>
-            <span className={graded ? undefined : s.muted}>
-                {graded ? RESULT_LABEL[side.result] : `不評（${side.reason ?? '缺價位'}）`}
-            </span>
+            {planned && (
+                <span className={s.muted} title={side.entry_time ? '照計畫的進場價進場' : '計畫的進場價'}>
+                    {`${formatFibPrice(side.entry as number)} `}
+                </span>
+            )}
+            <span className={graded ? undefined : s.muted}>{sideText(side)}</span>
             {graded && side.r !== null && <span className={toneOf(side.r)}> {formatR(side.r)}</span>}
             {base && (
                 <span
@@ -188,7 +202,10 @@ function ScorecardItem({ item, onOpen }: { item: ChartAiScorecardItem; onOpen: (
                     <>
                         <div className={s.sideLine}>
                             <span>
-                                <span className={s.sideLabel}>進場</span>
+                                {/* A planned side is entered at its own price, shown beside it. */}
+                                <span className={s.sideLabel}>
+                                    {item.long.how === 'plan' || item.short.how === 'plan' ? '分析時' : '進場'}
+                                </span>
                                 {formatFibPrice(item.entry)}
                             </span>
                             <SideResult label="做多" side={item.long} />
@@ -314,9 +331,16 @@ export function ChartAiScorecard({
                             '隨機進場平均約 0R，但行情單邊時，順勢的一邊本來就偏正，所以也分開列出做多、做空。',
                             `「隨機對照」是把同樣的停損與目標距離（依當時的波動換算），改在分析之前 ${baselineDays} 天內（長週期最多 ${baselineMaxDays} 天）、同一時段前後 ${baselineNear} 分鐘內的隨機時間，多空各進場一次，目標先到的比例。`,
                             '目標近、停損遠時這個比例本來就高，開盤前後也比盤中高，目標率要跟它比，才看得出判讀有沒有幫助。',
-                            '沒有模擬計畫裡「等回測、等收盤確認」的進場條件，也未計手續費與滑價。',
+                            '進出場視角的新紀錄附有計畫的進場、停損、目標價，改照計畫評分：價格到進場價才算進場，停損與目標用計畫自己的；',
+                            `等了 ${horizon} 根沒到，或還沒進場就先失效，就算「未進場」，不列入統計。計畫裡「等收盤確認」的條件沒有模擬。`,
+                            '其餘紀錄仍是分析一完成就進場，沒有模擬「等回測」。都未計手續費與滑價。',
                         ].join('')}
                     </p>
+                    {summary.plans && summary.plans.sides > 0 && (
+                        <div className={s.intro} data-testid="chart-ai-scorecard-plans">
+                            {`照計畫評分的有 ${summary.plans.sides} 個計畫，其中 ${summary.plans.filled} 個到了進場價；沒進場的不在下表內。`}
+                        </div>
+                    )}
 
                     <StatsTable
                         caption="方向"

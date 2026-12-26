@@ -237,10 +237,15 @@ def test_decode_png_data_url_validation():
 @pytest.mark.parametrize(
     ("focus", "present", "absent"),
     [
-        ("overview", ["- 結構：", "- 等待：", "- 放棄："], ["- 賺賠：", "- 不做 1："]),
-        ("structure", ["- 結構：", "- 等待：", "- 放棄："], ["- 賺賠：", "- 不做 1："]),
-        ("entry_exit", ["- 結構：", "- 停損：", "- 賺賠：", "- 放棄：還沒進場前", "R 小於 1.5", "空間不足"], ["- 等待：", "等待與放棄價位", "- 不做 1："]),
-        ("risk", ["- 不做 1：", "- 不做 3：", "- 洗盤：", "「可做」「減碼」「觀望」"], ["- 結構：", "- 等待：", "等待與放棄價位", "- 賺賠："]),
+        ("overview", ["- 結構：", "- 等待：", "- 放棄："], ["- 賺賠：", "- 不做 1：", "trade_plans"]),
+        ("structure", ["- 結構：", "- 等待：", "- 放棄："], ["- 賺賠：", "- 不做 1：", "trade_plans"]),
+        (
+            "entry_exit",
+            ["- 結構：", "- 停損：", "- 放棄：還沒進場前", "不要寫賺賠行", "小於 1.5 會標示「空間不足」",
+             '"trade_plans": {', '"long": {"entry": null, "stop": null, "target": null}', "做多須 stop < entry < target"],
+            ["- 等待：", "等待與放棄價位", "- 不做 1：", "- 賺賠："],
+        ),
+        ("risk", ["- 不做 1：", "- 不做 3：", "- 洗盤：", "「可做」「減碼」「觀望」"], ["- 結構：", "- 等待：", "等待與放棄價位", "- 賺賠：", "trade_plans"]),
     ],
 )
 def test_build_chart_prompt_output_shape_follows_focus(focus, present, absent):
@@ -305,7 +310,7 @@ def test_build_chart_prompt_lists_stop_touch_odds_in_price_terms(interval):
         f"1.5 ATR（{_fmt_num(atr * 1.5)}）約 55～65%｜2 ATR（{_fmt_num(atr * 2)}）約 45～55%｜"
         f"3 ATR（{_fmt_num(atr * 3)}）約 30～45%"
     ) in user
-    assert "停損行寫出停損離進場價約幾個 ATR" in user.split("【輸出要求", 1)[1]
+    assert "決定停損放多遠時" in user.split("【輸出要求", 1)[1]
 
 
 @pytest.mark.parametrize("interval", ["1W", "1M"])
@@ -317,13 +322,13 @@ def test_build_chart_prompt_leaves_out_stop_touch_odds_for_untested_intervals(in
     _, user = build_chart_prompt(req)
     assert "- ATR(14)：" in user
     assert "被碰到的機率" not in user
-    assert "停損離進場價約幾個 ATR" not in user
+    assert "決定停損放多遠時" not in user
 
 
 @pytest.mark.parametrize(
     ("focus", "rule"),
     [
-        ("entry_exit", "停損行寫出停損離進場價約幾個 ATR"),
+        ("entry_exit", "決定停損放多遠時"),
         ("risk", "洗盤行寫出該價位離現價約幾個 ATR"),
         ("overview", None),
         ("structure", None),
@@ -339,7 +344,7 @@ def test_only_plan_and_risk_focuses_ask_for_stop_touch_odds(focus, rule):
         assert "被碰到的機率" not in spec
     else:
         assert rule in spec
-        assert "的「停損距離與 20 根內被碰到的機率」寫出機率" in spec
+        assert "的「停損距離與 20 根內被碰到的機率」" in spec
 
 
 @pytest.mark.parametrize(
@@ -2820,3 +2825,102 @@ def test_long_single_line_and_oversized_first_line_are_marked_not_cut_unseen():
     assert prose.splitlines()[-1].startswith("（內容過長，後面 ")
 
     assert chart_analysis.fit_model_text("短", 400) == "短"
+
+
+_PLAN_TEXT = "\n".join([
+    "- 進場：回測 **1,010–1,020**，5m 收盤站回 **1,020** 之上",
+    "- 停損：**1,000**，前低之下",
+    "- 目標：**1,050**，前高",
+    "- 放棄：5m 收盤跌破 **1,010** 就不多",
+])
+
+
+def _plan_reply(**fields) -> str:
+    body = {"bias": "bullish", "direction": "偏多", "long_plan": _PLAN_TEXT, "short_plan": "- 觀望：無訊號\n- 再評估：跌破 1,000"}
+    return "```json\n" + json.dumps(body | fields, ensure_ascii=False) + "\n```"
+
+
+def _plan_request(focus: str = "entry_exit", interval: str = "5m") -> ChartAnalysisRequest:
+    return ChartAnalysisRequest(
+        symbol="TMF", interval=interval, focus=focus,
+        candles=[ChartCandle.model_validate(c) for c in _sample_candles(25)],
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "kept"),
+    [
+        ({"long": {"entry": 1020, "stop": 1000, "target": 1050}, "short": None},
+         {"long": {"entry": 1020, "stop": 1000, "target": 1050}, "short": None}),
+        # A stop or target on the wrong side of the entry is no plan.
+        ({"long": {"entry": 1020, "stop": 1030, "target": 1050}}, {"long": None, "short": None}),
+        ({"short": {"entry": 1020, "stop": 1000, "target": 990}}, {"long": None, "short": None}),
+        ({"short": {"entry": 1020, "stop": 1030, "target": 990}},
+         {"long": None, "short": {"entry": 1020, "stop": 1030, "target": 990}}),
+        # Prices as text, missing, or not finite are not guessed at.
+        ({"long": {"entry": "1,020", "stop": 1000, "target": 1050}}, {"long": None, "short": None}),
+        ({"long": {"entry": 1020, "stop": 1000}}, {"long": None, "short": None}),
+        ({"long": {"entry": True, "stop": 1000, "target": 1050}}, {"long": None, "short": None}),
+        ("none", None),
+        (None, None),
+    ],
+)
+def test_trade_plans_keep_only_prices_in_trade_order(raw, kept):
+    assert chart_analysis.normalize_trade_plans(raw) == kept
+
+
+def test_the_system_writes_the_payoff_line_of_a_plan():
+    req = _plan_request()
+    atr = _compute_stats(req.candles, req.interval)["atr14"]
+    reply = _plan_reply(trade_plans={"long": {"entry": 1020, "stop": 1000, "target": 1050}, "short": None})
+    summary, _, _ = chart_analysis._extract_structured_for_request(reply, req)
+    assert summary["trade_plans"] == {"long": {"entry": 1020, "stop": 1000, "target": 1050}, "short": None}
+    lines = summary["long_plan"].splitlines()
+    assert [line[:4] for line in lines] == ["- 進場", "- 停損", "- 目標", "- 賺賠", "- 放棄"]
+    risk_atr = 20 / atr
+    odds = chart_analysis._stop_touch_odds(risk_atr)
+    assert odds is not None
+    assert lines[3] == f"- 賺賠：進場 **1,020**，風險 20（約 {risk_atr:.1f} ATR，20 根內{odds} 被碰到）、空間 30，**1.5R**"
+    # The side that stands aside is left as written.
+    assert summary["short_plan"] == "- 觀望：無訊號\n- 再評估：跌破 1,000"
+
+
+def test_a_payoff_line_the_model_wrote_is_replaced_and_thin_room_is_marked():
+    req = _plan_request(interval="1W")
+    text = _PLAN_TEXT.replace("- 放棄", "- 賺賠：風險 20、空間 99，5.0R\n- 放棄")
+    reply = _plan_reply(long_plan=text, trade_plans={"long": {"entry": 1020, "stop": 1000, "target": 1045}})
+    summary, _, _ = chart_analysis._extract_structured_for_request(reply, req)
+    payoff = [line for line in summary["long_plan"].splitlines() if line.startswith("- 賺賠")]
+    atr = _compute_stats(req.candles, req.interval)["atr14"]
+    # Weekly bars have no backtested odds, so only the distance is given.
+    assert payoff == [f"- 賺賠：進場 **1,020**，風險 20（約 {20 / atr:.1f} ATR）、空間 25，**1.2R**，空間不足"]
+
+
+def test_prices_sent_with_a_plan_that_stands_aside_are_dropped():
+    reply = _plan_reply(trade_plans={
+        "long": {"entry": 1020, "stop": 1000, "target": 1050},
+        "short": {"entry": 1000, "stop": 1010, "target": 980},
+    })
+    summary, _, _ = chart_analysis._extract_structured_for_request(reply, _plan_request())
+    assert summary["trade_plans"]["short"] is None
+    assert "賺賠" not in summary["short_plan"]
+
+
+@pytest.mark.parametrize("focus", ["overview", "structure", "risk"])
+def test_other_focuses_carry_no_trade_plans(focus):
+    reply = _plan_reply(trade_plans={"long": {"entry": 1020, "stop": 1000, "target": 1050}})
+    summary, _, _ = chart_analysis._extract_structured_for_request(reply, _plan_request(focus))
+    assert "trade_plans" not in summary
+    assert summary["long_plan"] == _PLAN_TEXT
+
+
+def test_a_reply_without_trade_plans_is_left_as_written():
+    summary, _, _ = chart_analysis._extract_structured_for_request(_plan_reply(), _plan_request())
+    assert "trade_plans" not in summary
+    assert summary["long_plan"] == _PLAN_TEXT
+
+
+def test_saved_summaries_keep_their_trade_plans():
+    plans = {"long": {"entry": 1020, "stop": 1000, "target": 1050}, "short": None}
+    saved = _sanitize_summary({"bias": "bullish", "direction": "偏多", "long_plan": _PLAN_TEXT, "trade_plans": plans})
+    assert saved["trade_plans"] == plans

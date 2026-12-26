@@ -9,8 +9,19 @@ that lies beyond the entry; touching it fills there. A side still open when the
 HORIZON_BARS-th bar of the interval closes is marked to market at that close,
 so on a random walk the average result is about 0R.
 
-The plans themselves wait for pullbacks or confirmations; this does not
-simulate those entry conditions, only the direction, invalidation and target.
+A plan that names its own entry, stop and target prices (``trade_plans`` in the
+summary) is graded as written instead. Each side waits for its entry price: it
+is entered at the first one-minute bar that trades there, or at that bar's open
+when price gaps across it, as an order resting at that price would be. A side
+is not entered, and counts in no total, when HORIZON_BARS interval bars close
+first or when a bar closes beyond the stop first. Price reaching the target
+before the entry cancels nothing: plans do not say so, and their targets are
+often a level price is already at. Once entered it is walked like any other
+side, from the bar after the entry, with the plan's own stop and target. The
+confirming close a plan may ask for is not simulated.
+
+Plans without those prices wait for pullbacks or confirmations too; for them
+this does not simulate the entry, only the direction, invalidation and target.
 
 A stop a small part of the interval's ATR from the entry is no trade whose R
 says anything: the close that takes it out lies several times that distance
@@ -49,6 +60,10 @@ METHOD_VERSION = 1
 HORIZON_BARS = 20
 SIDES = ("long", "short")
 RESULTS = ("target", "stop", "open")
+# A planned side whose entry price never traded.
+NO_FILL = "no_fill"
+NO_PLAN = "這一邊沒有計畫"
+NO_PLANS = "多空都沒有計畫可評"
 FAVORED_SIDE = {"bullish": "long", "bearish": "short"}
 
 SESSION_OPENS = {"FUT": (time(8, 45), time(15, 0)), "STK": (time(9, 0),)}
@@ -305,6 +320,65 @@ def grade_side(
     return pending | {"exit": None, "exit_time": None}
 
 
+def _plan_prices(plan: Any, side: str) -> tuple[float, float, float] | None:
+    """A stored plan's entry, stop and target when they are prices in trade order."""
+    if not isinstance(plan, dict):
+        return None
+    prices = [_price(plan.get(key)) for key in ("entry", "stop", "target")]
+    if any(price is None for price in prices):
+        return None
+    entry, stop, target = prices
+    if not ((stop < entry < target) if side == "long" else (target < entry < stop)):
+        return None
+    return entry, stop, target
+
+
+def _unfilled(reason: str, entry: float, stop: float, target: float) -> dict:
+    return _skip(reason, target=target, stop=stop) | {"result": NO_FILL, "how": "plan", "entry": entry, "entry_time": None}
+
+
+def grade_plan(bars: list[dict], flags: list[bool], start: int, plan: Any, side: str) -> dict:
+    """Grade one side of a plan as written: wait for its entry price, then walk its stop and target.
+
+    ``flags`` covers bars from ``start`` on. The wait and the walk each last at
+    most HORIZON_BARS closes of the interval.
+    """
+    prices = _plan_prices(plan, side)
+    if prices is None:
+        return _skip(NO_PLAN)
+    entry, stop, target = prices
+    if abs(entry - stop) < entry * MIN_RISK_RATIO:
+        return _skip(TOO_CLOSE, target=target, stop=stop)
+    sign = 1 if side == "long" else -1
+    # Price comes down to an entry below it and up to one above it, whichever the side.
+    from_above = bars[start]["open"] > entry
+    closes = 0
+    for offset, closing in enumerate(flags):
+        bar = bars[start + offset]
+        if (bar["low"] <= entry) if from_above else (bar["high"] >= entry):
+            price = min(bar["open"], entry) if from_above else max(bar["open"], entry)
+            if sign * (price - stop) <= 0 or sign * (target - price) <= 0:
+                return _unfilled("開盤就跳過計畫的停損或目標", entry, stop, target)
+            if abs(price - stop) < price * MIN_RISK_RATIO:
+                return _skip(TOO_CLOSE, target=target, stop=stop)
+            filled = {"reason": None, "target": target, "stop": stop, "how": "plan",
+                      "entry": price, "entry_time": bar["time"].isoformat()}
+            rest = flags[offset + 1:]
+            if not rest:
+                # Entered on the last bar there is: nothing has happened to it yet.
+                return filled | {"result": "pending", "exit": None, "exit_time": None, "r": 0.0}
+            # Walked from the next bar: what the entry bar did before the fill is not known.
+            return filled | grade_side(bars, rest, start + offset + 1, price, stop, target, side)
+        if not closing:
+            continue
+        closes += 1
+        if (bar["close"] < stop) if side == "long" else (bar["close"] > stop):
+            return _unfilled("還沒到進場價就先失效", entry, stop, target)
+        if closes >= HORIZON_BARS:
+            return _unfilled(f"{HORIZON_BARS} 根內沒到進場價", entry, stop, target)
+    return _unfilled(None, entry, stop, target) | {"result": "pending"}
+
+
 def interval_atr(bars: list[dict], kind: str, minutes: int) -> list[float | None]:
     """For each one-minute bar, the Wilder ATR of the interval bars closed when its own began.
 
@@ -526,6 +600,12 @@ def _entered(job: dict, frame: dict) -> int | None:
     return start
 
 
+def _side_entry(outcome: dict, side: str) -> float:
+    """Where a graded side was entered: a planned side at its own price, any other at the analysis."""
+    own = _price(outcome[side].get("entry"))
+    return outcome["entry"] if own is None else own
+
+
 def stop_risks(job: dict, frame: dict, outcome: dict) -> dict[str, float]:
     """Each graded side's stop distance in ATRs of its interval at the entry; none while that ATR is unknown."""
     start = _entered(job, frame)
@@ -533,7 +613,7 @@ def stop_risks(job: dict, frame: dict, outcome: dict) -> dict[str, float]:
     if not own:
         return {}
     return {
-        side: round(abs(outcome["entry"] - outcome[side]["stop"]) / own, 4)
+        side: round(abs(_side_entry(outcome, side) - outcome[side]["stop"]) / own, 4)
         for side in SIDES
         if outcome[side]["result"] in RESULTS
     }
@@ -550,7 +630,7 @@ def side_baselines(job: dict, frame: dict, outcome: dict) -> dict[str, dict | No
     if start is None:
         return None
     return {
-        side: baseline(frame, start, outcome["entry"], outcome[side]["stop"], outcome[side]["target"],
+        side: baseline(frame, start, _side_entry(outcome, side), outcome[side]["stop"], outcome[side]["target"],
                        since=job["since"], seed=str(job["id"]))
         for side in SIDES
         if outcome[side]["result"] in RESULTS
@@ -597,6 +677,17 @@ def _bar_minutes(kind: str, minutes: int, day_only: bool) -> list[int]:
             for begun in range(0, length, minutes)]
 
 
+def _plans(summary: Any) -> dict | None:
+    """The plan prices a summary carries; None for one graded from its invalidation and target text."""
+    plans = summary.get("trade_plans") if isinstance(summary, dict) else None
+    return plans if isinstance(plans, dict) else None
+
+
+def _horizons(summary: Any) -> int:
+    """How many horizons a record's sides can last: one to wait for a planned entry, one to walk."""
+    return 1 if _plans(summary) is None else 2
+
+
 def _walk_days(row: dict) -> int:
     """Days a record's walk reaches from a usual entry, its entry day included.
 
@@ -611,7 +702,9 @@ def _walk_days(row: dict) -> int:
     if kind not in SESSION_OPENS or minutes is None or minutes <= 0:
         return 1
     bars = _bar_minutes(kind, minutes, kind == "STK" or row.get("session_mode") == "day")
-    later = sum(length * ((bar + HORIZON_BARS - 1) // len(bars)) for bar, length in enumerate(bars))
+    # A plan graded as written may wait a whole horizon for its entry before its walk begins.
+    horizon = HORIZON_BARS * _horizons(row.get("summary"))
+    later = sum(length * ((bar + horizon - 1) // len(bars)) for bar, length in enumerate(bars))
     return 1 + math.floor(later / sum(bars) + 0.5)
 
 
@@ -632,7 +725,7 @@ def prepare(row: dict) -> tuple[dict | None, dict | None]:
         return None, _outcome("ungraded", "沒有摘要")
     day_only = kind == "STK" or row.get("session_mode") == "day"
     per_day = _per_day(kind, day_only)
-    trading_days = math.ceil(HORIZON_BARS * minutes / per_day) + 1
+    trading_days = math.ceil(HORIZON_BARS * _horizons(summary) * minutes / per_day) + 1
     span = math.ceil(trading_days * 7 / 5) + FETCH_BUFFER_DAYS
     try:
         start = datetime.fromisoformat(str(row.get("generated_at") or row.get("created_at") or ""))
@@ -668,11 +761,17 @@ def grade(job: dict, bars: list[dict], *, now: datetime, data_complete: bool) ->
             return _outcome("ungraded", "分析之後沒有行情資料")
         return _outcome("pending", "等待分析之後的行情")
     entry = bars[start]["open"]
-    # Each interval bar holds at most `minutes` one-minute bars, so this covers the horizon.
-    flags = closing_flags(bars, job["kind"], job["minutes"], now, start, (HORIZON_BARS + 1) * job["minutes"] + 1)
     summary = job["summary"]
+    plans = _plans(summary)
+    # Each interval bar holds at most `minutes` one-minute bars, so this covers the horizon,
+    # and the wait before it when the plan names its entry.
+    reach = (HORIZON_BARS * _horizons(summary) + 1) * job["minutes"] + 1
+    flags = closing_flags(bars, job["kind"], job["minutes"], now, start, reach)
     sides: dict[str, dict] = {}
     for side in SIDES:
+        if plans is not None:
+            sides[side] = grade_plan(bars, flags, start, plans.get(side), side)
+            continue
         stop, reason = pick_stop(summary.get("levels"), side, entry)
         target = parse_target(summary.get(f"{side}_target"), side, entry)
         if stop is None:
@@ -687,13 +786,15 @@ def grade(job: dict, bars: list[dict], *, now: datetime, data_complete: bool) ->
     fields = {"entry": entry, "entry_time": bars[start]["time"].isoformat(), **sides}
     graded_sides = [result for result in sides.values() if result["result"] != "skip"]
     if not graded_sides:
-        return _outcome("ungraded", NOTHING_GRADED, **fields)
+        return _outcome("ungraded", NOTHING_GRADED if plans is None else NO_PLANS, **fields)
     if any(result["result"] == "pending" for result in graded_sides):
         if not data_complete:
             return _outcome("pending", None, **fields)
         last = bars[start + len(flags) - 1]
         for side, result in sides.items():
-            if result["result"] == "pending":
+            if result["result"] == "pending" and result.get("how") == "plan" and not result.get("entry_time"):
+                sides[side] = result | {"result": NO_FILL, "reason": "行情結束前沒到進場價"}
+            elif result["result"] == "pending":
                 sides[side] = result | {"result": "open", "exit": last["close"], "exit_time": last["time"].isoformat()}
         fields |= sides
         return _outcome("final", f"資料不足 {HORIZON_BARS} 根，以最後一根收盤計", **fields)
@@ -792,6 +893,7 @@ def summarize(items: list[dict]) -> dict:
     opposite: list[dict] = []
     by_side: dict[str, list[dict]] = {side: [] for side in SIDES}
     groups: dict[str, dict[str, list[dict]]] = {"focus": {}, "provider": {}, "interval": {}}
+    planned = [item[side] for item in final for side in SIDES if item[side].get("how") == "plan"]
     for item in final:
         # The entry day, and how many days the walk can last, group sides that moved together
         # when the baseline gap gets its error.
@@ -826,6 +928,11 @@ def summarize(items: list[dict]) -> dict:
         "final": len(final),
         "pending": sum(item["status"] == "pending" for item in items),
         "ungraded": sum(item["status"] == "ungraded" for item in items),
+        # Sides graded as their plan was written, and how many of them reached their entry price.
+        "plans": {
+            "sides": len(planned),
+            "filled": sum(side["result"] in RESULTS for side in planned),
+        },
         "favored": _stats(favored),
         "opposite": _stats(opposite),
         "long": _stats(by_side["long"]),
@@ -991,6 +1098,10 @@ class ChartAnalysisScorecard:
         for row in rows:
             outcome = outcomes[row["id"]]
             if outcome.get("status") != "final" or _decided(outcome):
+                continue
+            if not any((outcome.get(side) or {}).get("result") in RESULTS for side in SIDES):
+                # No side was entered, so there is no stop or target to hold random entries to.
+                outcomes[row["id"]] = finals[row["id"]] = _settled(outcome, {})
                 continue
             again = _retry_at(outcome)
             if again is not None and now < again:

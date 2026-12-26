@@ -124,10 +124,22 @@ export interface ChartAnalysisRequest {
 /** Keep multi-line summary fields nested under their Markdown list item. */
 const indentLines = (text: string) => text.replace(/\n/g, '\n  ');
 
+/** One side of an entry plan in prices: the stop behind the entry and the target ahead of it. */
+export interface ChartAiTradePlan {
+    entry: number;
+    stop: number;
+    target: number;
+}
+
 export interface ChartAiSummary {
     /** Direct reply to the user's optional question; absent when none was asked. */
     answer?: string;
     levels?: ChartLevel[];
+    /**
+     * The plans' own prices, sent by the entry-and-exit focus; a side that stands aside is null.
+     * The scorecard grades a record that has them as its plans are written.
+     */
+    trade_plans?: { long: ChartAiTradePlan | null; short: ChartAiTradePlan | null };
     long_target?: string;
     short_target?: string;
     bias: 'bullish' | 'bearish' | 'neutral';
@@ -226,7 +238,7 @@ export interface ChartAnalysisRecordListResponse {
 export const UNPINNED_QUOTA_WARN_RATIO = 0.9;
 
 /** How one side of a saved analysis played out, graded by the scorecard. */
-export type ChartAiOutcomeResult = 'target' | 'stop' | 'open' | 'pending' | 'skip';
+export type ChartAiOutcomeResult = 'target' | 'stop' | 'open' | 'pending' | 'skip' | 'no_fill';
 
 /** The same stop and target distances entered long and short at random minutes before the analysis. */
 export interface ChartAiOutcomeBase {
@@ -239,8 +251,14 @@ export interface ChartAiOutcomeBase {
 
 export interface ChartAiOutcomeSide {
     result: ChartAiOutcomeResult;
-    /** Why a side was not graded (skip). */
+    /** Why a side was not graded (skip), or why its planned entry never traded (no_fill). */
     reason: string | null;
+    /** 'plan' when the side was graded as its plan is written: entered at its own price, not at the analysis. */
+    how?: 'plan';
+    /** A planned side's entry: the price it was entered at, or the planned one while it has not been. */
+    entry?: number | null;
+    /** When a planned side was entered; null while it waits and when it never was. */
+    entry_time?: string | null;
     target: number | null;
     stop: number | null;
     exit: number | null;
@@ -316,6 +334,8 @@ export interface ChartAiScorecardSummary {
     final: number;
     pending: number;
     ungraded: number;
+    /** Sides graded as their plan is written, and how many of them reached their entry price. */
+    plans?: { sides: number; filled: number };
     /** The side the analysis leaned to: long when bullish, short when bearish. */
     favored: ChartAiScorecardStats;
     opposite: ChartAiScorecardStats;
