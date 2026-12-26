@@ -148,7 +148,7 @@ async function nativeFields(scope,type,tab){
   const kind=await input.getAttribute('type');let value;
   if(kind==='date')value=label==='有效開始日'?taipeiToday:label==='有效日期'?dayOffset(1):label==='開始日期'?dayOffset(-1):taipeiToday;
   else if(kind==='number')value=({'快線週期':'12','慢線週期':'26','信號線週期':'9','RSV 週期':'9','K 週期':'3','D 週期':'3','計算週期':'20','履約價':'40000','共同口數':'1','口數':'1','股數':'1000','數量（股）':'1000','加減檔數':'0','追蹤距離（%）':'5','停損觸發價':'90','停利觸發價':'110','門檻':'100'})[label]??'100';
-  else value=({'股票代號':type==='fuboncorporate'&&tab===1?'0050':'2330','ETF 代號':'0050','商品代號':tab===0?'TXF':'TXO','具體月份契約':'TMFK6','指數代號':'IX0001','契約月份':taipeiToday.slice(0,7).replace('-',''),'第一腳契約':'TXFK6','第二腳契約':'TXFL6','條件單號':'QA-GUID','批次序號':'QA-BATCH-1','名稱或代碼':''})[label]??'';
+  else value=({'股票代號':type==='fuboncorporate'&&tab===1?'0050':'2330','ETF 代號':'0050','商品代號':tab===0?'TXF':'TXO','具體月份契約':'TMFK6','指數代號':'IX0001','契約月份':taipeiToday.slice(0,7).replace('-',''),'第一腳契約':'TXFK6','第二腳契約':'TXFL6','批次序號':'QA-BATCH-1','名稱或代碼':''})[label]??'';
   await input.fill(value);
  }
  if(type==='fubonhistory'&&tab===0)await scope.getByLabel('盤別').selectOption({label:'夜盤'});
@@ -170,6 +170,8 @@ async function nativeQueryChecks(){
  results.push({check:'native-read-accounts-distinct-from-local-paper-trading',trading,native});
  for(const {type,label}of metadata){
   const scope=nativeScope(type),nav=scope.getByRole('navigation',{name:label+'功能',exact:true}),tabs=await nav.getByRole('button').allTextContents();
+  // 條件單面板第一頁是自動查詢的清單，由 verify-condition-panel.mjs 驗證
+  if(type==='fuboncondition'){expect(tabs.shift()).toBe('我的條件單');await expect(scope.getByRole('list',{name:'條件單清單'}).getByRole('listitem')).not.toHaveCount(0);for(const button of await scope.getByRole('button',{name:/^取消 /}).all())await expect(button).toBeDisabled();}
   expect(tabs.length).toBe(nativeOperations[type].length);
   for(let tab=0;tab<tabs.length;tab++){
    await nav.getByRole('button',{name:tabs[tab],exact:true}).click();await nativeFields(scope,type,tab);
@@ -191,7 +193,6 @@ async function nativeQueryChecks(){
     await scope.getByRole('button',{name:'檢核草稿',exact:true}).click();const response=await waiting,checked=await response.json();
     if(response.status()!==200)draftFailures.push({type,tab,operation:nativeActions[type][tab],status:response.status(),checked});
     else expect(checked.submitted).toBe(false);
-    if(type==='fuboncondition')await expect(scope.getByRole('button',{name:'核對取消條件單',exact:true})).toBeDisabled();
     results.push({check:'paper-native-write-disabled-draft-validated',type,tab,operation:nativeActions[type][tab],checked});
    }
    await scope.screenshot({path:path.join(artifacts,`${type}-${tab}-1600.png`),animations:'disabled'});
@@ -330,7 +331,7 @@ class ReadGroup:
         if method in {'place_order','batch_place_order','multi_condition','trail_profit','cancel_condition_orders'}:return forbidden('sdkWrites')
         if method not in reads[self.name]:count('sdkTransactions');raise AssertionError('Unapproved SDK method '+method)
         def call(*args,**kw):
-            count('sdkReads',self.name+'.'+method,dict(args=[getattr(x,'marker',str(x)) for x in args],kwargs=kw))
+            count('sdkReads',self.name+'.'+method,dict(args=[getattr(x,'marker',str(x)) for x in args],kwargs={k:str(v) for k,v in kw.items()}))
             return ok(read_payload(method,args,kw))
         return call
 market_map={('ownership','institutional_trades'):'INSTITUTIONAL',('ownership','director_holdings'):'DIRECTOR',('ownership','etf_holdings'):'ETF',('ownership','tdcc_distribution'):'TDCC',('corporate_actions','dividends'):'DIVIDENDS',('corporate_actions','capital_changes'):'CAPITAL',('corporate_actions','listing_applicants'):'LISTINGS',('historical','stats'):'STATS',('historical','daily'):'DAILY'}
@@ -438,7 +439,7 @@ globalThis.fetch=async()=>{throw new Error('QA forbids metadata upstream');};
 const loaded=await loadConfigFromFile({command:'serve',mode:'development'},${JSON.stringify(path.join(root, 'vite.config.ts'))},process.cwd());
 process.chdir(${JSON.stringify(root)});
 const server=await createServer({...loaded.config,configFile:false,root:${JSON.stringify(root)},envDir:${JSON.stringify(temporary)},cacheDir:${JSON.stringify(path.join(temporary, 'vite-cache'))},server:{...loaded.config.server,host:'127.0.0.1',port:${uiPort},strictPort:true,fs:{...loaded.config.server.fs,allow:[...loaded.config.server.fs.allow,${JSON.stringify(root)},${JSON.stringify(await realpath(path.join(root, 'node_modules')))}]}}});await server.listen();`);
-    run(path.join(root, 'server/.venv/bin/python'), [backend], { PYTHONPATH: path.join(root, 'server'), PANEL_TEMP: temporary, PANEL_API_PORT: String(apiPort), PANEL_ORIGIN: origin, PANEL_LAUNCH: launch });
+    run(process.env.FUBON_QA_PYTHON || path.join(root, 'server/.venv/bin/python'), [backend], { PYTHONPATH: path.join(root, 'server'), PANEL_TEMP: temporary, PANEL_API_PORT: String(apiPort), PANEL_ORIGIN: origin, PANEL_LAUNCH: launch });
     run(process.execPath, [viteFile], { VITE_API_TARGET: `http://127.0.0.1:${apiPort}`, VITE_API_BASE: '', VITE_STREAM_BASE: origin, VITE_DEV_SERVER_PORT: '' });
     await ready(`http://127.0.0.1:${apiPort}/api/v1/passkeys/status`); await ready(origin);
     browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || 'chrome', headless: true });

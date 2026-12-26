@@ -244,9 +244,19 @@ def test_cancel_checks_selected_account_guid_and_works_without_market_socket(nat
 
 def test_cancel_rejects_foreign_guid_before_cancel_method(native):
     native.stock.get_condition_order_by_id.return_value = ok([dict(guid='someone-else')])
-    with pytest.raises(ValueError, match='此帳戶'):
+    with pytest.raises(HTTPException, match='此帳戶') as error:
         native.adapter.action(action(native, 'condition_cancel'))
+    assert error.value.status_code == 422
     native.stock.cancel_condition_orders.assert_not_called()
+
+
+def test_cancel_whose_lookup_fails_sends_nothing_and_does_not_lock_the_account(native):
+    native.stock.get_condition_order_by_id.return_value = NS(is_success=False, message='查詢失敗', data=None)
+    with pytest.raises(HTTPException, match='沒有送出取消') as error:
+        native.adapter.action(action(native, 'condition_cancel'))
+    assert error.value.status_code == 422
+    native.stock.cancel_condition_orders.assert_not_called()
+    assert native.adapter.pending_attempts(action(native).account) == []
 
 
 def test_same_request_is_dispatched_once_and_changed_body_rejected(native):

@@ -10,7 +10,7 @@ import time
 import uuid
 
 from .account_rate import ACCOUNT_READS, ACCOUNT_WINDOW_SECONDS
-from .condition_lines import condition_lines, contract_month, record_month
+from .condition_lines import condition_lines, condition_records, contract_month, record_month
 from .config import Config, SANDBOX_URL
 from .mapping import (TAIPEI, contract_from_ticker, enum_name, field, market_events, market_trades,
                       normalize_trade, now, number, snapshot, stamp, symbol_alias, unwrap)
@@ -1882,9 +1882,9 @@ class Broker:
             day, night = "Future", "FutureNight"
         return [("regular", {"market_type": day}), ("afterhours", {"market_type": night})]
 
-    def _condition_rows(self, client, raw, params):
+    def _condition_rows(self, client, raw, params, method="get_condition_order"):
         """One 條件單 query; raises unless Fubon answered with a full list or 查無資料."""
-        result = client.get_condition_order(raw, **params)
+        result = getattr(client, method)(raw, **params)
         reply = str(field(result, "message", "") or "").strip()
         if not field(result, "is_success", False) and (
                 reply in _EMPTY_ORDER_REPLIES
@@ -1930,17 +1930,18 @@ class Broker:
             live.append(dict(guid=str(field(row, "guid", "") or ""), status=status or "狀態不明"))
         return live
 
-    # A chart asks again one second after a report, so rows this fresh never
-    # predate the change it is asking about.
+    # The 條件單 list asks again at least one second after the last report, so rows
+    # this fresh never predate the change it is asking about. Charts may ask
+    # sooner after a running read, and read once more six seconds later.
     _CONDITION_SHARE_SECONDS = 0.9
 
-    def _shared_condition_rows(self, account, futures):
+    def _shared_condition_rows(self, account, futures, method="get_condition_order"):
         """([(session, rows)], failures) of an account, read once for all charts asking together.
 
         One answer covers every product, and the read quota is shared with order
         and position queries: ten charts must not cost ten times as much.
         """
-        key = (account["account_type"], account["broker_id"], account["account_id"])
+        key = (account["account_type"], account["broker_id"], account["account_id"], method)
         asked = time.monotonic()
         with self.condition_read_lock:
             shared = self.condition_reads.get(key)
@@ -1957,11 +1958,26 @@ class Broker:
                 try:
                     with self.lock:
                         self.ready()
-                        sessions.append((session, self._condition_rows(client, raw, params)))
+                        sessions.append((session, self._condition_rows(client, raw, params, method)))
                 except Exception as exc:
                     failed.append(dict(session=session, message=str(exc) or "富邦未回覆原因"))
             self.condition_reads[key] = (started, sessions, failed)
             return sessions, failed
+
+    def condition_list(self, account):
+        """Every 條件單 of one broker account: both futures sessions, 移動鎖利 included.
+
+        Fubon answers each session and 移動鎖利 separately, so each reports its own
+        failure: a missing part must never read as "no 條件單". Read-only, and
+        available in Paper like the other native account queries.
+        """
+        futures = account["account_type"] == "F"
+        parts, failed = [], []
+        for trail, method in ((False, "get_condition_order"), (True, "get_trail_order")):
+            sessions, errors = self._shared_condition_rows(account, futures, method)
+            parts += [(session, trail, rows) for session, rows in sessions]
+            failed += [dict(error, trail=trail) for error in errors]
+        return dict(records=condition_records(parts, self._ENDED_CONDITION_WORDS), failed=failed, fetched_at=now().isoformat())
 
     def condition_lines(self, account, code):
         """Trigger prices of the broker 條件單 on exactly this contract, for the chart.

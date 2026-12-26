@@ -692,6 +692,10 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
     def native_query(body: NativeQuery):
         return native_panels.query(body)
 
+    @app.post('/api/v1/native/conditions')
+    def native_conditions(body: NativeAccount):
+        return native_panels.condition_list(body)
+
     @app.post('/api/v1/native/draft/validate')
     def native_validate(body: NativeAction):
         return native_panels.validate_action(body)

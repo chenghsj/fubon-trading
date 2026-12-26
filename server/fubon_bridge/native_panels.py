@@ -960,6 +960,10 @@ class NativePanels:
         if op == 'futopt_matched_pnl':
             return self._query_futopt_matched_pnl(q, account)
         sdk, note = self.broker.sdk, ''
+        condition_ops = {'conditions','condition_history','trails','trail_history','condition_by_id'}
+        if op in condition_ops and self._pacing_seconds > 0:
+            # Follows the 條件單 list's own reads; wait before the lock so an order is not held up.
+            ACCOUNT_READS.wait()
         with self.broker.lock:
             if op in {'credit_margin','credit_daytrade'}:
                 method = 'margin_quota' if op=='credit_margin' else 'daytrade_and_stock_info'
@@ -979,7 +983,7 @@ class NativePanels:
                 self._dates(q, required=True, yearly=False)
                 payload = unwrap(sdk.futopt_accounting.close_position_record(account,q.start.strftime('%Y%m%d'),q.end.strftime('%Y%m%d')))
                 note = '原始口數不是配對開倉成本；此紀錄未提供逐筆損益，不自行推造。'
-            elif op in {'conditions','condition_history','trails','trail_history','condition_by_id'}:
+            elif op in condition_ops:
                 client = sdk.stock if q.account.account_type=='S' else sdk.futopt
                 params = {'market_type':self._constant('FutOptConditionMarketType','FutureNight' if q.session=='afterhours' else 'Future')} if q.account.account_type=='F' else {}
                 if op in {'condition_history','trail_history'}:
@@ -1123,6 +1127,10 @@ class NativePanels:
         factory = getattr(sdk,name,None) or getattr(constant,name)
         return factory(**params)
 
+    def condition_list(self, selector):
+        self.account(selector)
+        return self.broker.condition_list(selector.model_dump())
+
     def validate_action(self, body):
         """Local validation only, available in Paper; never dispatches a write."""
         if body.instance_id != self.broker.instance_id or self.broker.transitioning:
@@ -1199,9 +1207,14 @@ class NativePanels:
         if b.operation == 'condition_cancel':
             # Verify this account owns the GUID before requesting cancellation.
             params = dict(market_type=c('FutOptConditionMarketType',market)) if future else {}
-            rows = native_json(unwrap(client.get_condition_order_by_id(account,b.guid,**params)))
-            if not any(str(row.get('guid')) == b.guid for row in rows):
-                raise ValueError('此帳戶沒有回傳指定條件單號')
+            # Only a read so far: 422 tells the panel nothing was sent, so the
+            # account is not locked behind a manual reconciliation.
+            try:
+                rows = native_json(unwrap(self.broker._account_read(lambda: client.get_condition_order_by_id(account,b.guid,**params)))) or []
+            except ValueError as error:
+                raise HTTPException(422,f'取消前查不到這張條件單，沒有送出取消：{error}') from error
+            if not any(str(row.get('guid')) == b.guid for row in (rows if isinstance(rows,list) else [rows])):
+                raise HTTPException(422,'此帳戶沒有回傳指定條件單號，沒有送出取消')
             return lambda: client.cancel_condition_orders(account,b.guid,**params)
         if b.operation == 'batch_place':
             orders = []

@@ -1,4 +1,4 @@
-"""Read-only view of broker 條件單 for the chart: trigger price, direction, size.
+"""Read-only view of broker 條件單 for the chart and the 條件單 list.
 
 Fubon has no numeric trigger field. The price and the comparison exist only in
 the text of ``condition_content`` (official query examples, stock and futures):
@@ -7,6 +7,8 @@ the text of ``condition_content`` (official query examples, stock and futures):
 
 Nothing is guessed. A record whose product or price cannot be read is counted as
 unreadable, so the chart can say so instead of looking unprotected or protected.
+The list shows the broker's own words wherever a field cannot be read. Records
+have no end date either: the period is read from the same text.
 """
 from __future__ import annotations
 
@@ -80,6 +82,23 @@ def _amount(text):
     return (int(match[1].replace(",", "")), match[2]) if match else (None, "")
 
 
+def _side(text):
+    buy, sell = "買" in text, "賣" in text
+    return "Buy" if buy and not sell else "Sell" if sell and not buy else None
+
+
+def _child_state(child, parent_state, parent_status, ended_words):
+    """State of an exit attached to an entry; None when it cannot fire (any more)."""
+    state = condition_state(_text(child, "status"), ended_words)
+    if state == "pending" and not parent_state and any(word in parent_status for word in _UNFILLED):
+        return None
+    return state
+
+
+def _text(row, key):
+    return str(field(row, key, "") or "").strip()
+
+
 def last_day(content):
     """The last valid day (YYYY-MM-DD) in one condition text, or None."""
     match = _END.search(str(content or ""))
@@ -93,8 +112,7 @@ def _lines(row, state, session, trail):
     if not triggers:
         return []
     side_text = str(field(row, "condition_buy_sell", "") or "")
-    buy, sell = "買" in side_text, "賣" in side_text
-    side = "Buy" if buy and not sell else "Sell" if sell and not buy else None
+    side = _side(side_text)
     closing = "平倉" in str(field(row, "action", "") or "") or "現股賣" in side_text
     quantity, unit = _amount(field(row, "condition_volume"))
     filled, filled_unit = _amount(field(row, "condition_filled_volume"))
@@ -136,8 +154,8 @@ def condition_lines(sessions, matches, ended_words):
             if not state:
                 children += list(field(row, "detail_records", None) or [])
             for child in children:
-                child_state = condition_state(str(field(child, "status", "") or "").strip(), ended_words)
-                if child_state and not (child_state == "pending" and not state and any(word in status for word in _UNFILLED)):
+                child_state = _child_state(child, state, status, ended_words)
+                if child_state:
                     live.append((child, child_state, False))
             for record, record_state, record_trail in live:
                 guid = str(field(record, "guid", "") or "")
@@ -153,3 +171,81 @@ def condition_lines(sessions, matches, ended_words):
                 if guid:
                     seen[guid] = (session, drawn)
     return lines, unreadable
+
+
+_PERIOD = re.compile(r"^\s*當?(?:自|從)\s*(\d{4}/\d{2}/\d{2})\s*(?:至|到)\s*(\d{4}/\d{2}/\d{2})\s*內?\s*當?")
+_UNTIL = re.compile(r"\s*(?:全部|部份|部分)成交為止\s*$")
+
+
+def _clauses(content):
+    """The conditions of one text: a price comparison, or the broker's words for it."""
+    found = []
+    for clause in re.split(r"[，,]\s*且", _UNTIL.sub("", _PERIOD.sub("", content))):
+        clause = clause.strip()
+        matches = list(_PRICE.finditer(clause))
+        if len(matches) == 1 and not clause[matches[0].end():].strip():
+            basis, words, price = matches[0].groups()
+            # The watched product may differ from the ordered one.
+            found.append(dict(on=clause[:matches[0].start()].strip(), basis=basis,
+                              comparison=_COMPARISONS[words], price=float(price.replace(",", ""))))
+        elif clause:
+            found.append(dict(text=clause))
+    return found
+
+
+def _described(row, state):
+    content, action = _text(row, "condition_content"), _text(row, "action")
+    period = _PERIOD.match(content)
+    detail = re.search(r"\(([^()]+)\)", action)
+    volume = _text(row, "condition_volume")
+    quantity, unit = _amount(volume)
+    filled, filled_unit = _amount(field(row, "condition_filled_volume"))
+    side_text = _text(row, "condition_buy_sell")
+    return dict(
+        guid=_text(row, "guid"), state=state or "ended", status=_text(row, "status"),
+        side=_side(side_text), side_text=side_text, action=detail[1].strip() if detail else "",
+        triggers=_clauses(content), content=content, price_text=_text(row, "condition_price"),
+        quantity=quantity, unit=unit, volume_text=volume, filled=filled if filled_unit == unit else None,
+        start=period[1] if period else _text(row, "start_date"),
+        end=period[2] if period else _text(row, "end_date"),
+        error=_text(row, "error_message"))
+
+
+def condition_records(sessions, ended_words):
+    """Every record of an account, for the 條件單 list; ended ones included.
+
+    ``sessions`` is [(session, from the trail query, rows)]. ``query_session`` is
+    where the record was found, which is what a cancel has to name; ``session`` is
+    None when both sessions returned it. ``active`` means it, or an exit attached
+    to it, may still fire.
+    """
+    records, seen = [], {}
+    for session, trail_query, rows in sessions:
+        for row in rows:
+            guid = _text(row, "guid")
+            trail = trail_query or "移動鎖利" in _text(row, "condition_type")
+            # A stop and a take can share one guid: only the same conditions are the same record.
+            identity = (guid, _text(row, "condition_content"))
+            if guid and identity in seen:
+                known = seen[identity]
+                known["trail"] = known["trail"] or trail
+                if known["query_session"] != session:
+                    known["session"] = None
+                continue
+            status = _text(row, "status")
+            state = condition_state(status, ended_words)
+            attached = [_described(child, _child_state(child, state, status, ended_words))
+                        for child in field(row, "TPSLRecord", None) or []]
+            if not state:  # Sub-orders matter only when one outlives its parent.
+                live = ((child, _child_state(child, state, status, ended_words)) for child in field(row, "detail_records", None) or [])
+                attached += [_described(child, child_state) for child, child_state in live if child_state]
+            record = dict(_described(row, state), session=session, query_session=session, trail=trail,
+                          type=_text(row, "condition_type"), symbol=_text(row, "symbol"),
+                          # "台積電 現股賣", "國票金 (2889)", "台指期202411 買"
+                          name=re.split(r"[\s(（]", _text(row, "condition_symbol"))[0],
+                          created=_text(row, "create_time"), attached=attached,
+                          active=bool(state) or any(child["state"] != "ended" for child in attached))
+            records.append(record)
+            if guid:
+                seen[identity] = record
+    return records
