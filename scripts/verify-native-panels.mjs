@@ -135,8 +135,8 @@ async function unavailablePanelChecks() {
     await exposeApi();
 }
 
-const nativeOperations={fuboncredit:['credit_margin','credit_daytrade'],fubonaccount:['settlements','realized','close_records','maintenance'],fuboncondition:['conditions','conditions','trails','conditions'],fubonownership:['institutional','director','etf','tdcc'],fuboncorporate:['dividends','capital','listings'],fubontechnical:['sma','rsi','macd','kdj','bb','stats'],fubonhistory:['daily','option_candles'],fubonindices:['indices','index_quote'],fubonadvanced:['order_history','batch_lists','order_history']};
-const nativeActions={fuboncondition:['condition_create','condition_tpsl','trail_create','condition_create'],fubonadvanced:['dualleg_place','batch_place']};
+const nativeOperations={fuboncredit:['credit_margin','credit_daytrade'],fubonaccount:['settlements','realized','close_records','maintenance'],fuboncondition:['conditions','conditions','trails'],fubonownership:['institutional','director','etf','tdcc'],fuboncorporate:['dividends','capital','listings'],fubontechnical:['sma','rsi','macd','kdj','bb','stats'],fubonhistory:['daily','option_candles'],fubonindices:['indices','index_quote'],fubonadvanced:['order_history','batch_lists','order_history']};
+const nativeActions={fuboncondition:['condition_create','condition_tpsl','trail_create'],fubonadvanced:['dualleg_place','batch_place']};
 function dayOffset(n){return new Date(Date.parse(taipeiToday+'T00:00:00Z')+n*86400_000).toISOString().slice(0,10);}
 const nativeScope=type=>panel(nativeIds[type]).locator(`[data-api-panel="${type}"]`);
 async function nativeFields(scope,type,tab){

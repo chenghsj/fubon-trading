@@ -151,6 +151,16 @@ try {
     const size = await panel.evaluate(node => ({ client: node.clientWidth, scroll: node.scrollWidth }));
     expect(size.scroll).toBeLessThanOrEqual(size.client + 1); await panel.evaluate(node => { node.scrollTop = 0; }); await shot('narrow'); checks.push('narrow-layout-does-not-overflow');
 
+    // 建立頁預設期貨、可改選股票，沒有重複的期貨分頁
+    await page.setViewportSize({ width: 1600, height: 1100 });
+    const tabs = panel.getByRole('navigation', { name: '條件單管理功能' });
+    await expect(tabs.getByRole('button')).toHaveText(['我的條件單', '單一／多條件', '停損停利', '移動鎖利']);
+    await tabs.getByRole('button', { name: '單一／多條件' }).click();
+    await expect(panel.getByLabel('條件商品')).toHaveValue('F'); await expect(panel.getByLabel('券商查詢帳戶').locator('option:checked')).toContainText('期權'); await shot('create-futures');
+    await panel.getByLabel('條件商品').selectOption('S');
+    await expect(panel.getByLabel('股票代號')).toBeVisible(); await expect(panel.getByLabel('券商查詢帳戶').locator('option:checked')).toContainText('證券'); await shot('create-stock');
+    await tabs.getByRole('button', { name: '我的條件單' }).click(); await expect(items).toHaveCount(3, { timeout: 20000 }); checks.push('create-tabs-default-to-futures');
+
     // 只有一個入口；舊版面的 fuboncondition 原地換掉；兩個版面範本都開富邦清單
     await page.setViewportSize({ width: 1600, height: 1100 }); await qa({ fail: '', refuse: false });
     await page.getByRole('button', { name: /新增面板/ }).click();
