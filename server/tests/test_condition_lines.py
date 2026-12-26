@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from fubon_bridge.condition_lines import contract_month, price_triggers, record_month
+from fubon_bridge.condition_lines import contract_month, last_day, price_triggers, record_month
 from fubon_bridge.mapping import TAIPEI
 from test_bridge import fake_live_broker
 
@@ -46,7 +46,13 @@ def test_line_carries_direction_price_quantity_and_the_queried_session():
     assert (stop["kind"], stop["comparison"], stop["price"], stop["side"], stop["quantity"], stop["unit"], stop["session"], stop["state"]) == (
         "stop", "<=", 22280, "Sell", 2, "口", "regular", "comparing")
     assert (take["kind"], take["comparison"], take["price"], take["quantity"], take["session"]) == ("take", ">=", 22500.5, 2, "afterhours")
+    assert stop["end"] == take["end"] == "2026-11-17"
     assert result["unreadable"] == 0 and result["failed"] == [] and len(calls) == 2
+
+
+def test_last_day_is_read_from_the_text_or_unknown():
+    assert last_day("當自2024/11/15至2024/11/20內台指期") == "2024-11-20"
+    assert last_day("成交價大於21000點") is None and last_day(None) is None
 
 
 def test_short_position_exits_are_the_other_way_round():

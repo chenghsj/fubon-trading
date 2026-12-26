@@ -13,6 +13,8 @@ vi.mock('./trade', () => ({ notify: m.notify }));
 
 import { trySendBrokerExit } from './broker-exit-direct';
 import { getExitNoConfirm, setExitNoConfirm } from './broker-exit-prefs';
+import { setExitValidity } from './broker-exit-validity';
+import { dateStrOffset } from './utils/kbars';
 
 const account = { account_type: 'F', broker_id: 'B', account_id: 'A' };
 const draft: BrokerExitDraft = {
@@ -23,6 +25,7 @@ const ctx = { getLast: () => 100 as number | null, isCurrent: () => true };
 
 beforeEach(() => {
     vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-23T10:00:00+08:00') });
     m.info = { mode: 'live', instance_id: 'inst' };
     m.accounts.mockResolvedValue([account]);
     m.validate.mockResolvedValue({});
@@ -44,6 +47,17 @@ describe('trySendBrokerExit', () => {
         expect(m.submit).toHaveBeenCalledWith(expect.objectContaining({
             operation: 'condition_exit', price_type: 'Market', order_type: 'Close', quantity: 2,
         }), mode);
+    });
+    it('uses the remembered term, capped at settlement; an expired contract is not sent', async () => {
+        setExitValidity('month');
+        await trySendBrokerExit(draft, ctx);
+        expect(m.submit.mock.calls[0]![0].end).toBe(dateStrOffset(-30));
+        await trySendBrokerExit({ ...draft, deliveryDate: dateStrOffset(-2) }, ctx);
+        expect(m.submit.mock.calls[1]![0].end).toBe(dateStrOffset(-2));
+        await trySendBrokerExit({ ...draft, deliveryDate: dateStrOffset(1) }, ctx);
+        expect(m.submit).toHaveBeenCalledTimes(2);
+        expect(m.notify.mock.lastCall![0].body).toContain('結算日');
+        setExitValidity('week');
     });
     it('falls back to the dialog when switched off', async () => {
         setExitNoConfirm(false);

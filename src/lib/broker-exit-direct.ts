@@ -9,6 +9,7 @@ import { notify } from './trade';
 import { dateStrOffset } from './utils/kbars';
 import { fmtPrice } from './utils/format';
 import { getExitNoConfirm } from './broker-exit-prefs';
+import { exitDateProblem, exitEndDate, fmtExitDate, getExitValidity } from './broker-exit-validity';
 
 /**
  * 能直接送就送並回傳 true；需要使用者補資料或目前不送券商時回傳 false，
@@ -24,7 +25,11 @@ export async function trySendBrokerExit(
     const session = draft.market === 'S' ? 'regular' : draft.session;
     if (!session || !draft.account) return false;
     const title = draft.kind === 'stop' ? '停損' : '停利';
+    const term = { market: draft.market, session, deliveryDate: draft.deliveryDate };
     try {
+        const end = exitEndDate(getExitValidity(), term);
+        const problem = exitDateProblem(end, term);
+        if (problem) throw new Error(`${problem}，未送出`);
         const account = (await fetchNativeAccounts()).find(a => a.account_type === draft.market
             && a.broker_id === draft.account!.broker_id && a.account_id === draft.account!.account_id);
         if (!account) {
@@ -34,7 +39,7 @@ export async function trySendBrokerExit(
         const body = brokerExitBody({
             account, instanceId: instance, requestId: crypto.randomUUID(), symbol: draft.symbol,
             market: draft.market, plan: draft.plan, quantity: draft.quantity, trigger: draft.price,
-            limit: null, session, start: dateStrOffset(0), end: dateStrOffset(-7),
+            limit: null, session, start: dateStrOffset(0), end,
         });
         await validateNativeDraft(body);
         // 有平倉掛單（或查不到委託）：改開確認視窗顯示提醒，由使用者決定
@@ -52,7 +57,7 @@ export async function trySendBrokerExit(
         const sign = draft.plan.comparison === 'LessThanOrEqual' ? '≤' : '≥';
         notify({
             kind: 'ok', title: `${title}條件單已送至富邦`,
-            body: `${draft.symbol} 成交價 ${sign} ${fmtPrice(draft.price)} → ${draft.market === 'F' ? '範圍市價平倉' : '市價賣出'} ${draft.quantity} ${draft.market === 'F' ? '口' : '張'}，7 天內有效。取消請到「富邦智慧條件單」面板`,
+            body: `${draft.symbol} 成交價 ${sign} ${fmtPrice(draft.price)} → ${draft.market === 'F' ? '範圍市價平倉' : '市價賣出'} ${draft.quantity} ${draft.market === 'F' ? '口' : '張'}，有效至 ${fmtExitDate(end)}。取消請到「富邦智慧條件單」面板`,
         });
     } catch (reason) {
         notify({ kind: 'err', title: `${title}條件單未完成`, body: reason instanceof Error ? reason.message : String(reason) });

@@ -1,6 +1,7 @@
 // K 線圖上的富邦券商端條件單（唯讀）：同商品、同帳戶的多張圖共用一次查詢。
 // 只在切換商品、送出／取消後、委託或成交回報後、行情連線恢復、切回視窗時查，不定時輪詢。
 // 查不到就是「未知」：不留舊的線，也不顯示成沒有。
+import { exitEndText } from './broker-exit-validity';
 import { onConditionChange } from './condition-change';
 import { createFubonReconciler, createQueryRetry } from './fubon-reconcile';
 import { fetchConditionLines } from './shioaji';
@@ -28,6 +29,8 @@ export interface BrokerExitLine {
     session: ConditionSession | null;
     state: 'comparing' | 'pending' | 'unknown';
     status: string;
+    /** 最後有效日 YYYY-MM-DD；讀不出來或舊版後端沒有 */
+    end?: string | null;
 }
 export interface ConditionLinesResult {
     conditions: BrokerExitLine[];
@@ -188,6 +191,7 @@ export function exitLineTitle(line: BrokerExitLine, futures: boolean): string {
         `${side}${line.quantity === null ? '數量不明' : `${line.quantity}${line.unit}`}`,
         futures ? line.session ? SESSION_TEXT[line.session] : '盤別不明' : '',
         line.combined ? '另有條件' : '',
+        exitEndText(line.end),
         line.state === 'comparing' ? '' : line.state === 'pending' ? '未生效' : `待確認（${line.status}）`,
     ].filter(Boolean).join(' ');
 }
