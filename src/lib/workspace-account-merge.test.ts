@@ -50,3 +50,9 @@ it('內建版面不再放已併入的面板', () => {
         expect(preset.workspace.blocks.filter(b => BLOCK_META[b.type].retired), preset.name).toEqual([]);
     }
 });
+
+it('選單只有一個條件單入口，搜尋「移動鎖利」也找得到', () => {
+    const listed = Object.values(BLOCK_META).filter(m => !m.retired && m.label.includes('條件單'));
+    expect(listed.map(m => m.label)).toEqual(['條件單管理']);
+    expect(listed[0]!.description).toContain('移動鎖利');
+});

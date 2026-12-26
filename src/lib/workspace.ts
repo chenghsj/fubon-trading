@@ -569,7 +569,7 @@ export const BLOCK_META: Record<
     },
     conditional: {
         label: '條件單管理',
-        description: '集中查看、建立與取消條件單（停損、停利、觸價）',
+        description: '集中查看、建立與取消條件單（觸價、停損停利、移動鎖利）',
         category: 'trading',
         pinnable: false,
         singleton: true,
