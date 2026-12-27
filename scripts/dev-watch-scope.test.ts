@@ -49,10 +49,14 @@ describe('開發伺服器的監看範圍', () => {
         expect(inWorktree(path.join(worktree, 'server', 'log', 'client.log'))).toBe(true);
     });
 
-    it('接受正斜線路徑（監看器回報的格式）', () => {
-        const posix = (file: string) => file.split(path.sep).join('/');
-        expect(ignored(posix(at('.claude', 'worktrees', 'other', 'tsconfig.json')))).toBe(true);
-        expect(ignored(posix(at('src', 'App.tsx')))).toBe(false);
+    it('Windows 路徑：監看器回報正斜線，根目錄是反斜線', () => {
+        const onWindows = outsideFrontend('C:\\work\\fubon-trading', path.win32);
+        expect(onWindows('C:/work/fubon-trading/.claude/worktrees/other/tsconfig.json')).toBe(true);
+        expect(onWindows('C:\\work\\fubon-trading\\server\\log\\program.log')).toBe(true);
+        expect(onWindows('c:/work/fubon-trading/.fubon-dev/5179-21323.json')).toBe(true);
+        expect(onWindows('C:/work/fubon-trading/src/App.tsx')).toBe(false);
+        expect(onWindows('C:/work/fubon-trading/tsconfig.json')).toBe(false);
+        expect(onWindows('D:/work/fubon-trading/.claude/worktrees/other/tsconfig.json')).toBe(false);
     });
 
     it('repo 的 vite.config 把這個範圍交給 dev 監看器', async () => {
