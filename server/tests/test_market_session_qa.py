@@ -585,7 +585,7 @@ def test_chart_session_aligned_falls_back_to_minutes_and_regroups(market):
     assert result['Volume'] == [2, 1, 2]
 
 
-@pytest.mark.parametrize('minutes', [5, 10, 15, 30, 60])
+@pytest.mark.parametrize('minutes', [1, 5, 10, 15, 30, 60])
 def test_night_closing_print_sits_on_the_night_grid(minutes):
     # The night session's last print is stamped 05:00, the minute the session ends.
     close = instant('2026-12-10T05:00:00')
@@ -597,16 +597,26 @@ def test_night_closing_print_sits_on_the_night_grid(minutes):
     assert Broker._session_label(instant('2026-12-10T08:45:00'), minutes) == instant('2026-12-10T08:45:00') + timedelta(minutes=minutes)
 
 
+def test_off_grid_reason_names_the_bar_or_the_timeframe():
+    def bars(timeframe, time):
+        return dict(timeframe=timeframe, data=[bar('09:00'), bar(time)])
+    minute = lambda at: at.minute
+    assert Broker._off_grid(bars('60', '09:15'), 60, minute)
+    assert Broker._off_grid_reason(bars('60', '09:15'), 60, minute) == 'bar at 2026-12-11T09:15:00+08:00'
+    assert Broker._off_grid(bars('1', '10:00'), 60, minute)
+    assert Broker._off_grid_reason(bars('1', '10:00'), 60, minute) == "answered at timeframe '1'"
+
+
 def native_row(at, price, volume):
     return {"date": at.isoformat(timespec='milliseconds'), "open": price, "high": price, "low": price,
             "close": price, "volume": volume}
 
 
-@pytest.mark.parametrize('minutes', [10, 30, 60])
+@pytest.mark.parametrize('minutes', [5, 10, 15, 30, 60])
 def test_chart_session_aligned_night_closing_print_keeps_native_bars(market, minutes):
-    # The 05:00 closing print comes back as a bar of its own. Counted as a day bar it is
-    # off the 08:45 grid at these widths: the whole night was read again at one minute,
-    # and the print became the open of the day's first bar.
+    # The 05:00 closing print comes back as a bar of its own. Counted as a day bar it
+    # became the open of the day's first bar at every width, and at 10, 30 and 60 it is
+    # off the 08:45 grid as well: the whole night was read again at one minute.
     close, day_open = instant('2026-12-10T05:00:00'), instant('2026-12-10T08:45:00')
     night = [native_row(close - timedelta(minutes=minutes), 100, 5), native_row(close, 101, 1)]
     day = [native_row(day_open, 200, 7)]
