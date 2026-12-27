@@ -585,6 +585,74 @@ def test_chart_session_aligned_falls_back_to_minutes_and_regroups(market):
     assert result['Volume'] == [2, 1, 2]
 
 
+@pytest.mark.parametrize('minutes', [5, 10, 15, 30, 60])
+def test_night_closing_print_sits_on_the_night_grid(minutes):
+    # The night session's last print is stamped 05:00, the minute the session ends.
+    close = instant('2026-12-10T05:00:00')
+    assert Broker._session_offset(close) % minutes == 0
+    assert Broker._session_label(close, minutes) == close
+    # One minute later is not a night bar, and the day still opens at 08:45.
+    assert Broker._session_offset(instant('2026-12-10T05:01:00')) < 0
+    assert Broker._session_offset(instant('2026-12-10T08:45:00')) == 0
+    assert Broker._session_label(instant('2026-12-10T08:45:00'), minutes) == instant('2026-12-10T08:45:00') + timedelta(minutes=minutes)
+
+
+def native_row(at, price, volume):
+    return {"date": at.isoformat(timespec='milliseconds'), "open": price, "high": price, "low": price,
+            "close": price, "volume": volume}
+
+
+@pytest.mark.parametrize('minutes', [10, 30, 60])
+def test_chart_session_aligned_night_closing_print_keeps_native_bars(market, minutes):
+    # The 05:00 closing print comes back as a bar of its own. Counted as a day bar it is
+    # off the 08:45 grid at these widths: the whole night was read again at one minute,
+    # and the print became the open of the day's first bar.
+    close, day_open = instant('2026-12-10T05:00:00'), instant('2026-12-10T08:45:00')
+    night = [native_row(close - timedelta(minutes=minutes), 100, 5), native_row(close, 101, 1)]
+    day = [native_row(day_open, 200, 7)]
+    market.clock[0] = instant('2026-12-14T10:00:00')
+    client = market.broker.sdk.marketdata.rest_client.futopt
+    asked = set()
+    def candles(timeframe, session='regular', **kwargs):
+        asked.add(timeframe)
+        return dict(timeframe=timeframe, data=night if session == 'afterhours' else day)
+    client.historical = NS(candles=candles)
+    client.intraday.candles = candles
+    result = market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-12-10', '2026-12-14',
+                                 all_sessions=True, timeframe=minutes, session_aligned=True)
+    assert asked == {str(minutes)}
+    assert result['datetime'] == [close.isoformat(), (day_open + timedelta(minutes=minutes)).isoformat()]
+    assert result['Open'] == [100, 200]
+    assert result['Close'] == [101, 200]
+    assert result['Volume'] == [6, 7]
+
+
+def test_chart_session_aligned_minute_fallback_keeps_the_night_close_in_its_last_bar(market, caplog):
+    # A night that does fall back to minutes still ends with the 05:00 print in
+    # its own last bar, and the server log says which answer forced the fallback.
+    def minute(t):
+        return {"date": f"2026-12-10T{t}:00.000+08:00", "open": 1, "high": 1, "low": 1, "close": 1, "volume": 1}
+    market.clock[0] = instant('2026-12-14T10:00:00')
+    client = market.broker.sdk.marketdata.rest_client.futopt
+    def candles(timeframe, session='regular', **kwargs):
+        if session != 'afterhours':
+            return dict(timeframe=timeframe, data=[dict(minute('08:45'), open=9)])
+        if timeframe == '30':
+            return dict(timeframe='30', data=[minute('04:10')])  # off the 15:00 grid
+        return dict(data=[minute('04:29'), minute('04:30'), minute('04:59'), minute('05:00')])
+    client.historical = NS(candles=candles)
+    client.intraday.candles = candles
+    with caplog.at_level('INFO', logger='uvicorn.error'):
+        result = market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-12-10', '2026-12-14',
+                                     all_sessions=True, timeframe=30, session_aligned=True)
+    assert [s[11:16] for s in result['datetime']] == ['04:30', '05:00', '09:15']
+    assert result['Volume'] == [1, 3, 1]
+    assert result['Open'] == [1, 1, 9]
+    fallback = [record.getMessage() for record in caplog.records if '1m' in record.getMessage() and 'grid' in record.getMessage()]
+    assert len(fallback) == 1
+    assert 'afterhours' in fallback[0] and '30m' in fallback[0] and '2026-12-10T04:10' in fallback[0]
+
+
 @pytest.mark.parametrize('near_symbol,expected', [('TMFL6', '1!'), ('TMFA7', '202612')])
 def test_chart_near_month_history_reads_the_continuous_contract(market, near_symbol, expected):
     # The near month's chart history comes from Fubon's continuous month (1!),

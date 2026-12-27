@@ -506,17 +506,28 @@ class Broker:
             return result
 
     @staticmethod
-    def _session_offset(at):
+    def _day_session(at):
+        """True when a futures bar starting at `at` belongs to the day session.
+
+        The night session's last print is stamped 05:00, the minute the session
+        ends, so the day side starts after it. As a day bar it would sit 225
+        minutes before the 08:45 open: off the grid at 10, 30 and 60 minutes,
+        and labelled into the day's first bar.
+        """
+        return 300 < at.hour * 60 + at.minute < 900
+
+    @classmethod
+    def _session_offset(cls, at):
         """Minutes since the futures session open: 08:45 day, 15:00 night."""
         minute = at.hour * 60 + at.minute
-        return minute - 525 if 300 <= minute < 900 else (minute - 900) % 1440
+        return minute - 525 if cls._day_session(at) else (minute - 900) % 1440
 
     @classmethod
     def _session_label(cls, at, minutes):
         """Close label of the session-aligned bar holding a bar starting at `at`."""
         offset = cls._session_offset(at)
         opened = (at - timedelta(minutes=offset)).replace(second=0, microsecond=0)
-        length = 300 if 300 <= at.hour * 60 + at.minute < 900 else 840
+        length = 300 if cls._day_session(at) else 840
         index = max(1, math.ceil((offset + 1) / minutes))
         return min(opened + timedelta(minutes=index * minutes), opened + timedelta(minutes=length))
 
@@ -526,6 +537,13 @@ class Broker:
         return period > 1 and bool(rows) and (
             str(response.get("timeframe")) != str(period)
             or any(grid(stamp(row["date"])) % period for row in rows))
+
+    @staticmethod
+    def _off_grid_reason(response, period, grid):
+        """What `_off_grid` objected to, for the server log."""
+        if str(response.get("timeframe")) != str(period):
+            return f"answered at timeframe {response.get('timeframe')!r}"
+        return "bar at %s" % next(row["date"] for row in response["data"] if grid(stamp(row["date"])) % period)
 
     @classmethod
     def _candle_rows(cls, queries, session, grid=None):
@@ -576,6 +594,11 @@ class Broker:
                 if response is None:
                     continue
                 if cls._off_grid(response, period, grid):
+                    # Reading a session again at 1m is many times the rows. Say what
+                    # caused it, so a slow chart can be traced to the answer behind it.
+                    logging.getLogger("uvicorn.error").info(
+                        "kbars: %s %sm answer is off the grid (%s), reading that session again at 1m",
+                        session.get("session", "regular"), period, cls._off_grid_reason(response, period, grid))
                     return None
                 combined.extend(response.get("data", []))
             return combined
