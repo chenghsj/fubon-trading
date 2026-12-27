@@ -9,6 +9,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv, searchForWorkspaceRoot } from 'vite';
 import { configDefaults } from 'vitest/config';
 import { etfMetadataProxyPlugin } from './scripts/dev-etf-proxy';
+import { outsideFrontend } from './scripts/dev-watch-scope';
 
 // closed-source modules (AI Agent, future tiered features) live in the
 // private repo, checked out into ./modules on desktop builds; open-source
@@ -150,6 +151,10 @@ export default defineConfig(({ mode, command }) => {
             fs: {
                 allow: [searchForWorkspaceRoot(process.cwd()), modulesAllowDir],
             },
+            // Other sessions' worktrees, the Python virtualenv and the SDK logs
+            // live inside this folder but are not the frontend. Watching them
+            // reloaded the open terminal whenever a worktree was created.
+            watch: { ignored: [outsideFrontend(__dirname)] },
             proxy: {
                 // dev 打自帶 sidecar（scripts/dev-api.sh，與 CI 打包同版
                 // binary、port 21322）— 確保 API/UI 版本相符，不依賴使用
