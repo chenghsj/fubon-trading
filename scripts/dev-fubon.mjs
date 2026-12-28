@@ -39,9 +39,9 @@ function run(command, args, env = {}) {
 // The dev server sends every module as its own request and never minifies: right for
 // editing code, heavy for a terminal that stays open all day. --built serves the same
 // page as a production build, on the same origin, so browser settings carry over.
-async function build(vite, env) {
+async function build(vite, outDir, env) {
     console.log('正在建置正式版前端…');
-    const child = spawn(process.execPath, [vite, 'build'], { cwd: root, stdio: 'inherit',
+    const child = spawn(process.execPath, [vite, 'build', '--outDir', outDir], { cwd: root, stdio: 'inherit',
         detached: process.platform !== 'win32', env: { ...process.env, ...env } });
     children.push(child);
     const [code] = await once(child, 'exit');
@@ -58,9 +58,12 @@ async function start({ uiPort, apiPort, origin, noBrowser, built }) {
     // output does not depend on the port it is served from.
     const env = { VITE_API_TARGET: `http://127.0.0.1:${apiPort}`, VITE_API_BASE: '',
         VITE_STREAM_BASE: built ? '' : origin, VITE_DEV_SERVER_PORT: '' };
-    if (built) await build(vite, env);
+    // The open page fetches parts of the build as panels are first used. Each launch
+    // keeps its own copy, so `pnpm build` or a launch on other ports cannot replace it.
+    const outDir = `.fubon-dev/built-${uiPort}`;
+    if (built) await build(vite, outDir, env);
     if (stopping) return;
-    run(process.execPath, [vite, ...(built ? ['preview'] : []), '--host', '127.0.0.1', '--port', String(uiPort), '--strictPort'], env);
+    run(process.execPath, [vite, ...(built ? ['preview', '--outDir', outDir] : []), '--host', '127.0.0.1', '--port', String(uiPort), '--strictPort'], env);
     // Wait for this launch's UI before the backend opens its single-use URL.
     let ready = false;
     for (let attempt = 0; attempt < 100; attempt++) {

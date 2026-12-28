@@ -176,7 +176,9 @@ export function printStatus(status) {
     }
     console.log(`網址：${status.config.origin}`);
     const args = ` -- --ui-port ${status.config.uiPort} --api-port ${status.config.apiPort}`;
-    console.log(`查詢：pnpm status${args}\n停止：pnpm stop${args}\n重啟：pnpm restart${args}`);
+    // A restart without the flag would bring a built terminal back on the dev server.
+    const built = status.ui.processes.some(p => p.owned && /\/vite\.js preview(?:\s|$)/.test(p.identity.command)) ? ' --built' : '';
+    console.log(`查詢：pnpm status${args}\n停止：pnpm stop${args}\n重啟：pnpm restart${args}${built}`);
 }
 
 // flock is released by the kernel even if either process crashes. Never unlink its

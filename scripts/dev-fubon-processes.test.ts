@@ -98,6 +98,7 @@ describe.skipIf(!supported)('dev service commands with real isolated processes',
         const status = await f.command('status');
         expect(status.code, status.stderr).toBe(0);
         expect(status.stdout).toContain(f.root);
+        expect(status.stdout).not.toContain('--built');
         expect(status.stdout).toContain('demo');
         expect(status.stdout).toContain(String(before.pid));
         expect((await f.command('stop')).code).toBe(0);
@@ -110,11 +111,15 @@ describe.skipIf(!supported)('dev service commands with real isolated processes',
         await f.ready();
         const calls = (await readFile(path.join(f.root, 'vite-calls.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { args: string[]; stream: string });
         expect(calls.map(call => call.args[0])).toEqual(['build', 'preview']);
-        expect(calls[1].args).toEqual(['preview', '--host', '127.0.0.1', '--port', String(f.uiPort), '--strictPort']);
+        // Both use this launch's own folder, which no other build writes to.
+        const outDir = `.fubon-dev/built-${f.uiPort}`;
+        expect(calls[0].args).toEqual(['build', '--outDir', outDir]);
+        expect(calls[1].args).toEqual(['preview', '--outDir', outDir, '--host', '127.0.0.1', '--port', String(f.uiPort), '--strictPort']);
         // The build must not carry this launch's port.
         expect(calls[0].stream).toBe('');
         const status = await f.command('status', 12000, {}, ['--built']);
         expect(status.stdout).toContain('已在執行');
+        expect(status.stdout).toMatch(/重啟：pnpm restart .* --built$/m);
         const stopped = await f.command('stop');
         expect(stopped.code, stopped.stderr).toBe(0);
         expect((await f.command('status')).stdout).toContain('未執行');
