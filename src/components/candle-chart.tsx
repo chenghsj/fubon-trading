@@ -307,6 +307,9 @@ export function CandleChart({
     };
     const gapReloadAtRef = useRef(0);
     const gapRevisionRef = useRef<number | null>(null);
+    // 補抓還沒回來的那一組（historyRef 的 key）。期間 effect 重跑（重連後合約物件換新）
+    // 不得把補抓前的舊資料當成這一版的歷史。
+    const repairKeyRef = useRef('');
     // 串流斷線期間的成交不會補送：重連後補抓一次歷史，把少了成交的 K 棒換成完整的
     useStreamReconnect(() => {
         if (!barsRef.current.length) return;
@@ -1053,14 +1056,20 @@ export function CandleChart({
         const initialDays = calendarHistoryDays(Math.max(tf.days, anchorDays), tf.minutes);
         // A gap refresh is triggered by a real trade. Keep its source current
         // while REST catches up, but never carry it to another chart context.
+        // A repair still in flight continues across a re-run: the cache it
+        // copied holds the bars from before the gap, not this revision's answer.
+        const unfinished = repairKeyRef.current === key;
         const repairing = gapRevisionRef.current === historySeq && sameView &&
-            historyRef.current.key !== key;
+            (historyRef.current.key !== key || unfinished);
         if (historyRef.current.key !== key) {
             const cache = repairing ? new Map(historyRef.current.cache) : new Map<number, MinuteHistory>();
             historyRef.current = { key, cache };
             if (!repairing) liveBarsRef.current.rearm();
         }
         const { cache } = historyRef.current;
+        // Another interval was chosen before the repair answered: load it fresh.
+        if (unfinished && !repairing) cache.clear();
+        repairKeyRef.current = repairing ? key : '';
         const previous = compatibleHistory(cache, initialDays, timeframe);
         const repairSource = repairing ? previous : undefined;
         if (repairSource) loadedKeyRef.current = loadKey;
@@ -1255,11 +1264,13 @@ export function CandleChart({
                         }
                         cache.clear();
                     }
+                    if (repairKeyRef.current === key) repairKeyRef.current = '';
                     cache.set(history.resolution, history);
                     showHistory();
                 })
                 .catch(() => {
                     if (cancelled) return;
+                    if (repairKeyRef.current === key) repairKeyRef.current = '';
                     if (repairSource) {
                         history = repairSource;
                         oldestDay = Math.min(initialDays, history.days);
