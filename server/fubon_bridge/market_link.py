@@ -45,6 +45,9 @@ class Link:
         # Bumped by every disconnect/error event, so an attempt can tell that
         # its connection died before it was published as connected.
         self.epoch = 0
+        # Set by the first connection that succeeds and kept: until then nothing
+        # was lost, so a page has nothing to catch up on.
+        self.opened = False
 
 
 def connect_within(socket, timeout, failed):
