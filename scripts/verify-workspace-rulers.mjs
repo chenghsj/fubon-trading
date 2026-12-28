@@ -102,6 +102,24 @@ export async function workspaceRulerChecks(page, artifacts) {
     await expect(page.getByText('LIVE', { exact: true })).toBeVisible();
     await expect(settings).toHaveAttribute('title', '尺標精細度：極細');
     expect(await stored()).toEqual(fine);
+    // 最細 moves one stored column and an eighth of a row, and saves both.
+    await choosePrecision('最細');
+    await column.focus(); await page.keyboard.press('ArrowRight');
+    await row.focus(); await page.keyboard.press('ArrowDown');
+    const ultra = await stored();
+    expect(item(ultra, 'watchlist-0').w).toBe(item(fine, 'watchlist-0').w + 1);
+    expect(item(ultra, 'chart-0').h).toBe(item(fine, 'chart-0').h + 0.125);
+    expect(item(ultra, 'dock-0').y).toBe(item(fine, 'dock-0').y + 0.125);
+    await settings.click();
+    await expect(page.getByRole('radio', { name: '最細', exact: true })).toBeChecked();
+    await page.screenshot({ path: path.join(artifacts, 'workspace-ruler-precision-ultra.png'), animations: 'disabled' });
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await expect(page.getByText('LIVE', { exact: true })).toBeVisible();
+    expect(await stored()).toEqual(ultra);
+    await column.focus(); await page.keyboard.press('ArrowLeft');
+    await row.focus(); await page.keyboard.press('ArrowUp');
+    expect(await stored()).toEqual(fine);
     await choosePrecision('標準');
     expect(await stored()).toEqual(fine);
     for (const width of [1910, 3000, 4200, 390, 1440]) await page.setViewportSize({ width, height: 1000 });

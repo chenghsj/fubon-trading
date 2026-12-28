@@ -9,9 +9,9 @@ export interface RulerBoundary {
     positions: readonly number[];
 }
 
-export const RULER_PRECISIONS = ['standard', 'fine', 'finest'] as const;
+export const RULER_PRECISIONS = ['standard', 'fine', 'finest', 'ultra'] as const;
 export type RulerPrecision = typeof RULER_PRECISIONS[number];
-export const RULER_PRECISION_LABELS: Record<RulerPrecision, string> = { standard: '標準', fine: '精細', finest: '極細' };
+export const RULER_PRECISION_LABELS: Record<RulerPrecision, string> = { standard: '標準', fine: '精細', finest: '極細', ultra: '最細' };
 export const RULER_PRECISION_KEY = 'fubon-workspace-ruler-precision';
 // At density 3 every canonical column maps to an exact binary quarter-cell.
 export const PRECISE_GRID_DENSITY = 3;
@@ -22,10 +22,13 @@ export function loadRulerPrecision(): RulerPrecision {
     } catch { /* Storage may be unavailable; the control still works in memory. */ }
     return 'standard';
 }
+const PRECISION_DIVISORS: Record<RulerPrecision, number> = { standard: 1, fine: 2, finest: 4, ultra: 8 };
 export function rulerSteps(precision: RulerPrecision, renderDensity: number, standardDensity: number) {
-    const divisor = precision === 'standard' ? 1 : precision === 'fine' ? 2 : 4;
+    const divisor = PRECISION_DIVISORS[precision];
     // Snap to whole canonical columns, never an amount rounded away on save.
-    const columns = Math.max(1, Math.round(GRID_LEGACY_SCALE / standardDensity / divisor));
+    // The last level is always one stored column: the narrowest saved move.
+    const columns = precision === 'ultra' ? 1 : Math.max(1, Math.round(GRID_LEGACY_SCALE / standardDensity / divisor));
+    // Eighth rows stay exact binary fractions, as quarter rows do.
     return { x: columns * renderDensity / GRID_LEGACY_SCALE, y: 1 / divisor };
 }
 

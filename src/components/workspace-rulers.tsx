@@ -10,6 +10,9 @@ import { RadioGroup } from './ui/radio-group';
 import { Button } from './ui/button';
 import * as styles from './workspace-rulers.css';
 
+/** Below 10 px a rounded whole number hides the difference between levels. */
+const stepPixels = (value: number) => value < 10 ? Math.round(value * 10) / 10 : Math.round(value);
+
 interface WorkspaceRulersProps {
     layout: Layout;
     width: number;
@@ -176,7 +179,7 @@ export function WorkspaceRulers(props: WorkspaceRulersProps) {
                             aria-label={RULER_PRECISION_LABELS[value]} disabled={!props.enabled || !!props.active}>
                             <span className={styles.precisionOptionCopy}>
                                 <span>{RULER_PRECISION_LABELS[value]}</span>
-                                <small>橫向 {Math.round(steps.x * columnStep)} px · 縱向 {steps.y * gridRowStep} px</small>
+                                <small>橫向 {stepPixels(steps.x * columnStep)} px · 縱向 {stepPixels(steps.y * gridRowStep)} px</small>
                             </span>
                             <span className={styles.precisionCheck} aria-hidden="true">
                                 <RadioGroupPrimitive.Indicator><Check size={15} strokeWidth={2} /></RadioGroupPrimitive.Indicator>

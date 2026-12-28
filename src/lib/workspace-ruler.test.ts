@@ -80,6 +80,11 @@ describe('workspace ruler boundaries', () => {
         expect(finest.x).toBeLessThan(fine.x);
         expect(Number.isInteger(finest.x * 4)).toBe(true);
         expect([standard.y, fine.y, finest.y]).toEqual([1, 0.5, 0.25]);
+        const ultra = rulerSteps('ultra', 3, density);
+        // One stored column, a quarter of a density-3 cell; never wider than 極細.
+        expect(ultra.x).toBe(0.25);
+        expect(ultra.x).toBeLessThanOrEqual(finest.x);
+        expect(ultra.y).toBe(0.125);
     });
     it('resizes a shared column across every row without changing the outer width', () => {
         const before = structuredClone(layout);
