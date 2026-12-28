@@ -105,6 +105,7 @@ import {
 import { isTauri, openPopout } from './lib/tauri';
 import { notify } from './lib/trade';
 import { tradingActionObserved, useTradingState } from './lib/trading-state';
+import { attachOuterScrollWheel } from './lib/outer-scroll-wheel';
 import { panelGate, type PanelGate } from './lib/panel-gate';
 import { ensureStream } from './lib/stream';
 import { ensureAccounts } from './lib/account-store';
@@ -1030,6 +1031,9 @@ function MainApp() {
     itemsRef.current = items;
     const { width, containerRef, mounted } = useContainerWidth();
     const workspaceScrollRef = useRef<HTMLDivElement>(null);
+
+    // Ctrl + 滾輪：不管游標在哪個面板上，都捲最外層工作區
+    useEffect(() => attachOuterScrollWheel(window, () => workspaceScrollRef.current), []);
 
     useEffect(() => {
         if (mounted) markWorkspaceVisible();
