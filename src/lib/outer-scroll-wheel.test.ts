@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { attachOuterScrollWheel } from './outer-scroll-wheel';
 
-function setup(inside = true) {
+function setup(inside = true, scrollHeight = 2000) {
     const listeners = new Map<string, (e: unknown) => void>();
     const target = {
         addEventListener: vi.fn((type: string, fn: (e: never) => void) => { listeners.set(type, fn as (e: unknown) => void); }),
         removeEventListener: vi.fn((type: string) => { listeners.delete(type); }),
     };
-    const scroller = { scrollTop: 100, contains: () => inside };
+    const scroller = { scrollTop: 100, scrollHeight, clientHeight: 800, contains: () => inside };
     const detach = attachOuterScrollWheel(target as unknown as Window, () => scroller);
     const wheel = (init: Partial<WheelEvent>) => {
         const e = { ctrlKey: false, deltaY: 0, deltaMode: 0, target: {}, preventDefault: vi.fn(), stopPropagation: vi.fn(), ...init };
@@ -73,6 +73,15 @@ describe('attachOuterScrollWheel', () => {
         const e = wheel({ ctrlKey: true, deltaY: 40 });
         expect(scroller.scrollTop).toBe(100);
         expect(e.preventDefault).not.toHaveBeenCalled();
+    });
+
+    it('版面沒有超出視窗時不介入，頁面縮放照舊', () => {
+        const { scroller, wheel, key } = setup(true, 800);
+        key('keydown');
+        const e = wheel({ ctrlKey: true, deltaY: 40 });
+        expect(scroller.scrollTop).toBe(100);
+        expect(e.preventDefault).not.toHaveBeenCalled();
+        expect(e.stopPropagation).not.toHaveBeenCalled();
     });
 
     it('卸載後移除所有監聽', () => {

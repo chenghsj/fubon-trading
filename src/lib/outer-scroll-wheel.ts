@@ -9,6 +9,8 @@ type EventSource = Pick<Window, 'addEventListener' | 'removeEventListener'>;
 
 export interface OuterScroller {
     scrollTop: number;
+    readonly scrollHeight: number;
+    readonly clientHeight: number;
     contains(node: Node | null): boolean;
 }
 
@@ -30,6 +32,8 @@ export function attachOuterScrollWheel(target: EventSource, getScroller: () => O
         if (!ctrlHeld || !e.ctrlKey || !e.deltaY) return;
         const scroller = getScroller();
         if (!scroller || !scroller.contains(e.target as Node | null)) return;
+        // 版面沒有超出視窗就沒東西可捲：放行，瀏覽器的頁面縮放照舊
+        if (scroller.scrollHeight <= scroller.clientHeight) return;
         // 擋掉瀏覽器的頁面縮放，也不讓面板再收到這一下
         e.preventDefault();
         e.stopPropagation();
