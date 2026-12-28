@@ -159,7 +159,9 @@ export default defineConfig(({ mode, command }) => {
                 // dev 打自帶 sidecar（scripts/dev-api.sh，與 CI 打包同版
                 // binary、port 21322）— 確保 API/UI 版本相符，不依賴使用
                 // 者自裝在 8080 的 CLI。要打別台時用 VITE_API_TARGET 蓋掉
-                '/api': env.VITE_API_TARGET ?? isolatedApi ?? 'http://127.0.0.1:21323',
+                // A pattern, not the bare prefix '/api': the build is flat, so a chunk
+                // named api-<hash>.js would otherwise be sent to the API and come back 404.
+                '^/api/': env.VITE_API_TARGET ?? isolatedApi ?? 'http://127.0.0.1:21323',
             },
         },
         preview: { host: '127.0.0.1', headers: { 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' } },
