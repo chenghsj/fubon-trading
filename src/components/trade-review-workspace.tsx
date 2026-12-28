@@ -797,7 +797,13 @@ export function TradeReviewView({
     const realizedPrimary = m?.authoritative_realized_pnl !== null && m?.authoritative_realized_pnl !== undefined
         ? { label: '已實現損益', value: m.authoritative_realized_pnl, sub: '券商／帳簿權威' }
         : m?.estimated_intraday_gross_pnl !== null && m?.estimated_intraday_gross_pnl !== undefined
-            ? { label: '盤中配對毛利估', value: m.estimated_intraday_gross_pnl, sub: '未扣費稅／不含隔夜' }
+            ? {
+                label: '已配對估算毛利',
+                value: m.estimated_intraday_gross_pnl,
+                sub: m.total_fee !== null && m.total_fee !== undefined && m.total_tax !== null && m.total_tax !== undefined
+                    ? `扣費稅估算淨利 ${maskMoney(fmtSigned(m.estimated_intraday_gross_pnl - m.total_fee - m.total_tax, 0), privMoney)}`
+                    : '未扣費稅',
+            }
             : { label: '已實現損益', value: null, sub: '無已實現紀錄' };
 
     // 檢討報告本體：面板內與報告視窗共用。視窗裡詳細補充直接展開

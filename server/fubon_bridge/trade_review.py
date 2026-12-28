@@ -1298,7 +1298,7 @@ def build_trade_review_prompt(
                 eq_lines.append(
                     f"- {eq.get('anonymized_account')}：昨權益 {_fmt_num(eq.get('yesterday_equity'))} → 今權益 {_fmt_num(eq.get('today_equity'))}"
                     f"｜可用保證金 {_fmt_num(eq.get('available_margin'))}｜原始保證金 {_fmt_num(eq.get('initial_margin'))}"
-                    f"｜期貨已實現 {_fmt_signed(eq.get('fut_realized_pnl'))}｜未實現 {_fmt_signed(eq.get('fut_unrealized_pnl'))}"
+                    f"｜期貨已實現{'（僅夜盤帳務日，不含今天日盤）' if eq.get('fut_realized_night_only') else ''} {_fmt_signed(eq.get('fut_realized_pnl'))}｜未實現 {_fmt_signed(eq.get('fut_unrealized_pnl'))}"
                     f"｜風險指標 {_fmt_num(eq.get('risk_index'), 1)}%"
                 )
             else:
@@ -2799,6 +2799,14 @@ class TradeReviewService:
                 metrics["authoritative_realized_pnl"] = None
             if metrics["authoritative_realized_pnl"] is None:
                 warnings.append("多日檢討沒有券商的期間已實現損益，損益以成交 FIFO 配對估算，期初已有的部位平倉不會計入。")
+        elif req.source == "broker" and any(f.get("security_type") in {"FUT", "OPT"} for f in fills):
+            # 有期權成交時與帳務的「期權配對損益」同一種算法：一律用成交配對估算。
+            # 券商權益的期貨已實現跟著帳務日走（夜盤開始後只剩夜盤），範圍和這裡列的成交不一致
+            metrics["authoritative_realized_pnl"] = None
+            if target_date == today and _active_taifex_trading_date(self.clock()) > today:
+                for eq in raw_data["equities"]:
+                    if eq.get("account_type") == "F":
+                        eq["fut_realized_night_only"] = True
         snapshot = {
             "date": target_date.isoformat(),
             "start_date": start_date.isoformat(),
