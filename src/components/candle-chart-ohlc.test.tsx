@@ -588,7 +588,8 @@ describe('CandleChart K 棒讀值（#240）', () => {
         mount({ contract: fut, logScale: true, onLogScaleChange });
         await flush();
         expect(lastMode()?.mode).toBe(1);
-        expect(lastMode(1)?.mode).toBe(0);
+        // 副圖一律自動縮放：主圖手動縮放不得讓新建的副圖凍結範圍、量柱被資訊列蓋住
+        expect(lastMode(1)).toEqual({ mode: 0, autoScale: true });
 
         const combo = mount({ contract: { ...fut, code: 'TXFL6/TXFA7', combo: { legs: [] } }, logScale: true, onLogScaleChange });
         await flush();

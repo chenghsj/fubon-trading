@@ -1820,10 +1820,12 @@ export function CandleChart({
             // pane API differences must never take the chart down
         }
         // 對數座標只給主圖：lightweight-charts 會把主圖 right 軸的設定當成之後新建
-        // pane 的預設，副圖重建後明確設回線性
+        // pane 的預設，副圖重建後明確設回線性。自動縮放也一樣：主圖價格軸切到手動後，
+        // 新建的副圖會跟著不自動縮放，只在建立當下算一次範圍，之後更大的量柱
+        // 超出範圍、被頂端資訊列蓋住（看起來好幾根一樣高），所以一併設回自動
         try {
             for (let i = chart.panes().length - 1; i >= 1; i--) {
-                chart.priceScale('right', i).applyOptions({ mode: PriceScaleMode.Normal });
+                chart.priceScale('right', i).applyOptions({ mode: PriceScaleMode.Normal, autoScale: true });
             }
         } catch {
             // pane API differences must never take the chart down
