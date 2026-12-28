@@ -2,6 +2,9 @@
 // 決定歸委託線的那一下」：命中測試、拖曳過程、價格取整、Esc 取消、送出
 // 改價與失敗回復。這一下該不該歸委託線由指標擁有者（chart-pointer-owner）
 // 決定，見 use-chart-pointer。
+//
+// 可拖曳的富邦條件單線（CONTEXT.md「條件單線」）共用同一套拖曳：放開時不送出
+// 任何請求，線回到原價，把新價位交給呼叫端開確認視窗（富邦不能修改條件單）。
 import { useEffect, useRef, type MutableRefObject, type RefObject } from 'react';
 import type { IChartApi, IPriceLine, ISeriesApi, SeriesType } from 'lightweight-charts';
 import { onPriceAxis } from '../lib/chart-pointer-owner';
@@ -13,8 +16,10 @@ import { updateOrderPrice } from '../lib/shioaji';
 import { notify } from '../lib/trade';
 import type { ContractBase } from '../lib/types/contract';
 import type { Trade } from '../lib/types/order';
+import type { BrokerExitLine } from '../lib/broker-exit-lines';
 import { fmtPrice } from '../lib/utils/format';
 import { roundToTick } from '../lib/utils/ticksize';
+import type { ExitLineHandle } from './use-chart-price-lines';
 
 // 拖曳要和畫圖互動互斥：開始前結束畫圖的拖曳／文字／量測，拖曳中畫圖
 // 互動序號一變就作廢
@@ -25,7 +30,7 @@ export type OrderLineDrawingsPort = {
 };
 
 export type OrderLinePointer = {
-    // 游標 ±6px 內最近的委託線；draggable＝未防拖且可改價（零股不可）
+    // 游標 ±6px 內最近的委託線或可拖曳的條件單線；draggable＝未防拖且可改價（零股不可）
     near: (e: MouseEvent) => { draggable: boolean } | null;
     onPriceAxis: (e: MouseEvent) => boolean;
     dragging: () => boolean;
@@ -46,10 +51,15 @@ export type OrderLineDragOptions = {
     contextRef: RefObject<string>;
     drawingsRef: RefObject<OrderLineDrawingsPort | null>;
     onOrdersChangedRef: MutableRefObject<(() => void) | undefined>;
+    // 現在可以拖曳的條件單線。點價武裝中回傳空陣列：條件單線不擋點價
+    exitLines?: () => readonly ExitLineHandle[];
+    // 條件單線拖到新價位後放開（價格已取整、與原價不同）
+    onExitLineDropRef?: RefObject<((exit: BrokerExitLine, price: number) => void) | undefined>;
 };
 
-type Hit = { trade: Trade; line: IPriceLine; coord: number };
-type Drag = { trade: Trade; line: IPriceLine; price: number; originalPrice: number; sequence: number; drawingSequence: number; context: string };
+type Target = { trade: Trade; exit?: undefined } | { exit: BrokerExitLine; trade?: undefined };
+type Hit = { target: Target; line: IPriceLine; coord: number };
+type Drag = { target: Target; line: IPriceLine; price: number; originalPrice: number; sequence: number; drawingSequence: number; context: string };
 
 export function useOrderLineDrag(opts: OrderLineDragOptions): OrderLinePointer {
     const optsRef = useRef(opts);
@@ -107,19 +117,23 @@ export function useOrderLineDrag(opts: OrderLineDragOptions): OrderLinePointer {
             if (typeof height === 'number' && (y < 0 || y >= height)) return null;
             const series = o().seriesRef.current;
             if (!series) return null;
-            // 兩條線很近時抓離游標最近的那條；距離相同取先出現的
+            // 兩條線很近時抓離游標最近的那條；距離相同取先出現的（委託線先於條件單線）
             let best: Hit | null = null;
+            const consider = (target: Target, line: IPriceLine) => {
+                const coord = series.priceToCoordinate(line.options().price);
+                if (coord !== null && Math.abs(coord - y) <= 6 &&
+                    (!best || Math.abs(coord - y) < Math.abs(best.coord - y))) {
+                    best = { target, line, coord };
+                }
+            };
             for (const t of o().workingOrdersRef.current ?? []) {
                 // 零股委託不能改價（#204）：委託線不可拖曳
                 if (!includeFixed && !canUpdateOrderPrice(t.order)) continue;
                 const line = o().orderLinesRef.current?.get(t.order.id);
-                if (!line) continue;
-                const coord = series.priceToCoordinate(line.options().price);
-                if (coord !== null && Math.abs(coord - y) <= 6 &&
-                    (!best || Math.abs(coord - y) < Math.abs(best.coord - y))) {
-                    best = { trade: t, line, coord };
-                }
+                if (line) consider({ trade: t }, line);
             }
+            // 條件單線只在「找可以拖的線」時算：它不擋點價，不可拖時等於不存在
+            if (!includeFixed) for (const { exit, line } of o().exitLines?.() ?? []) consider({ exit }, line);
             return best;
         };
 
@@ -139,7 +153,7 @@ export function useOrderLineDrag(opts: OrderLineDragOptions): OrderLinePointer {
             e.stopPropagation();
             o().chartRef.current?.applyOptions({ handleScroll: false, handleScale: false });
             const session: Drag = {
-                trade: hit.trade,
+                target: hit.target,
                 line: hit.line,
                 price: hit.line.options().price,
                 originalPrice: hit.line.options().price,
@@ -178,20 +192,27 @@ export function useOrderLineDrag(opts: OrderLineDragOptions): OrderLinePointer {
                 const d = session;
                 s.dragging = null;
                 s.sequence++;
-                const orig = d.trade.status.modified_price || d.trade.order.price;
+                if (d.target.exit) {
+                    // 條件單還在原價：線回原位，新價位交給確認視窗，這裡不送出任何請求
+                    try { d.line.applyOptions({ price: d.originalPrice }); } catch { /* series 已釋放 */ }
+                    if (d.price !== d.originalPrice) o().onExitLineDropRef?.current?.(d.target.exit, d.price);
+                    return;
+                }
+                const trade = d.target.trade;
+                const orig = trade.status.modified_price || trade.order.price;
                 if (d.price === orig) return;
-                updateOrderPrice(d.trade.order.id, d.price)
+                updateOrderPrice(trade.order.id, d.price)
                     .then(() => {
                         notify({
                             kind: 'ok',
                             title: '✏️ 改價已送出',
-                            body: `${d.trade.contract.code} ${fmtPrice(orig)} → ${fmtPrice(d.price)}`,
+                            body: `${trade.contract.code} ${fmtPrice(orig)} → ${fmtPrice(d.price)}`,
                         });
                         o().onOrdersChangedRef.current?.();
                     })
                     .catch((err) => {
                         // 失敗時委託價沒變，orderKey 不變，畫線 effect 不會重跑。
-                        if (o().orderLinesRef.current?.get(d.trade.order.id) === d.line) {
+                        if (o().orderLinesRef.current?.get(trade.order.id) === d.line) {
                             // 正在拖同一條線：只改取消時的還原目標，不搶游標下的線。
                             if (s.dragging?.line === d.line) s.dragging.originalPrice = orig;
                             else try { d.line.applyOptions({ price: orig }); } catch { /* series 已釋放 */ }

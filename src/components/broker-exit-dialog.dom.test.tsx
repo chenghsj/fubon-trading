@@ -7,7 +7,7 @@ import { getExitValidity, setExitValidity } from '../lib/broker-exit-validity';
 import { dateStrOffset } from '../lib/utils/kbars';
 
 const m = vi.hoisted(() => ({
-    accounts: vi.fn(), submit: vi.fn(), validate: vi.fn(), notify: vi.fn(), conflict: vi.fn(),
+    accounts: vi.fn(), submit: vi.fn(), validate: vi.fn(), notify: vi.fn(), conflict: vi.fn(), finish: vi.fn(),
     info: { broker: 'fubon', mode: 'sandbox', instance_id: 'inst' } as Record<string, unknown>,
 }));
 vi.mock('../lib/native-panels', async importOriginal => ({
@@ -18,6 +18,9 @@ vi.mock('../lib/server-info-store', async importOriginal => ({
     ...await importOriginal<typeof import('../lib/server-info-store')>(), useServerInfo: () => m.info,
 }));
 vi.mock('../lib/exit-conflict', () => ({ checkExitConflict: m.conflict }));
+vi.mock('../lib/broker-exit-adjust', async importOriginal => ({
+    ...await importOriginal<typeof import('../lib/broker-exit-adjust')>(), finishExitReplace: m.finish,
+}));
 vi.mock('../lib/trade', () => ({ notify: m.notify }));
 
 const account = (id: string) => ({ account_type: 'F', broker_id: '15000', account_id: id });
@@ -242,3 +245,129 @@ it('does not offer it when nothing is sent, or when it is already on', async () 
     show();
     expect(screen.queryByRole('checkbox')).toBeNull();
 });
+
+// ---- 調整既有條件單（拖曳圖上的條件單線） ----
+
+const replaces = { guid: 'OLD', session: 'regular', price: 93, end: '2026-12-28' } as const;
+const adjust: BrokerExitDraft = { ...draft, account: { broker_id: '15000', account_id: '111111' }, replaces };
+const showAdjust = (props: Partial<Parameters<typeof BrokerExitDialog>[0]> = {}) =>
+    render(<BrokerExitDialog draft={adjust} getLast={() => 100} onClose={onClose} {...props} />);
+const CONFIRM = /確認調整，送出至 Sandbox/;
+
+it('adjusting keeps the account, session and last day of the old condition', async () => {
+    showAdjust();
+    await ready(CONFIRM);
+    expect(screen.getByRole('heading').textContent).toBe('調整停損條件單 · TXFL6');
+    expect(screen.getByText(/觸發價由 ≤ 93\.00 改為 ≤ 95\.00。富邦不能直接修改條件單/)).toBeTruthy();
+    expect(screen.getByLabelText<HTMLButtonElement>('券商帳戶').disabled).toBe(true);
+    expect(screen.getByLabelText<HTMLButtonElement>('盤別').disabled).toBe(true);
+    expect(screen.getByLabelText<HTMLInputElement>('有效至').value).toBe('2026-12-28');
+    // 免確認只管點價建立，調整一律確認
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(m.submit).not.toHaveBeenCalled();
+});
+
+it('sends the new condition first, then hands over to cancel the old one', async () => {
+    const created = { rows: [{ guid: 'NEW' }] };
+    m.submit.mockResolvedValue(created);
+    m.finish.mockResolvedValue({ ok: true, text: '新條件單已開始比對，原條件單已取消。' });
+    showAdjust();
+    fireEvent.click(await ready(CONFIRM));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(m.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        operation: 'condition_exit', symbol: 'TXFL6', side: 'Sell', quantity: 2, price_type: 'Market', session: 'regular', end: '2026-12-28',
+        triggers: [{ trigger: 'MatchedPrice', comparison: 'LessThanOrEqual', value: 95 }],
+    }), 'sandbox');
+    expect(m.finish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        created, replaces, account: expect.objectContaining({ account_id: '111111' }), symbol: 'TXFL6', instanceId: 'inst', mode: 'sandbox', oldText: '≤ 93.00',
+    }));
+    expect(m.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'ok', title: '停損條件單已調整' }));
+    expect(m.notify.mock.calls[0]![0].body).toContain('觸發價 ≤ 93.00 → ≤ 95.00');
+    // 沿用原本的期限：不改掉使用者平常的選擇
+    expect(getExitValidity()).toBe('week');
+});
+
+it('when the old one was not cancelled the dialog stays, explains, and cannot send again', async () => {
+    m.submit.mockResolvedValue({ rows: [{ guid: 'NEW' }] });
+    m.finish.mockResolvedValue({ ok: false, text: '新條件單已送出，但還不能確認它已開始比對。原條件單（≤ 93）沒有取消，現在可能有兩張。' });
+    showAdjust();
+    fireEvent.click(await ready(CONFIRM));
+    expect((await screen.findByRole('alert')).textContent).toContain('現在可能有兩張');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(m.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'err', title: '停損條件單調整未完成' }));
+    expect(screen.queryByRole('button', { name: CONFIRM })).toBeNull();
+    expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '知道了' }));
+    expect(onClose).toHaveBeenCalled();
+    expect(m.submit).toHaveBeenCalledTimes(1);
+});
+
+it('when the new one is refused the old one is never touched', async () => {
+    m.submit.mockRejectedValue(new Error('409：對應市場行情尚未連線，拒絕新增券商委託'));
+    showAdjust();
+    fireEvent.click(await ready(CONFIRM));
+    expect((await screen.findByRole('alert')).textContent).toBe('409：對應市場行情尚未連線，拒絕新增券商委託。原條件單沒有變動');
+    expect(m.finish).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+});
+
+it('refuses when the old condition has left the broker list', async () => {
+    showAdjust({ replaced: 'gone' });
+    await waitFor(() => expect(m.accounts).toHaveBeenCalled());
+    expect((await screen.findByRole('alert')).textContent).toMatch(/已不在富邦的清單上/);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: CONFIRM }).disabled).toBe(true);
+    expect(m.submit).not.toHaveBeenCalled();
+});
+
+it('waits for the re-query started by the drop before it can be sent', async () => {
+    const view = showAdjust({ replaced: 'checking' });
+    await waitFor(() => expect(m.accounts).toHaveBeenCalled());
+    expect((await screen.findByText('正在向富邦確認原條件單還在…')).getAttribute('role')).toBe('status');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: CONFIRM }).disabled).toBe(true);
+    view.rerender(<BrokerExitDialog draft={adjust} getLast={() => 100} onClose={onClose} replaced="ok" />);
+    expect((await ready(CONFIRM)).disabled).toBe(false);
+});
+
+it('refuses when the broker list cannot be read: the old one is not assumed to be there', async () => {
+    showAdjust({ replaced: 'unknown' });
+    await waitFor(() => expect(m.accounts).toHaveBeenCalled());
+    expect((await screen.findByRole('alert')).textContent).toMatch(/查不到富邦的條件單清單，無法確認原條件單還在/);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: CONFIRM }).disabled).toBe(true);
+});
+
+it('does not send when the old condition leaves the list while the draft is being checked', async () => {
+    let checked!: (value: { message: string; submitted: boolean }) => void;
+    m.validate.mockReturnValue(new Promise(resolve => { checked = resolve; }));
+    const view = showAdjust();
+    fireEvent.click(await ready(CONFIRM));
+    await waitFor(() => expect(m.validate).toHaveBeenCalled());
+    view.rerender(<BrokerExitDialog draft={adjust} getLast={() => 100} onClose={onClose} replaced="gone" />);
+    checked({ message: '檢核通過', submitted: false });
+    await waitFor(() => expect(screen.getAllByRole('alert').some(a => /已不在富邦的清單上.*原條件單沒有變動/.test(a.textContent ?? ''))).toBe(true));
+    expect(m.submit).not.toHaveBeenCalled();
+});
+
+it('refuses a trigger price equal to the old one', async () => {
+    showAdjust();
+    fireEvent.change(screen.getByLabelText('觸發價'), { target: { value: '93' } });
+    fireEvent.click(await ready(CONFIRM));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/和原本相同/);
+    expect(m.submit).not.toHaveBeenCalled();
+});
+
+it('never cancels on another account than the one the old condition is on', async () => {
+    m.accounts.mockResolvedValue([account('222222')]);
+    showAdjust();
+    expect((await screen.findByRole('alert')).textContent).toMatch(/沒有原條件單的帳戶/);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: CONFIRM }).disabled).toBe(true);
+});
+
+it.each([['expired', '2026-12-20'], ['unreadable', null]])('an %s last day falls back to the usual term', async (_name, end) => {
+    m.submit.mockResolvedValue({ rows: [{ guid: 'NEW' }] });
+    m.finish.mockResolvedValue({ ok: true, text: '' });
+    render(<BrokerExitDialog draft={{ ...adjust, replaces: { ...replaces, end } }} getLast={() => 100} onClose={onClose} />);
+    fireEvent.click(await ready(CONFIRM));
+    await waitFor(() => expect(m.submit).toHaveBeenCalled());
+    expect(sent().end).toBe(dateStrOffset(-7));
+});
+

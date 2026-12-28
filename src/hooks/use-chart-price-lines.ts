@@ -1,8 +1,9 @@
-// K 線圖主圖上的價格線：未成交委託（實線）、觸價單／警示（虛線）與富邦條件單（長虛線，唯讀）。
-// 委託線的拖曳改價在 use-order-line-drag。
+// K 線圖主圖上的價格線：未成交委託（實線）、觸價單／警示（虛線）與富邦條件單（長虛線）。
+// 委託線的拖曳改價、條件單線的拖曳調整都在 use-order-line-drag。
 import { useEffect, type MutableRefObject, type RefObject } from 'react';
 import type { IPriceLine, ISeriesApi } from 'lightweight-charts';
 import { canUpdateOrderPrice, creditLabel } from '../lib/odd-lot';
+import { exitLineDraggable } from '../lib/broker-exit-adjust';
 import { exitLineTitle, type BrokerExitLine } from '../lib/broker-exit-lines';
 import type { ChartColors } from '../lib/theme-store';
 import type { TriggerOrder } from '../lib/trigger-engine';
@@ -97,28 +98,45 @@ export function useTriggerLines({
     }, [JSON.stringify(triggers), themeKey, contract.code]);
 }
 
-/** 富邦券商端條件單的觸發價。只畫線：不在 orderLinesRef 裡，所以不能拖曳，也不擋點價。 */
+/** 圖上一條可以拖曳調整的富邦條件單線 */
+export type ExitLineHandle = { exit: BrokerExitLine; line: IPriceLine };
+
+/** 富邦券商端條件單的觸發價（CONTEXT.md「條件單線」）。不擋點價；能照原樣重建的才可拖曳（標 ⠿），
+ *  可拖的線放進 handlesRef，拖曳本身在 use-order-line-drag。 */
 export function useBrokerExitPriceLines({
-    seriesRef, lines, themeKey, contract, colors,
+    seriesRef, lines, themeKey, contract, colors, handlesRef, orderLineLock,
 }: {
     seriesRef: RefObject<ISeriesApi<'Candlestick'> | null>;
     lines: BrokerExitLine[];
     themeKey: string;
     contract: ContractBase;
     colors: ChartColors;
+    handlesRef: MutableRefObject<readonly ExitLineHandle[]>;
+    orderLineLock: boolean;
 }) {
     useEffect(() => {
         const series = seriesRef.current;
         if (!series) return;
-        const drawn = lines.map(line => series.createPriceLine({
-            price: line.price,
-            color: line.kind === 'stop' ? '#e0a43c' : line.kind === 'take' ? colors.crosshair : '#8b94a7',
-            lineWidth: 1,
-            lineStyle: 3, // large dashed
-            axisLabelVisible: true,
-            title: exitLineTitle(line, contract.security_type === 'FUT') + (roundToTick(contract, line.price) === line.price ? '' : ` ${line.price}`),
-        }));
-        return () => { for (const line of drawn) series.removePriceLine(line); };
+        const futures = contract.security_type === 'FUT';
+        const handles: ExitLineHandle[] = [];
+        const drawn = lines.map(exit => {
+            const draggable = !orderLineLock && exitLineDraggable(exit, futures);
+            const line = series.createPriceLine({
+                price: exit.price,
+                color: exit.kind === 'stop' ? '#e0a43c' : exit.kind === 'take' ? colors.crosshair : '#8b94a7',
+                lineWidth: 1,
+                lineStyle: 3, // large dashed
+                axisLabelVisible: true,
+                title: exitLineTitle(exit, futures) + (roundToTick(contract, exit.price) === exit.price ? '' : ` ${exit.price}`) + (draggable ? ' ⠿' : ''),
+            });
+            if (draggable) handles.push({ exit, line });
+            return line;
+        });
+        handlesRef.current = handles;
+        return () => {
+            for (const line of drawn) series.removePriceLine(line);
+            handlesRef.current = [];
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [JSON.stringify(lines), themeKey, contract.code]);
+    }, [JSON.stringify(lines), themeKey, contract.code, orderLineLock]);
 }

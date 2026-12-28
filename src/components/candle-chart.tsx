@@ -150,7 +150,8 @@ import { createChartClickHandler } from '../lib/chart-click-order';
 import { useChartAiSource } from '../hooks/use-chart-ai-source';
 import { useChartOrderSettings } from '../hooks/use-chart-order-settings';
 import { useBrokerExitLines } from '../hooks/use-broker-exit-lines';
-import { useBrokerExitPriceLines, useTriggerLines, useWorkingOrderLines } from '../hooks/use-chart-price-lines';
+import { useBrokerExitPriceLines, useTriggerLines, useWorkingOrderLines, type ExitLineHandle } from '../hooks/use-chart-price-lines';
+import { adjustExitDraft, exitAdjustProblem, exitReplaceCheck } from '../lib/broker-exit-adjust';
 import { useControlledToggle } from '../hooks/use-controlled-toggle';
 import { useIndicatorInstances } from '../hooks/use-indicator-instances';
 import { ChartOrderList } from './candle-chart-order-list';
@@ -1930,6 +1931,28 @@ export function CandleChart({
     const orderDragContext = `${contract.security_type}:${contract.code}:${tf.minutes}:${dayOnly}:${historySeq}:${marketSession}`;
     const orderDragContextRef = useRef(orderDragContext);
     orderDragContextRef.current = orderDragContext;
+    // 可拖曳調整的富邦條件單線（CONTEXT.md「條件單線」）：放開後只開確認視窗，不直接送出
+    const exitLines = brokerExits?.view.result?.conditions ?? NO_EXIT_LINES;
+    const exitLinesKey = JSON.stringify(exitLines);
+    const exitHandlesRef = useRef<readonly ExitLineHandle[]>([]);
+    const onExitLineDropRef = useRef<((exit: BrokerExitLine, price: number) => void) | undefined>(undefined);
+    onExitLineDropRef.current = (exit, price) => {
+        const account = order.orderAccountView.active;
+        const problem = exitAdjustProblem(exit, price, lastPriceCodeRef.current === contract.code ? lastPriceRef.current : null);
+        const draft = problem ? null : adjustExitDraft(exit, price, {
+            futures: contract.security_type === 'FUT', symbol: contract.target_code || contract.code,
+            name: (contract as { name?: string }).name,
+            ...(account ? { account: { broker_id: account.broker_id, account_id: account.account_id } } : {}),
+            deliveryDate: (contract as { delivery_date?: string }).delivery_date,
+        });
+        if (!draft) {
+            notify({ kind: 'err', title: '沒有調整條件單', body: `${problem ?? '這張條件單不能從圖上調整'}。原條件單沒有變動。` });
+            return;
+        }
+        // 開視窗的同時重查：原條件單若已觸發或取消，視窗會擋下送出
+        brokerExits?.refresh?.();
+        setExitDraft(draft);
+    };
     // 拖曳委託線改價（CONTEXT.md「委託線」）；這一下歸不歸它由指標擁有者決定
     const orderLine = useOrderLineDrag({
         hostRef,
@@ -1941,9 +1964,12 @@ export function CandleChart({
         contextRef: orderDragContextRef,
         drawingsRef,
         onOrdersChangedRef,
+        // 點價武裝中條件單線不擋點價，也不能拖
+        exitLines: () => modeRef.current === 'observe' ? exitHandlesRef.current : [],
+        onExitLineDropRef,
     });
-    // 舊委託線被重建前也要還原／解除拖曳；render 後、effect 前的事件由 context 核對阻擋。
-    useLayoutEffect(() => { orderLine.cancel(); }, [orderLine, orderDragContext, orderKey, themeKey, orderLineLock]);
+    // 舊委託線／條件單線被重建前也要還原／解除拖曳；render 後、effect 前的事件由 context 核對阻擋。
+    useLayoutEffect(() => { orderLine.cancel(); }, [orderLine, orderDragContext, orderKey, exitLinesKey, themeKey, orderLineLock]);
 
     // 畫圖工具（issue #122 二／三）。宣告在建立圖表的 effect 之後（同一個
     // 元件的 effect 依宣告順序執行）— 掛 primitive 時 candleSeriesRef 才有值
@@ -2013,7 +2039,7 @@ export function CandleChart({
     }, [drawingNotices]);
 
     useTriggerLines({ seriesRef: candleSeriesRef, triggers, themeKey, contract, colors });
-    useBrokerExitPriceLines({ seriesRef: candleSeriesRef, lines: brokerExits?.view.result?.conditions ?? NO_EXIT_LINES, themeKey, contract, colors });
+    useBrokerExitPriceLines({ seriesRef: candleSeriesRef, lines: exitLines, themeKey, contract, colors, handlesRef: exitHandlesRef, orderLineLock });
 
     // 主圖堆疊只放：主圖疊加類、被隱藏/此時框停用、或 pane 尚未量到位置的
     const mainLegendInsts = instances.filter((inst) => {
@@ -2102,7 +2128,8 @@ export function CandleChart({
                     <RefreshButton label="更新歷史" loading={loading} onClick={refreshHistory} />
                 </div>
                 {exitDraft && (
-                    <BrokerExitDialog draft={exitDraft} getLast={() => lastPriceCodeRef.current === contract.code ? lastPriceRef.current : null} onClose={() => setExitDraft(null)} />
+                    <BrokerExitDialog draft={exitDraft} getLast={() => lastPriceCodeRef.current === contract.code ? lastPriceRef.current : null} onClose={() => setExitDraft(null)}
+                        replaced={exitReplaceCheck(exitDraft.replaces, brokerExits?.view)} />
                 )}
                 {pickerOpen && (
                     <IndicatorDialog
