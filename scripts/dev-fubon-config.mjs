@@ -14,7 +14,7 @@ export function launchConfig(root, argv = [], env = process.env) {
     for (let i = 0; i < argv.length; i++) {
         const name = argv[i];
         if (name === '--') continue;
-        if (name === '--no-browser' || name === '--help') { options[name] = true; continue; }
+        if (name === '--no-browser' || name === '--help' || name === '--built') { options[name] = true; continue; }
         if (name !== '--ui-port' && name !== '--api-port') throw new Error(`未知啟動參數：${name}`);
         options[name] = port(argv[++i], name);
     }
@@ -24,5 +24,5 @@ export function launchConfig(root, argv = [], env = process.env) {
     const uiPort = port(options['--ui-port'] ?? env.FUBON_UI_PORT ?? (worktree ? 5200 + slot : 5179), 'UI port');
     const apiPort = port(options['--api-port'] ?? env.FUBON_PORT ?? (worktree ? 22000 + slot : 21323), 'API port');
     if (uiPort === apiPort) throw new Error('UI 與 API 必須使用不同的埠');
-    return { uiPort, apiPort, origin: `http://localhost:${uiPort}`, noBrowser: !!options['--no-browser'], help: !!options['--help'] };
+    return { uiPort, apiPort, origin: `http://localhost:${uiPort}`, noBrowser: !!options['--no-browser'], built: !!options['--built'], help: !!options['--help'] };
 }

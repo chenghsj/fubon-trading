@@ -35,7 +35,7 @@ async function fixture(ports?: [number, number]) {
     }
     await writeFile(path.join(root, 'package.json'), JSON.stringify({ private: true, scripts: Object.fromEntries(['start', 'status', 'stop', 'restart'].map(action => [action, `node scripts/dev-fubon.mjs ${action}`])) }));
     await writeFile(path.join(root, '.env'), 'FUBON_MODE=demo\n');
-    await writeFile(path.join(root, 'node_modules/vite/bin/vite.js'), `require('node:http').createServer((q,s)=>{s.setHeader('Content-Type','application/json');s.end(JSON.stringify({pid:process.pid}));}).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1');`);
+    await writeFile(path.join(root, 'node_modules/vite/bin/vite.js'), `const fs=require('node:fs'),root=require('node:path').resolve(__dirname,'../../..');fs.appendFileSync(root+'/vite-calls.log',JSON.stringify({args:process.argv.slice(2),stream:process.env.VITE_STREAM_BASE})+'\\n');if(process.argv[2]==='build')process.exit(fs.existsSync(root+'/build-fails')?1:0);require('node:http').createServer((q,s)=>{s.setHeader('Content-Type','application/json');s.end(JSON.stringify({pid:process.pid}));}).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1');`);
     const python = execFileSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim();
     await writeFile(path.join(root, 'server/.venv/bin/fubon-bridge'), `import os,signal,sys,json,time\nfrom http.server import HTTPServer,BaseHTTPRequestHandler\nclass Handler(BaseHTTPRequestHandler):\n def do_GET(self):\n  data={'enrolled':True,'origin':sys.argv[sys.argv.index('--ui-url')+1],'pid':os.getpid()}\n  if not os.environ.get('FUBON_LEGACY_TEST'):data['mode']=os.environ.get('FUBON_MODE','demo')\n  self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(json.dumps(data).encode())\n def log_message(self,*args):pass\nserver=HTTPServer(('127.0.0.1',int(os.environ['FUBON_PORT'])),Handler)\ndef linger(*_):\n server.socket.close()\n if os.environ.get('FUBON_TEST_LSOF_FAILS'):open(os.environ['FUBON_TEST_LSOF_FAILS'],'w').close()\n time.sleep(float(os.environ['FUBON_TEST_STOP_SECONDS']));os._exit(0)\nif os.environ.get('FUBON_TEST_STOP_SECONDS'):signal.signal(signal.SIGTERM,linger)\nserver.serve_forever()\n`);
     await writeFile(path.join(root, 'bin/uv'), `#!${python}\nimport json,os,sys\nroot=os.path.dirname(os.path.dirname(os.path.realpath(__file__)))\nwith open(root+'/uv-args.json','w') as out: json.dump(sys.argv[1:],out)\nos.chdir(root+'/server')\nos.execv(sys.executable,[sys.executable,root+'/server/.venv/bin/fubon-bridge']+sys.argv[sys.argv.index('fubon-bridge')+1:])\n`);
@@ -43,7 +43,7 @@ async function fixture(ports?: [number, number]) {
     const [uiPort, apiPort] = ports ?? [await freePort(), await freePort()];
     const args = ['--ui-port', String(uiPort), '--api-port', String(apiPort), '--no-browser'];
     const env = { ...process.env, PATH: `${root}/bin:${process.env.PATH}`, FUBON_MODE: 'demo' };
-    const command = (action: string, timeout = 12000, extra: NodeJS.ProcessEnv = {}) => exec(process.execPath, ['scripts/dev-fubon.mjs', ...(action === 'start' ? [] : [action]), ...args], { cwd: root, env: { ...env, ...extra }, timeout }).then(r => ({ ...r, code: 0 })).catch(e => ({ stdout: e.stdout as string, stderr: e.stderr as string, code: e.code as number }));
+    const command = (action: string, timeout = 12000, extra: NodeJS.ProcessEnv = {}, more: string[] = []) => exec(process.execPath, ['scripts/dev-fubon.mjs', ...(action === 'start' ? [] : [action]), ...args, ...more], { cwd: root, env: { ...env, ...extra }, timeout }).then(r => ({ ...r, code: 0 })).catch(e => ({ stdout: e.stdout as string, stderr: e.stderr as string, code: e.code as number }));
     cleanup.stop = () => command('stop');
     const packageCommand = (action: string) => exec('pnpm', [action, '--', ...args], { cwd: root, env, timeout: 12000 }).then(r => ({ ...r, code: 0 })).catch(e => ({ stdout: e.stdout as string, stderr: e.stderr as string, code: e.code as number }));
     const packageStart = (action: string) => {
@@ -54,8 +54,8 @@ async function fixture(ports?: [number, number]) {
         children.push(child);
         return Object.assign(child, { logs: () => logs });
     };
-    const start = (action = 'start', extra: NodeJS.ProcessEnv = {}) => {
-        const child = spawn(process.execPath, ['scripts/dev-fubon.mjs', ...(action === 'start' ? [] : [action]), ...args], { cwd: root, env: { ...env, ...extra }, stdio: 'ignore' });
+    const start = (action = 'start', extra: NodeJS.ProcessEnv = {}, more: string[] = []) => {
+        const child = spawn(process.execPath, ['scripts/dev-fubon.mjs', ...(action === 'start' ? [] : [action]), ...args, ...more], { cwd: root, env: { ...env, ...extra }, stdio: 'ignore' });
         children.push(child);
         return child;
     };
@@ -103,6 +103,33 @@ describe.skipIf(!supported)('dev service commands with real isolated processes',
         expect((await f.command('stop')).code).toBe(0);
         await expect(fetch(`http://127.0.0.1:${f.apiPort}`)).rejects.toThrow();
     }, 25000);
+
+    it('with --built builds first, then serves that build on the same ports under the same controls', async () => {
+        const f = await fixture();
+        f.start('start', {}, ['--built']);
+        await f.ready();
+        const calls = (await readFile(path.join(f.root, 'vite-calls.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { args: string[]; stream: string });
+        expect(calls.map(call => call.args[0])).toEqual(['build', 'preview']);
+        expect(calls[1].args).toEqual(['preview', '--host', '127.0.0.1', '--port', String(f.uiPort), '--strictPort']);
+        // The build must not carry this launch's port.
+        expect(calls[0].stream).toBe('');
+        const status = await f.command('status', 12000, {}, ['--built']);
+        expect(status.stdout).toContain('已在執行');
+        const stopped = await f.command('stop');
+        expect(stopped.code, stopped.stderr).toBe(0);
+        expect((await f.command('status')).stdout).toContain('未執行');
+    });
+
+    it('with --built starts nothing when the build fails', async () => {
+        const f = await fixture();
+        await writeFile(path.join(f.root, 'build-fails'), '');
+        const failed = await f.command('start', 12000, {}, ['--built']);
+        expect(failed.code).toBe(1);
+        expect(failed.stderr).toContain('前端建置失敗');
+        expect(await readFile(path.join(f.root, 'vite-calls.log'), 'utf8')).not.toContain('preview');
+        expect(existsSync(path.join(f.root, 'uv-args.json'))).toBe(false);
+        expect((await f.command('status')).stdout).toContain('未執行');
+    });
 
     it('restart replaces only this checkout pair and stop also works after restart', async () => {
         const f = await fixture();

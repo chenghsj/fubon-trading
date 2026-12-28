@@ -30,6 +30,11 @@ it('supports explicit ports and no-browser without changing checkout state', () 
     expect(config).toMatchObject({ uiPort: 5189, apiPort: 21429, origin: 'http://localhost:5189', noBrowser: true });
 });
 
+it('serves a production build only when asked', () => {
+    expect(launchConfig(checkout(), [], {}).built).toBe(false);
+    expect(launchConfig(checkout(), ['--built', '--no-browser'], {})).toMatchObject({ built: true, noBrowser: true, uiPort: 5179 });
+});
+
 it.each([['--ui-port'], ['--ui-port', '0'], ['--api-port', '70000'], ['--api-port', '21323.1'], ['--unknown'], ['--ui-port', '5189', '--api-port', '5189']])('rejects invalid launch options %j', (...args) => {
     expect(() => launchConfig(checkout(true), args, {})).toThrow();
 });

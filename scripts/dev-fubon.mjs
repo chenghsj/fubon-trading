@@ -36,16 +36,31 @@ function run(command, args, env = {}) {
     child.on('exit', code => { if (!stopping) stop(code || 1); });
     return child;
 }
-async function start({ uiPort, apiPort, origin, noBrowser }) {
+// The dev server sends every module as its own request and never minifies: right for
+// editing code, heavy for a terminal that stays open all day. --built serves the same
+// page as a production build, on the same origin, so browser settings carry over.
+async function build(vite, env) {
+    console.log('正在建置正式版前端…');
+    const child = spawn(process.execPath, [vite, 'build'], { cwd: root, stdio: 'inherit',
+        detached: process.platform !== 'win32', env: { ...process.env, ...env } });
+    children.push(child);
+    const [code] = await once(child, 'exit');
+    children.splice(children.indexOf(child), 1);
+    if (!stopping && code !== 0) throw new Error('前端建置失敗，未啟動服務');
+}
+async function start({ uiPort, apiPort, origin, noBrowser, built }) {
     // These are deliberate per-worktree endpoints, never fallback/adoption.
     await requireFreePort(apiPort);
     await requireFreePort(uiPort);
     if (stopping) return;
     const vite = fileURLToPath(new URL('../node_modules/vite/bin/vite.js', import.meta.url));
-    run(process.execPath, [vite, '--host', '127.0.0.1', '--port', String(uiPort), '--strictPort'], {
-        VITE_API_TARGET: `http://127.0.0.1:${apiPort}`, VITE_API_BASE: '', VITE_STREAM_BASE: origin,
-        VITE_DEV_SERVER_PORT: '',
-    });
+    // A build reaches the API and the event stream through its own origin, so the
+    // output does not depend on the port it is served from.
+    const env = { VITE_API_TARGET: `http://127.0.0.1:${apiPort}`, VITE_API_BASE: '',
+        VITE_STREAM_BASE: built ? '' : origin, VITE_DEV_SERVER_PORT: '' };
+    if (built) await build(vite, env);
+    if (stopping) return;
+    run(process.execPath, [vite, ...(built ? ['preview'] : []), '--host', '127.0.0.1', '--port', String(uiPort), '--strictPort'], env);
     // Wait for this launch's UI before the backend opens its single-use URL.
     let ready = false;
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -59,7 +74,7 @@ async function start({ uiPort, apiPort, origin, noBrowser }) {
     if (stopping) return;
     if (!ready) throw new Error('前端啟動逾時');
     run('uv', ['run', '--directory', 'server', '--extra', 'learning', '--extra', 'fubon', 'fubon-bridge', '--ui-url', origin, ...(noBrowser ? ['--no-browser'] : [])], { FUBON_PORT: String(apiPort) });
-    console.log(`\nFubon Trading：${origin}（API 127.0.0.1:${apiPort}）\n沿用本機共用 Passkey；請以既有 Passkey 解鎖。${noBrowser ? '' : '將在預設瀏覽器開啟。'}\n`);
+    console.log(`\nFubon Trading：${origin}（${built ? '正式版前端，' : ''}API 127.0.0.1:${apiPort}）\n沿用本機共用 Passkey；請以既有 Passkey 解鎖。${noBrowser ? '' : '將在預設瀏覽器開啟。'}\n`);
 }
 try {
     const args = process.argv.slice(2).filter(arg => arg !== '--');
@@ -70,7 +85,7 @@ try {
     if (process.env.npm_command === 'restart' && ['stop', 'start'].includes(process.env.npm_lifecycle_event)) {
         // The explicit restart script performs both operations once.
     } else if (config.help) {
-        console.log('pnpm start／status／stop／restart [-- --ui-port 5189 --api-port 21429 --no-browser]\n主 checkout 使用 5179/21323；worktree 依路徑分配固定獨立埠。所有 worktree 沿用本機共用 Passkey。\n重複 start 只顯示現有服務；stop／restart 只操作已確認屬於目前專案的程序。');
+        console.log('pnpm start／status／stop／restart [-- --ui-port 5189 --api-port 21429 --no-browser --built]\n--built：先建置再以正式版前端啟動（日常長時間使用）；不加則為開發伺服器。\n主 checkout 使用 5179/21323；worktree 依路徑分配固定獨立埠。所有 worktree 沿用本機共用 Passkey。\n重複 start 只顯示現有服務；stop／restart 只操作已確認屬於目前專案的程序。');
     } else if (action === 'status') {
         printStatus(await inspectServices(root, config));
     } else if (action === 'stop') {

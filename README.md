@@ -50,6 +50,14 @@ pnpm start -- --ui-port 5189 --api-port 21429
 pnpm start -- --no-browser
 ```
 
+日常長時間使用時加上 `--built`：
+
+```sh
+pnpm start -- --built
+```
+
+啟動時會先建置前端（數秒），再以正式版提供同一個網址，載入的請求數與資料量遠少於開發伺服器；網址不變，瀏覽器內的版面與設定照常沿用。這個模式不會隨程式碼修改自動更新畫面，更新程式後需重啟（`pnpm restart -- --built`）。`status`／`stop` 可帶可不帶 `--built`。
+
 新 worktree 沒有 `.env` 時使用 `paper`，沿用同一份 Keychain 登入資料；設定方式見下節。供人試用請使用正常啟動流程與平常的瀏覽器；`test:ui` 的臨時資料庫和虛擬 Passkey 只供自動測試，無法用你的既有 Passkey 解鎖。
 
 預設為 **paper**：富邦真實行情、本機模擬委託，需先設定連線資料。不需券商帳號的試用可設 `FUBON_MODE=demo` 使用**展示模式**：合成行情、模擬帳戶與本機撮合，不登入券商；本機介面仍要求 Passkey。頂端持續標示模式。
