@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 import hashlib
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -140,6 +141,8 @@ async def unless_client_gone(request: Request, work):
 # Routes that read or change an account at the broker; each request is logged.
 ACCOUNT_REQUEST_PREFIXES = ("/api/v1/portfolio/", "/api/v1/order/", "/api/v1/native/", "/api/v1/auth/",
                             "/api/v1/trades/", "/api/v1/paper/")
+# The path is decoded: an unknown one could carry a line break and forge a log line.
+LOGGABLE_PATH = re.compile(r"[A-Za-z0-9_/-]+")
 
 def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=None, passkey_store=None, public_origin=None, research_store=None, automation_factory=None, mode_store=None, on_restart=None, credential_store=None, ai_key_store=None, watchlist_store=None, chart_analyzer=None, chart_analysis_store=None, trade_reviewer=None, agent_cli_auth=None):
     cfg = config or Config.from_env()
@@ -290,7 +293,7 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
                 if switching:
                     return JSONResponse({'detail': '交易模式正在切換，請等待重新解鎖'}, status_code=503)
                 response = await call_next(request)
-        elif request.url.path.startswith(ACCOUNT_REQUEST_PREFIXES):
+        elif request.url.path.startswith(ACCOUNT_REQUEST_PREFIXES) and LOGGABLE_PATH.fullmatch(request.url.path):
             # One line per account request. The SDK log shows what was asked of
             # the broker, not which request of the page asked for it; with both,
             # a repeated read can be traced to its caller. Path only: a query

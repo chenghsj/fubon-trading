@@ -33,7 +33,7 @@ def test_each_account_request_leaves_one_line_without_its_query_or_body(tmp_path
     assert not any(secret in line for line in logged for secret in ("A123456789", "DEMO-F", "person_id"))
 
 
-def test_quotes_polls_and_refused_requests_are_not_logged(tmp_path, caplog):
+def test_polls_and_refused_requests_are_not_logged(tmp_path, caplog):
     app, auth = started(tmp_path)
     caplog.set_level(logging.INFO, logger="uvicorn.error")
     with TestClient(app) as client:
@@ -54,3 +54,13 @@ def test_a_request_that_fails_is_still_logged(tmp_path, caplog):
         caplog.clear()
         assert client.get("/api/v1/auth/accounts", headers=auth).status_code >= 500
     assert [line for line in lines(caplog) if line.startswith("request GET /api/v1/auth/accounts: failed, ")]
+
+
+def test_a_path_with_a_line_break_cannot_forge_a_line(tmp_path, caplog):
+    app, auth = started(tmp_path)
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    with TestClient(app) as client:
+        app.state.broker.connect()
+        caplog.clear()
+        client.get("/api/v1/order/x%0Arequest%20GET%20/api/v1/order/trades:%20200,%201%20ms", headers=auth)
+    assert not [line for line in lines(caplog) if "request " in line]
