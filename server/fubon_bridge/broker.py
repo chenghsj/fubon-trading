@@ -2005,7 +2005,8 @@ class Broker:
     def condition_lines(self, account, code):
         """Trigger prices of the broker 條件單 on exactly this contract, for the chart.
 
-        Display only. Each session is one account read and reports its own
+        Read only; ``adjustable`` marks the exits the App could place again as
+        they are. Each session is one account read and reports its own
         failure, so the caller can say what is unknown. The broker lock is not
         held while waiting for the read quota: a chart must not delay an order.
         """
@@ -2032,6 +2033,11 @@ class Broker:
             return None if month is None else month == wanted
 
         lines, unreadable = condition_lines(sessions, matches, self._ENDED_CONDITION_WORDS)
+        if failed:
+            # A record's session is known only by which query returned it, and both
+            # may return it: with one of them unread, no line is sure of its session.
+            for line in lines:
+                line["adjustable"] = False
         return dict(conditions=lines, unreadable=unreadable, failed=failed, fetched_at=now().isoformat())
 
     def positions(self, account):

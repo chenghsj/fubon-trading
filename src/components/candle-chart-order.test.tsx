@@ -90,7 +90,14 @@ const m = vi.hoisted(() => ({
     lines: [] as { options: () => { price: number }; applyOptions: (p: { price: number }) => void }[],
     // 主窗格那一列的範圍（host 另含副圖與時間軸）；預設與 host 相同
     paneRect: { left: 0, top: 0, right: 800, bottom: 400 },
+    // 富邦條件單線：null = 這張圖不適用（測試預設）
+    exits: null as unknown,
+    exitRefresh: vi.fn(),
+    exitDialog: null as null | { draft: Record<string, unknown>; replaced?: string; onClose: () => void },
 }));
+vi.mock('../hooks/use-broker-exit-lines', () => ({ useBrokerExitLines: () => m.exits }));
+// 確認視窗本身在 broker-exit-dialog.dom.test；這裡只看拖曳交給它什麼
+vi.mock('./broker-exit-dialog', () => ({ BrokerExitDialog: (props: NonNullable<typeof m.exitDialog>) => { m.exitDialog = props; return null; } }));
 vi.mock('../hooks/use-chart-drawings', async (importOriginal) => {
     const real = await importOriginal<typeof import('../hooks/use-chart-drawings')>();
     return { ...real, useChartDrawings: (...args: Parameters<typeof real.useChartDrawings>) => {
@@ -239,6 +246,7 @@ beforeEach(() => {
     m.dragEvents = false; m.dragHost = null; m.hostNode = null; m.lines.length = 0;
     m.paneRect = { left: 0, top: 0, right: 800, bottom: 400 };
     m.updatePrice.mockReset().mockResolvedValue(undefined);
+    m.exits = null; m.exitDialog = null; m.exitRefresh.mockReset();
     __resetDrawingsForTest();
     (globalThis as any).localStorage.setItem('sj-pro-chart-order-defaults', '{}');
     (globalThis as any).localStorage.setItem('sj-pro-order-lot-preferences', '{}');
@@ -442,6 +450,109 @@ describe('chart order settings button', () => {
         await act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mouseup', y, x)); });
         expect(m.updatePrice).not.toHaveBeenCalled();
         expect(drag.line.options().price).toBe(100);
+    });
+
+    // ---- 富邦條件單線（CONTEXT.md「條件單線」）：拖曳只開確認視窗 ----
+    const takeLine = { id: 'G:0', guid: 'G', kind: 'take', basis: '成交價', comparison: '>=', price: 110, combined: false, side: 'Sell',
+        quantity: 2, unit: '張', session: 'regular', state: 'comparing', status: '洗價中(Y)', end: null, adjustable: true };
+    async function exitDrag(...lines: object[]) {
+        m.exits = { view: { loading: false, result: { conditions: lines.length ? lines : [takeLine], unreadable: 0, failed: [], fetched_at: '' }, error: null, at: 1 },
+            futures: false, refresh: m.exitRefresh };
+        const drag = await orderDrag();
+        const exit = m.lines.find(l => l.options().price === ((lines[0] as { price?: number } | undefined)?.price ?? 110))!;
+        expect(exit).toBeDefined();
+        const press = (y = 110) => act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousedown', y)); });
+        const move = (y: number) => act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mousemove', y)); });
+        const drop = (y: number) => act(async () => { drag.documentEvents.dispatchEvent(drag.mouse('mouseup', y)); });
+        return { ...drag, exit, press, move, drop };
+    }
+
+    it('條件單線拖到新價位放開：線回原價、開調整確認視窗，不送出任何請求', async () => {
+        const drag = await exitDrag();
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousemove', 110)); });
+        expect(m.hostNode!.style.cursor).toBe('ns-resize');
+        await drag.press(); await drag.move(115);
+        expect(drag.exit.options().price).toBe(115);
+        await drag.drop(115);
+        expect(drag.exit.options().price).toBe(110);
+        expect(m.updatePrice).not.toHaveBeenCalled();
+        expect(m.exitDialog!.draft).toEqual({
+            kind: 'take', market: 'S', plan: { side: 'Sell', comparison: 'GreaterThanOrEqual' }, price: 115, quantity: 2,
+            symbol: '2330', name: '台積電', account: { broker_id: 'B', account_id: '1111121' }, session: 'regular',
+            replaces: { guid: 'G', session: 'regular', price: 110, end: null },
+        });
+        expect(m.exitDialog!.replaced).toBe('ok');
+        // 開視窗的同時重查：原條件單若已不在，視窗會擋下
+        expect(m.exitRefresh).toHaveBeenCalledOnce();
+        expect(m.notify).not.toHaveBeenCalled();
+    });
+
+    it('放回原價、Esc、或放在圖外：不開視窗', async () => {
+        const drag = await exitDrag();
+        await drag.press(); await drag.move(115); await drag.move(110); await drag.drop(110);
+        await drag.press(); await drag.move(115);
+        drag.key({ key: 'Escape' });
+        expect(drag.exit.options().price).toBe(110);
+        await drag.drop(115);
+        await drag.press(); await drag.move(115); await drag.drop(450);
+        expect(drag.exit.options().price).toBe(110);
+        expect(m.exitDialog).toBeNull();
+        expect(m.exitRefresh).not.toHaveBeenCalled();
+    });
+
+    it('新價位已被現價穿過：不開視窗，說明原條件單沒有變動', async () => {
+        const drag = await exitDrag();
+        await drag.press(); await drag.move(98); await drag.drop(98);
+        expect(m.exitDialog).toBeNull();
+        expect(m.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'err', title: '沒有調整條件單' }));
+        expect(m.notify.mock.calls[0]![0].body).toMatch(/現價 100\.00 已達新的觸發價（≥ 98\.00）.*原條件單沒有變動/);
+        expect(drag.exit.options().price).toBe(110);
+    });
+
+    it.each([
+        ['不能照原樣重建的條件單', () => {}, [{ ...takeLine, adjustable: false }]],
+        ['防拖', () => act(() => setRiskSettings({ orderLineLock: true })), [takeLine]],
+    ])('%s：線不能拖', async (_name, arrange, lines) => {
+        const drag = await exitDrag(...lines);
+        await arrange();
+        const exit = m.lines.filter(l => l.options().price === 110).at(-1)!;
+        await act(async () => { m.dragHost!.dispatchEvent(drag.mouse('mousemove', 110)); });
+        expect(m.hostNode!.style.cursor).not.toBe('ns-resize');
+        await drag.press(); await drag.move(115); await drag.drop(115);
+        expect(exit.options().price).toBe(110);
+        expect(m.exitDialog).toBeNull();
+    });
+
+    it('點價武裝中條件單線不擋點價，也不能拖', async () => {
+        const drag = await exitDrag();
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        const down = drag.mouse('mousedown', 110);
+        await act(async () => { m.dragHost!.dispatchEvent(down); });
+        expect(down.cancelBubble).toBe(false);
+        await drag.move(115);
+        expect(drag.exit.options().price).toBe(110);
+        await clickChart();
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(m.exitDialog).toBeNull();
+    });
+
+    it('委託線與條件單線很近時抓離游標最近的那條', async () => {
+        const drag = await exitDrag({ ...takeLine, price: 104 });
+        await drag.press(103); await drag.move(108); await drag.drop(108);
+        expect(m.updatePrice).not.toHaveBeenCalled();
+        expect(m.exitDialog!.draft).toMatchObject({ price: 108, replaces: { price: 104 } });
+        expect(drag.exit.options().price).toBe(104);
+        await drag.press(101); await drag.move(106); await drag.drop(106);
+        expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('drag-order', 106);
+    });
+
+    it('拖曳中條件單清單更新：取消拖曳，不開視窗', async () => {
+        const drag = await exitDrag();
+        await drag.press(); await drag.move(115);
+        m.exits = { ...(m.exits as object), view: { loading: false, result: { conditions: [{ ...takeLine, status: '洗價中' }], unreadable: 0, failed: [], fetched_at: '' }, error: null, at: 2 } };
+        await act(async () => { view.update(createElement(CandleChart, { contract: stk, trades: [drag.trade] } as any)); });
+        await drag.drop(115);
+        expect(m.exitDialog).toBeNull();
     });
 
     it('拖進副圖／時間軸（host 內、主窗格外）放開視為取消，不送改價、線回原價', async () => {

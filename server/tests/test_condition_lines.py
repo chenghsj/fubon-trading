@@ -210,3 +210,71 @@ def test_contract_months():
     assert contract_month("MX4L6", AT) == ("MX4", "202612")
     assert contract_month("TMFR1", AT) is None
     assert record_month("MX4202612", AT, None) == ("MX4", "202612")
+
+
+MARKET = dict(condition_price="範圍市價(IOC)", condition_symbol="台指期202611 賣")
+
+
+def adjustable(*rows, **sessions):
+    return [line["adjustable"] for line in read(**(sessions or dict(day=list(rows))))[0]["conditions"]]
+
+
+def test_an_exit_the_app_could_place_again_is_adjustable():
+    assert adjustable(row(**MARKET), row("G2", content="成交價大於等於22500點", **MARKET)) == [True, True]
+
+
+def test_a_stock_exit_at_market_until_the_close_is_adjustable():
+    from fubon_bridge.broker import Broker
+    from fubon_bridge.condition_lines import condition_lines
+    def stock(**change):
+        record = NS(**{**dict(guid="S1", symbol="2330", condition_type="觸價", condition_symbol="台積電 (2330)",
+            condition_content="當自2026/11/10至2026/11/17內台積電成交價小於等於575元 全部成交為止", action="下單",
+            condition_buy_sell="現股賣", condition_price="市價(ROD)", condition_volume="5張", condition_filled_volume="0張",
+            status="洗價中(Y)", detail_records=[], TPSLRecord=[]), **change})
+        return [line["adjustable"] for line in condition_lines([("regular", [record])], lambda _symbol: True, Broker._ENDED_CONDITION_WORDS)[0]]
+    assert stock() == [True]
+    assert stock(condition_price="市價(IOC)") == [False]  # the App places stock exits as ROD
+    assert stock(condition_buy_sell="融資賣") == [False]
+
+
+@pytest.mark.parametrize("change", [
+    dict(condition_price="22,270點(ROD)"),  # limit exit: the limit price would be lost
+    dict(condition_price=""),  # unknown: never assumed to be market
+    dict(condition_price="市價(FOK)"),  # the App places futures exits as IOC
+    dict(condition_price="市價(ROD)"),
+    dict(content="成交價小於22280點"),  # only ≥ and ≤ can be placed
+    dict(content="買進價小於等於22280點"),
+    dict(content="成交價小於等於22280點，且 台指期202611成交總量大於等於1001口"),
+    dict(condition_content="當自2026/11/10至2026/11/17內台指期202611成交價小於等於22280點 部份成交為止"),
+    dict(condition_symbol="小型台指202611 賣"),  # fires on another product's price than the one it trades
+    dict(condition_symbol=""),  # the ordered product cannot be told: not assumed to be the watched one
+    dict(condition_content="當自2026/11/10至2026/11/17內成交價小於等於22280點 全部成交為止"),
+    dict(status="未生效(W)"),
+    dict(status="部份成交"),
+    dict(condition_volume=""),
+    dict(condition_volume="2口", condition_filled_volume="2口"),
+    dict(action="下單(新倉)"),  # an entry, not an exit
+    dict(condition_type="移動鎖利"),
+    dict(guid=""),
+])
+def test_anything_that_would_come_back_different_is_not_adjustable(change):
+    assert adjustable(row(**{**MARKET, **change})) == [False]
+
+
+def test_entries_with_attached_exits_and_the_exits_themselves_are_not_adjustable():
+    exits = [child("T1", "成交價大於等於22340點", "洗價中(Y)")]
+    assert adjustable(row(TPSLRecord=exits, **MARKET)) == [False, False]
+    assert adjustable(row(status="全部成交", TPSLRecord=exits, **MARKET)) == [False]
+
+
+def test_a_record_of_unknown_session_is_not_adjustable():
+    assert adjustable(day=[row(**MARKET)], night=[row(**MARKET)]) == [False]
+    # One session unread: the other cannot rule out that it returns the record too.
+    lost = NS(is_success=False, message="逾時")
+    assert adjustable(day=[row(**MARKET)], night=lost) == [False]
+    assert adjustable(day=lost, night=[row(**MARKET)]) == [False]
+
+
+def test_a_guid_shared_by_two_conditions_is_not_adjustable():
+    """Cancelling is by guid: replacing the stop would take the take with it."""
+    assert adjustable(row(**MARKET), row(content="成交價大於等於22500點", **MARKET)) == [False]

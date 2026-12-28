@@ -105,7 +105,32 @@ def last_day(content):
     return "-".join(match.groups()) if match else None
 
 
-def _lines(row, state, session, trail):
+def _replaceable(row, state, kind, triggers, combined, quantity, unit):
+    """True when the App could place this exit again as it is, at another price.
+
+    Fubon cannot change a 條件單, so a new trigger price means a new record and
+    the removal of this one. That is offered only for the shape the App itself
+    creates: one 成交價 ≥ / ≤ trigger on the ordered product itself, closing at
+    market until all is filled (futures IOC, stocks ROD). Anything else (limit
+    price, FOK, another product's price, more conditions, 移動鎖利) would come
+    back different, and whatever cannot be read is not assumed.
+    """
+    if state != "comparing" or kind not in ("stop", "take") or combined or len(triggers) != 1 or not quantity:
+        return False
+    basis, comparison, _price = triggers[0]
+    content, price_text = _text(row, "condition_content"), _text(row, "condition_price")
+    if basis != "成交價" or comparison not in ("<=", ">=") or not content.endswith("全部成交為止"):
+        return False
+    if "市價" not in price_text or f'({"IOC" if unit == "口" else "ROD"})' not in price_text:
+        return False
+    # The trigger may watch another product than the one ordered; the App always watches the ordered one.
+    clauses = _clauses(content)
+    watched = clauses[0].get("on") if len(clauses) == 1 else None
+    return bool(watched) and _text(row, "condition_symbol").startswith(watched)
+
+
+def _lines(row, state, session, trail, alone=False):
+    """``alone``: a record of its own, with no exits attached to it."""
     content = field(row, "condition_content", "")
     triggers, combined = price_triggers(content)
     triggers = [t for t in triggers if t[2] > 0]
@@ -119,16 +144,17 @@ def _lines(row, state, session, trail):
     if quantity is not None and filled and filled_unit == unit:
         quantity = max(quantity - filled, 0)
     result = []
+    guid = str(field(row, "guid", "") or "")
     for index, (basis, comparison, price) in enumerate(triggers):
         kind = "other"
         if trail:
             kind = "trail"
         elif closing and side:
             kind = "stop" if (side == "Sell") == comparison.startswith("<") else "take"
-        guid = str(field(row, "guid", "") or "")
         result.append(dict(id=f"{guid}:{index}", guid=guid, kind=kind, basis=basis, comparison=comparison, price=price,
                            combined=combined, side=side, quantity=quantity, unit=unit, session=session, state=state, end=last_day(content),
-                           status=str(field(row, "status", "") or "").strip() or "狀態不明"))
+                           status=str(field(row, "status", "") or "").strip() or "狀態不明",
+                           adjustable=bool(alone and guid) and _replaceable(row, state, kind, triggers, combined, quantity, unit)))
     return result
 
 
@@ -147,25 +173,29 @@ def condition_lines(sessions, matches, ended_words):
             status = str(field(row, "status", "") or "").strip()
             state = condition_state(status, ended_words)
             trail = "移動鎖利" in str(field(row, "condition_type", "") or "")
-            live = [(row, state, trail)] if state else []
             # Exits attached to an entry start once that entry fills, and may
             # outlive it. They are left out only if it clearly ended without one.
             children = list(field(row, "TPSLRecord", None) or [])
+            live = [(row, state, trail, not trail and not children)] if state else []
             if not state:
                 children += list(field(row, "detail_records", None) or [])
             for child in children:
                 child_state = _child_state(child, state, status, ended_words)
                 if child_state:
-                    live.append((child, child_state, False))
-            for record, record_state, record_trail in live:
+                    live.append((child, child_state, False, False))
+            for record, record_state, record_trail, alone in live:
                 guid = str(field(record, "guid", "") or "")
                 if guid and guid in seen:
-                    # Returned for both sessions: the record itself does not say which.
-                    if seen[guid][0] != session:
-                        for line in seen[guid][1]:
+                    for line in seen[guid][1]:
+                        # A cancellation names one guid and one session: a guid that
+                        # comes back twice (a stop and a take can share one, or both
+                        # sessions return it) cannot be replaced on its own.
+                        line["adjustable"] = False
+                        # Returned for both sessions: the record itself does not say which.
+                        if seen[guid][0] != session:
                             line["session"] = None
                     continue
-                drawn = _lines(record, record_state, session, record_trail) if matched else []
+                drawn = _lines(record, record_state, session, record_trail, alone) if matched else []
                 unreadable += not drawn
                 lines += drawn
                 if guid:

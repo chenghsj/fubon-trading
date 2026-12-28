@@ -1,4 +1,4 @@
-// K 線圖上的富邦券商端條件單（唯讀）：同商品、同帳戶的多張圖共用一次查詢。
+// K 線圖上的富邦券商端條件單：同商品、同帳戶的多張圖共用一次查詢。調整觸發價見 broker-exit-adjust。
 // 只在切換商品、送出／取消後、委託或成交回報後、行情連線恢復、切回視窗時查，不定時輪詢。
 // 查不到就是「未知」：不留舊的線，也不顯示成沒有。
 import { exitEndText } from './broker-exit-validity';
@@ -31,6 +31,8 @@ export interface BrokerExitLine {
     status: string;
     /** 最後有效日 YYYY-MM-DD；讀不出來或舊版後端沒有 */
     end?: string | null;
+    /** App 能照原樣再建立一張（單一成交價 ≥／≤、觸發後市價、沒有附掛、比對中）：可以拖曳調整觸發價。舊版後端沒有 */
+    adjustable?: boolean;
 }
 export interface ConditionLinesResult {
     conditions: BrokerExitLine[];
@@ -222,5 +224,5 @@ export function exitLinesSummary(view: BrokerExitView, futures: boolean): { text
 }
 export function exitLinesDetail(view: BrokerExitView): string {
     const reasons = [view.error, ...view.result?.failed.map(f => `${SESSION_TEXT[f.session]}：${f.message}`) ?? []].filter(Boolean);
-    return `${reasons.length ? `${reasons.join('；')}。` : ''}只顯示這張圖的下單帳號、同一月份的條件單；取消或查看原始內容請到「條件單管理」面板。點擊重新查詢`;
+    return `${reasons.length ? `${reasons.join('；')}。` : ''}只顯示這張圖的下單帳號、同一月份的條件單；標有 ⠿ 的線可以拖曳調整觸發價，取消或查看原始內容請到「條件單管理」面板。點擊重新查詢`;
 }

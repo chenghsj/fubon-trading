@@ -126,6 +126,18 @@ def test_charts_and_the_list_share_one_read():
     assert len(broker.condition_list(account)["records"]) == 1 and len(calls) == 2
 
 
+def test_the_chart_is_told_which_exits_it_may_move():
+    """Through the real query: only what the App could place again as it is."""
+    broker, _, _ = fake_live_broker()
+    day = [row("G1", condition_price="範圍市價(IOC)"), row("G2", condition_price="22270點(ROD)")]
+    broker.sdk.futopt.get_condition_order = lambda *_a, **k: NS(
+        is_success=True, data=[] if "Night" in str(k.get("market_type")) else day)
+    broker.sdk.futopt.get_trail_order = lambda *_a, **_k: NS(is_success=True, data=[])
+    lines = broker.condition_lines(broker.account_rows()[0], "TXFK6")["conditions"]
+    assert [(line["guid"], line["session"], line["adjustable"]) for line in lines] == [
+        ("G1", "regular", True), ("G2", "regular", False)]
+
+
 def test_two_conditions_sharing_one_guid_are_both_listed():
     pair = [row("G"), row("G", content="台指期202611成交價大於等於22400點")]
     assert len(condition_records([("regular", False, pair), ("afterhours", False, pair)], ENDED)) == 2
