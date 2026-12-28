@@ -453,3 +453,49 @@ describe('3m futures opening candle', () => {
         expect(created.filter(s => s.kind === 'Histogram').at(-1)!.last.at(-1)).toMatchObject({ value: 9 });
     });
 });
+
+describe('gap reload interrupted by a re-render', () => {
+    it.each([false, true])('draws the reloaded minutes (contract object replaced: %s)', async replaced => {
+        setNow('2026-12-14T15:24:30');
+        saveInstances([newInstance('volume')]);
+        let resolve!: (value: ReturnType<typeof kbars>) => void;
+        fetchMock.mockResolvedValueOnce(kbars([['2026-12-14T15:00:00', '2026-12-14T15:24:00', () => 37000]]))
+            // The real fetchChartHistory answers the same request with the same promise.
+            .mockReturnValue(new Promise(yes => { resolve = yes; }));
+        const r = mount({ contract: fut, interval: '3m' });
+        await flush();
+        setNow('2026-12-14T16:30:00');
+        pushTick('2026-12-14', '16:30:00', 37100);
+        await flush();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        if (replaced) {
+            act(() => r.update(createElement(CandleChart, { contract: { ...fut }, interval: '3m' })));
+            await flush();
+        }
+        resolve(kbars([['2026-12-14T15:00:00', '2026-12-14T16:30:00', () => 37050]]));
+        await flush();
+        const times = (candles().last as { time: number }[]).map(bar => iso(bar.time));
+        expect(times).toContain('2026-12-14T16:00');
+        // The trade that revealed the gap stays on the chart.
+        expect(times.at(-1)).toBe('2026-12-14T16:33');
+    });
+
+    it('loads the new interval fresh when it is chosen before the reload answers', async () => {
+        setNow('2026-12-14T15:24:30');
+        saveInstances([newInstance('volume')]);
+        let resolve!: (value: ReturnType<typeof kbars>) => void;
+        fetchMock.mockResolvedValueOnce(kbars([['2026-12-14T15:00:00', '2026-12-14T15:24:00', () => 37000]]))
+            .mockReturnValue(new Promise(yes => { resolve = yes; }));
+        const r = mount({ contract: fut, interval: '3m' });
+        await flush();
+        setNow('2026-12-14T16:30:00');
+        pushTick('2026-12-14', '16:30:00', 37100);
+        await flush();
+        act(() => btn(r, '1m')[0]!.props.onClick());
+        await flush();
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        resolve(kbars([['2026-12-14T15:00:00', '2026-12-14T16:30:00', () => 37050]]));
+        await flush();
+        expect((candles().last as { time: number }[]).map(bar => iso(bar.time))).toContain('2026-12-14T16:00');
+    });
+});
