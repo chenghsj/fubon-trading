@@ -14,6 +14,7 @@ import { appendLiveTrade, createLiveBarAggregator, liveBucket, type LiveBarAggre
 import { logicalToTime, timeToLogical } from '../lib/chart-drawing-geometry';
 import { getApiBase } from '../lib/runtime';
 import { fetchChartHistory, nextChartHistoryRevision } from '../lib/chart-history';
+import { createPendingNightRetry } from '../lib/pending-night-retry';
 import { useMarketSessionVersion } from '../lib/market-session';
 // src/components/candle-chart.tsx — K-bar candlestick + volume chart
 // (lightweight-charts v5), live-updated from the SSE tick stream.
@@ -310,6 +311,13 @@ export function CandleChart({
     // 補抓還沒回來的那一組（historyRef 的 key）。期間 effect 重跑（重連後合約物件換新）
     // 不得把補抓前的舊資料當成這一版的歷史。
     const repairKeyRef = useRef('');
+    // 前一晚夜盤富邦傍晚才發布：後端標記待補時定時重抓，走和斷線補抓同一條路（原圖保留）
+    const pendingNightRef = useRef<ReturnType<typeof createPendingNightRetry> | null>(null);
+    pendingNightRef.current ??= createPendingNightRetry(() => {
+        gapRevisionRef.current = nextChartHistoryRevision();
+        setHistorySeq(gapRevisionRef.current);
+    });
+    useEffect(() => () => pendingNightRef.current?.stop(), []);
     // 串流斷線期間的成交不會補送：重連後補抓一次歷史，把少了成交的 K 棒換成完整的
     useStreamReconnect(() => {
         if (!barsRef.current.length) return;
@@ -1026,6 +1034,8 @@ export function CandleChart({
         const today = dateStrOffset(0);
         const source = JSON.stringify([getApiBase(), contract, dayOnly, marketSession, today]);
         const key = `${source}|${historySeq}`;
+        const pendingNight = pendingNightRef.current!;
+        pendingNight.follow(source);
         const drawn = drawnRef.current;
         const sameSource = drawn.source === source;
         const sameView = sameSource && drawn.minutes === tf.minutes;
@@ -1211,6 +1221,7 @@ export function CandleChart({
                     void fetchChartHistory(contract, dateStrOffset(days), today, {
                         revision: historySeq, timeframe: 1, timeoutMs: 30_000, preload: true, nearMonthHistory: sessionAligned,
                     }).then(k => {
+                        pendingNight.report(source, k.pending_night);
                         if (historyRef.current.cache !== cache || cache.has(1) || (k.timeframe ?? 1) !== 1) return;
                         const raw = toRaw(k);
                         if (raw.length) cache.set(1, { ...history, resolution: 1, days, raw });
@@ -1242,6 +1253,7 @@ export function CandleChart({
                 timeoutMs: 30_000,
             })
                 .then((k) => {
+                    pendingNight.report(source, k.pending_night);
                     if (cancelled || !candleSeriesRef.current) return;
                     history.raw = toRaw(k);
                     history.resolution = k.timeframe ?? 1;

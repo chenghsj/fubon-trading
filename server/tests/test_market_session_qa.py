@@ -695,3 +695,77 @@ def test_chart_near_month_history_is_opt_in(market):
     client.intraday.candles = candles
     market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-12-10', '2026-12-14', all_sessions=True)
     assert '1!' not in months
+
+
+def night_gap_market(market, published=False):
+    """Tuesday 12/15: Fubon's history holds today's trading date only once `published`."""
+    client = market.broker.sdk.marketdata.rest_client.futopt
+    at = lambda day, time, close=2: dict(date=f'2026-12-{day}T{time}:00+08:00', open=1, high=close, low=1,
+                                         close=close, volume=1)
+    monday_day = [at(14, '08:45'), at(14, '13:44')]
+    monday_night = [at(14, '15:00', 7), at(15, '04:59', 8)]
+    tuesday_day = [at(15, '08:45'), at(15, '13:44')]
+    tonight = [at(15, '15:00', 9)]
+
+    def history(session='regular', **params):
+        if session == 'afterhours':
+            return {'data': monday_night if published else []}
+        return {'data': monday_day + (tuesday_day if published else [])}
+
+    def intraday(session='regular', **params):
+        evening = market.clock[0].hour >= 15
+        if session == 'afterhours':
+            return {'data': tonight if evening else monday_night}
+        return {'data': tuesday_day}
+
+    client.historical = NS(candles=history)
+    client.intraday.candles = intraday
+    return lambda **kw: market.broker.kbars(dict(code='TMFL6', security_type='FUT'), '2026-12-14', '2026-12-15',
+                                            all_sessions=True, **kw)
+
+
+MONDAY_NIGHT = ['12-14T15:01', '12-15T05:00']
+
+
+def test_night_before_today_survives_until_history_publishes_it(market):
+    """After 15:00 the intraday night feed is tonight's; last night is not in the history yet."""
+    load = night_gap_market(market)
+    market.clock[0] = instant('2026-12-15T13:50:00')
+    before = load()
+    assert [s[5:16] for s in before['datetime'][2:4]] == MONDAY_NIGHT and 'pending_night' not in before
+
+    market.clock[0] = instant('2026-12-15T15:10:00')
+    evening = load()
+    assert [s[5:16] for s in evening['datetime']] == ['12-14T08:46', '12-14T13:45', *MONDAY_NIGHT,
+                                                     '12-15T08:46', '12-15T13:45', '12-15T15:01']
+    assert evening['Close'][2:4] == [7, 8] and 'pending_night' not in evening
+    # A later call still has it: tonight's session did not replace the kept one.
+    assert load()['datetime'] == evening['datetime']
+    # Kept one-minute rows also build a wider bar.
+    wide = load(timeframe=5)
+    assert [s[5:16] for s in wide['datetime'][2:4]] == ['12-14T15:05', '12-15T05:00'] and 'pending_night' not in wide
+
+
+def test_missing_night_is_reported_when_nothing_was_kept(market):
+    load = night_gap_market(market)
+    market.clock[0] = instant('2026-12-15T15:10:00')
+    result = load()
+    assert [s[5:16] for s in result['datetime']] == ['12-14T08:46', '12-14T13:45', '12-15T08:46', '12-15T13:45',
+                                                    '12-15T15:01']
+    assert result['pending_night'] is True
+
+
+def test_night_kept_before_its_close_is_filled_but_still_pending(market):
+    load = night_gap_market(market)
+    market.clock[0] = instant('2026-12-15T02:00:00')
+    load()
+    market.clock[0] = instant('2026-12-15T15:10:00')
+    result = load()
+    assert [s[5:16] for s in result['datetime'][2:4]] == MONDAY_NIGHT and result['pending_night'] is True
+
+
+def test_published_night_needs_nothing_kept(market):
+    load = night_gap_market(market, published=True)
+    market.clock[0] = instant('2026-12-15T19:00:00')
+    result = load()
+    assert [s[5:16] for s in result['datetime'][2:4]] == MONDAY_NIGHT and 'pending_night' not in result
