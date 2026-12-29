@@ -30,6 +30,8 @@ export interface Snapshot {
 export interface KBars {
     /** Actual close-labelled bar width in minutes. Legacy responses are 1m. */
     timeframe?: number;
+    /** 前一晚夜盤富邦尚未發布（或只補回一部分）：這份歷史稍後要重抓。 */
+    pending_night?: boolean;
     datetime: string[];
     Open: number[];
     High: number[];

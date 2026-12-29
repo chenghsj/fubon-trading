@@ -127,6 +127,8 @@ class Broker:
         self.accounts_raw = {}
         self.catalog = {}
         self.night_baselines = {}
+        # The last two night sessions seen per (code, bar minutes). See `_previous_night`.
+        self.night_rows = {}
         self.catalog_loaded = set()
         self.catalog_full = set()
         self.future_product_catalog = None
@@ -553,6 +555,58 @@ class Broker:
         index = max(1, math.ceil((offset + 1) / minutes))
         return min(opened + timedelta(minutes=index * minutes), opened + timedelta(minutes=length))
 
+    def _previous_night(self, code, timeframe, by_time):
+        """Put back the night session Fubon has not published yet. True while it is still incomplete.
+
+        At 15:00 the intraday night feed moves on to the new night. The night
+        before it (part of today's trading date) reaches the history only later
+        that evening. Until then a chart would join today's day session straight
+        to the previous one, and every average reaching back that far is off.
+        Each answer's latest night is kept, so that one can be put back.
+        """
+        at_call = now()
+        minute = at_call.hour * 60 + at_call.minute
+        stamps = sorted(by_time)
+        nights = [at for at in stamps if not self._day_session(at)]
+        with self.lock:
+            # Two nights per key: tonight's must not push out the one it is needed beside.
+            kept = self.night_rows.pop((code, timeframe), dict(seen=None, nights={}))
+            if nights:
+                last = nights[-1]
+                opened = (last - timedelta(minutes=self._session_offset(last))).replace(second=0, microsecond=0)
+                rows = {at: by_time[at] for at in nights if at >= opened}
+                if len(kept["nights"].get(opened, dict(rows=()))["rows"]) <= len(rows):
+                    kept["nights"][opened] = dict(
+                        opened=opened, rows=rows, complete=at_call >= opened + timedelta(minutes=840))
+                    kept["nights"] = {at: kept["nights"][at] for at in sorted(kept["nights"])[-2:]}
+            if 300 <= minute < 900:
+                # Between the sessions the intraday feed still holds last night: what was kept is all of it.
+                kept["seen"] = at_call.date()
+            self.night_rows[(code, timeframe)] = kept
+            while len(self.night_rows) > 24:
+                self.night_rows.pop(next(iter(self.night_rows)))
+        if minute < 900:
+            return False
+        # This evening, with a day session today: the bar before that session should be a night bar.
+        tonight = at_call.replace(hour=15, minute=0, second=0, microsecond=0)
+        day_open = tonight.replace(hour=8, minute=45)
+        if not any(day_open <= at < tonight for at in stamps):
+            return False
+        before = [at for at in stamps if at < day_open]
+        if not before or not self._day_session(before[-1]):
+            return False
+        with self.lock:
+            usable = [each for (kept_code, minutes), each in self.night_rows.items()
+                      if kept_code == code and timeframe % minutes == 0]
+        found = [night for each in usable for night in each["nights"].values() if before[-1] < night["opened"] < day_open]
+        if not found:
+            # Looked at earlier today and there was no such night: it did not trade, nothing is due.
+            return not any(each["seen"] == at_call.date() for each in usable)
+        best = max(found, key=lambda night: (night["complete"], max(night["rows"])))
+        for at, row in best["rows"].items():
+            by_time.setdefault(at, row)
+        return not best["complete"]
+
     @staticmethod
     def _off_grid(response, period, grid):
         rows = response.get("data", [])
@@ -742,6 +796,8 @@ class Broker:
         # cannot erase a published minute or create an artificial bar.
         by_time = {stamp(r["date"]): r for r in rows
                    if all(r.get(k) is not None for k in ("open", "high", "low", "close"))}
+        if include_both_sessions and end_date >= today and self._previous_night(contract["code"], timeframe, by_time):
+            result["pending_night"] = True
         for at, row in sorted(by_time.items()):
             # Fubon labels the start. Group only after de-duplicating
             # history/intraday overlaps, then label by the closing time.
