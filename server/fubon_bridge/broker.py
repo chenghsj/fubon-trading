@@ -1191,6 +1191,7 @@ class Broker:
                 if link.epoch != epoch:
                     raise ConnectionError('market websocket closed during replay')
                 self.connected_sockets.add(kind)
+                link.opened = True
                 link.failures, link.retry_at, link.attempt = 0, 0.0, None
         except Exception as error:
             attempt.error = error
@@ -1209,6 +1210,11 @@ class Broker:
     def market_connecting(self, kind):
         link = self.links.get(kind)
         return bool(link and link.attempt)
+
+    def market_opening(self, kind):
+        """The feed is making its first connection: nothing was lost yet, a page has nothing to catch up on."""
+        link = self.links.get(kind)
+        return bool(link and link.attempt and not link.opened)
 
     def market_socket(self, kind):
         """Shared, connected native socket. May wait for the network: call without the broker lock."""

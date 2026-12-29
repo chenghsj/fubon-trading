@@ -966,7 +966,16 @@ def create_app(config=None, sdk_factory=None, *, launch_token=None, on_ready=Non
                 yield 'retry: 2000\n\n'
                 while not switching and not streams_ended and session.authorize(request.headers.get("authorization", "")) and not await request.is_disconnected():
                     needed = {sub["kind"] for sub in list(broker.subscriptions.values())} | getattr(broker,'extra_socket_requirements',set())
-                    if cfg.mode != "demo" and needed and not needed.issubset(broker.connected_sockets):
+                    # A feed still making its first connection is not a lost one. Its
+                    # subscription is registered before the websocket opens, so at
+                    # start the first tick of another feed used to end the stream
+                    # here; the page then reconnected and read every account twice.
+                    # Read without the broker lock, in this order: a connection that
+                    # succeeds in between is then seen as opening or as connected,
+                    # never as neither (it is published as connected first).
+                    opening = {kind for kind in needed if broker.market_opening(kind)}
+                    missing = needed - broker.connected_sockets - opening
+                    if cfg.mode != "demo" and missing:
                         yield 'event: fubon_connection_status\ndata: {"market_connected":false}\n\n'
                         # Close even when another market continues sending ticks.
                         # Reconnection replays all subscriptions, including the lost feed.
