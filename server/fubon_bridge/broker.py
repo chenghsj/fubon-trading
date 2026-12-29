@@ -69,6 +69,18 @@ class OrderNotSent(ValueError):
     """An order this service refused before calling the SDK: it was certainly not sent."""
 
 
+# Fubon's reply to a cancel or change of an order it no longer holds.
+ORDER_GONE_CODE = "[8481800]"
+
+
+def _gone_trade(trade):
+    """The order as shown once the broker has said it does not exist: nothing left working."""
+    status = trade["status"]
+    status.update(status="Cancelled", cancel_quantity=max(0, status["order_quantity"] - status["deal_quantity"]),
+                  msg="券商回覆委託單不存在；這筆已不在券商委託中")
+    return trade
+
+
 SDK_BROKEN_MESSAGE = "富邦 SDK 內部發生錯誤，已無法使用（常見原因是磁碟空間不足）；請騰出空間後重新啟動服務"
 
 
@@ -126,6 +138,9 @@ class Broker:
         self.order_deals = {}
         self.cache_health = {}
         self.baseline_ids = {}
+        # Orders the broker refused to cancel or change as nonexistent while its
+        # order query still lists them as working (a day order after the close).
+        self.gone_orders = set()
         self.subscriptions = {}
         self.sockets = {}
         self.connected_sockets = set()
@@ -1426,6 +1441,8 @@ class Broker:
             if ident != trade["order"]["id"]:
                 trade = normalize_trade(row, contract, account, trade_id=ident)
         ident = trade["order"]["id"]
+        if ident in self.gone_orders and trade["status"]["status"] in ACTIVE:
+            trade = _gone_trade(trade)
         cached = self.order_deals.get(ident)
         if cached and cached[0] == trade["status"]["deal_quantity"]:
             trade["status"]["deals"] = deepcopy(cached[1])
@@ -1814,20 +1831,29 @@ class Broker:
                 raise ValueError("此委託已無可改刪數量")
             raw = self.raw_orders[ident]
             client = self.sdk.futopt if account["account_type"] == "F" else self.sdk.stock
-            if action == "cancel":
-                row = unwrap(client.cancel_order(self.raw_account(account), raw))
-            elif action == "price":
-                obj = client.make_modify_price_obj(raw, str(value))
-                row = unwrap(client.modify_price(self.raw_account(account), obj))
-            else:
-                effective = current["status"]["order_quantity"] - current["status"]["cancel_quantity"]
-                remaining = effective - current["status"]["deal_quantity"]
-                if value <= 0 or value >= remaining:
-                    raise ValueError("減少量須小於未成交量；全部取消請使用刪單")
-                if account["account_type"] == "S":
-                    raise ValueError("股票改量尚未驗證，請使用刪單後重新委託")
-                obj = client.make_modify_lot_obj(raw, int(effective - value))
-                row = unwrap(client.modify_lot(self.raw_account(account), obj))
+            try:
+                if action == "cancel":
+                    row = unwrap(client.cancel_order(self.raw_account(account), raw))
+                elif action == "price":
+                    obj = client.make_modify_price_obj(raw, str(value))
+                    row = unwrap(client.modify_price(self.raw_account(account), obj))
+                else:
+                    effective = current["status"]["order_quantity"] - current["status"]["cancel_quantity"]
+                    remaining = effective - current["status"]["deal_quantity"]
+                    if value <= 0 or value >= remaining:
+                        raise ValueError("減少量須小於未成交量；全部取消請使用刪單")
+                    if account["account_type"] == "S":
+                        raise ValueError("股票改量尚未驗證，請使用刪單後重新委託")
+                    obj = client.make_modify_lot_obj(raw, int(effective - value))
+                    row = unwrap(client.modify_lot(self.raw_account(account), obj))
+            except ValueError as error:
+                if type(error) is not ValueError or ORDER_GONE_CODE not in str(error):
+                    raise
+                # The order query still lists it as working, so every later try
+                # would fail the same way and its line would stay on the chart.
+                self.gone_orders.add(ident)
+                _gone_trade(self.trades[ident])
+                raise ValueError(f"{error}；券商已無這筆委託，不再列為委託中") from error
             return self._remember(row, current["contract"], account)
 
     def assert_mode_switch_idle(self):

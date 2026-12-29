@@ -216,6 +216,36 @@ def test_fresh_authoritative_order_required_before_cancel():
     assert captured == []
 
 
+def test_order_the_broker_calls_nonexistent_stops_showing_as_working():
+    # Seen live 2026-12-29: after the day close Fubon's order query kept a day
+    # order at status 10 while every cancel answered 委託單不存在[8481800].
+    broker, row, captured = fake_live_broker()
+    a = broker.account_rows()[0]
+    ident = broker._remember(row, broker.catalog["TXFK6"], a)["order"]["id"]
+    broker.sdk.futopt.cancel_order = lambda account, raw: (captured.append(raw) or NS(is_success=False, message="委託單不存在[8481800]"))
+    with pytest.raises(ValueError, match=r"委託單不存在\[8481800\]；券商已無這筆委託"):
+        broker.mutate(ident, "cancel")
+    assert len(captured) == 1
+    # The broker still lists it as working; the order list no longer does.
+    [listed] = broker.order_list(a)
+    assert listed["status"]["status"] == "Cancelled" and listed["status"]["cancel_quantity"] == 2
+    assert "委託單不存在" in listed["status"]["msg"]
+    with pytest.raises(ValueError, match="已無可改刪數量"):
+        broker.mutate(ident, "cancel")
+    assert len(captured) == 1
+
+
+def test_other_broker_cancel_refusals_leave_the_order_working():
+    broker, row, captured = fake_live_broker()
+    a = broker.account_rows()[0]
+    ident = broker._remember(row, broker.catalog["TXFK6"], a)["order"]["id"]
+    broker.sdk.futopt.cancel_order = lambda account, raw: NS(is_success=False, message="系統忙碌[8481999]")
+    with pytest.raises(ValueError, match="系統忙碌"):
+        broker.mutate(ident, "cancel")
+    [listed] = broker.order_list(a)
+    assert listed["status"]["status"] == "Submitted" and listed["status"]["cancel_quantity"] == 0
+
+
 def night_order_results(day, night):
     """Fubon's futopt query: no market type is the day session; FutureNight is separate."""
     def query(_account, *market):
