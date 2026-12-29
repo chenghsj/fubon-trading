@@ -1221,7 +1221,8 @@ export function CandleChart({
                     void fetchChartHistory(contract, dateStrOffset(days), today, {
                         revision: historySeq, timeframe: 1, timeoutMs: 30_000, preload: true, nearMonthHistory: sessionAligned,
                     }).then(k => {
-                        pendingNight.report(source, k.pending_night);
+                        // 缺前一晚夜盤的 1 分資料不留：切到 1 分時重新抓，由那次回應決定要不要重抓
+                        if (k.pending_night) return;
                         if (historyRef.current.cache !== cache || cache.has(1) || (k.timeframe ?? 1) !== 1) return;
                         const raw = toRaw(k);
                         if (raw.length) cache.set(1, { ...history, resolution: 1, days, raw });
@@ -1253,7 +1254,8 @@ export function CandleChart({
                 timeoutMs: 30_000,
             })
                 .then((k) => {
-                    pendingNight.report(source, k.pending_night);
+                    // 只看日盤的圖用不到夜盤，不必等
+                    pendingNight.report(source, !dayOnly && k.pending_night);
                     if (cancelled || !candleSeriesRef.current) return;
                     history.raw = toRaw(k);
                     history.resolution = k.timeframe ?? 1;

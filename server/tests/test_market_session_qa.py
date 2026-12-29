@@ -697,15 +697,15 @@ def test_chart_near_month_history_is_opt_in(market):
     assert '1!' not in months
 
 
-def night_gap_market(market, published=False):
+def night_gap_market(market, published=False, quiet=False, tonight_empty=False):
     """Tuesday 12/15: Fubon's history holds today's trading date only once `published`."""
     client = market.broker.sdk.marketdata.rest_client.futopt
     at = lambda day, time, close=2: dict(date=f'2026-12-{day}T{time}:00+08:00', open=1, high=close, low=1,
                                          close=close, volume=1)
     monday_day = [at(14, '08:45'), at(14, '13:44')]
-    monday_night = [at(14, '15:00', 7), at(15, '04:59', 8)]
+    monday_night = [] if quiet else [at(14, '15:00', 7), at(15, '04:59', 8)]
     tuesday_day = [at(15, '08:45'), at(15, '13:44')]
-    tonight = [at(15, '15:00', 9)]
+    tonight = [] if tonight_empty else [at(15, '15:00', 9)]
 
     def history(session='regular', **params):
         if session == 'afterhours':
@@ -769,3 +769,25 @@ def test_published_night_needs_nothing_kept(market):
     market.clock[0] = instant('2026-12-15T19:00:00')
     result = load()
     assert [s[5:16] for s in result['datetime'][2:4]] == MONDAY_NIGHT and 'pending_night' not in result
+
+
+def test_night_is_put_back_before_tonight_has_its_first_bar(market):
+    load = night_gap_market(market, tonight_empty=True)
+    market.clock[0] = instant('2026-12-15T13:50:00')
+    load()
+    market.clock[0] = instant('2026-12-15T15:00:20')
+    result = load()
+    assert [s[5:16] for s in result['datetime'][2:4]] == MONDAY_NIGHT and 'pending_night' not in result
+
+
+def test_night_without_trades_is_not_awaited(market):
+    """Seen between the sessions with no night: nothing will be published for it."""
+    load = night_gap_market(market, quiet=True)
+    market.clock[0] = instant('2026-12-15T10:00:00')
+    assert 'pending_night' not in load()
+    market.clock[0] = instant('2026-12-15T15:10:00')
+    assert 'pending_night' not in load()
+    # The next morning the same shape is ordinary history, whatever was kept.
+    market.clock[0] = instant('2026-12-16T10:00:00')
+    market.broker.night_rows.clear()
+    assert 'pending_night' not in load()

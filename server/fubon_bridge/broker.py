@@ -564,33 +564,44 @@ class Broker:
         to the previous one, and every average reaching back that far is off.
         Each answer's latest night is kept, so that one can be put back.
         """
+        at_call = now()
+        minute = at_call.hour * 60 + at_call.minute
         stamps = sorted(by_time)
         nights = [at for at in stamps if not self._day_session(at)]
-        if not nights:
-            return False
-        last = nights[-1]
-        opened = (last - timedelta(minutes=self._session_offset(last))).replace(second=0, microsecond=0)
-        rows = {at: by_time[at] for at in nights if at >= opened}
         with self.lock:
             # Two nights per key: tonight's must not push out the one it is needed beside.
-            kept = self.night_rows.pop((code, timeframe), {})
-            if len(kept.get(opened, dict(rows=()))["rows"]) <= len(rows):
-                kept[opened] = dict(opened=opened, rows=rows, complete=now() >= opened + timedelta(minutes=840))
-            self.night_rows[(code, timeframe)] = {at: kept[at] for at in sorted(kept)[-2:]}
+            kept = self.night_rows.pop((code, timeframe), dict(seen=None, nights={}))
+            if nights:
+                last = nights[-1]
+                opened = (last - timedelta(minutes=self._session_offset(last))).replace(second=0, microsecond=0)
+                rows = {at: by_time[at] for at in nights if at >= opened}
+                if len(kept["nights"].get(opened, dict(rows=()))["rows"]) <= len(rows):
+                    kept["nights"][opened] = dict(
+                        opened=opened, rows=rows, complete=at_call >= opened + timedelta(minutes=840))
+                    kept["nights"] = {at: kept["nights"][at] for at in sorted(kept["nights"])[-2:]}
+            if 300 <= minute < 900:
+                # Between the sessions the intraday feed still holds last night: what was kept is all of it.
+                kept["seen"] = at_call.date()
+            self.night_rows[(code, timeframe)] = kept
             while len(self.night_rows) > 24:
                 self.night_rows.pop(next(iter(self.night_rows)))
-        # Only the night that opened after a day session can have lost the one before that day.
-        day_open = opened.replace(hour=8, minute=45)
-        if not any(day_open <= at < opened for at in stamps):
+        if minute < 900:
+            return False
+        # This evening, with a day session today: the bar before that session should be a night bar.
+        tonight = at_call.replace(hour=15, minute=0, second=0, microsecond=0)
+        day_open = tonight.replace(hour=8, minute=45)
+        if not any(day_open <= at < tonight for at in stamps):
             return False
         before = [at for at in stamps if at < day_open]
         if not before or not self._day_session(before[-1]):
             return False
         with self.lock:
-            found = [night for (kept_code, minutes), kept in self.night_rows.items() for night in kept.values()
-                     if kept_code == code and timeframe % minutes == 0 and before[-1] < night["opened"] < day_open]
+            usable = [each for (kept_code, minutes), each in self.night_rows.items()
+                      if kept_code == code and timeframe % minutes == 0]
+        found = [night for each in usable for night in each["nights"].values() if before[-1] < night["opened"] < day_open]
         if not found:
-            return True
+            # Looked at earlier today and there was no such night: it did not trade, nothing is due.
+            return not any(each["seen"] == at_call.date() for each in usable)
         best = max(found, key=lambda night: (night["complete"], max(night["rows"])))
         for at, row in best["rows"].items():
             by_time.setdefault(at, row)
