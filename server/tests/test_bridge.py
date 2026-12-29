@@ -235,6 +235,34 @@ def test_order_the_broker_calls_nonexistent_stops_showing_as_working():
     assert len(captured) == 1
 
 
+def gone_order():
+    broker, row, captured = fake_live_broker()
+    a = broker.account_rows()[0]
+    ident = broker._remember(row, broker.catalog["TXFK6"], a)["order"]["id"]
+    broker.sdk.futopt.cancel_order = lambda account, raw: NS(is_success=False, message="委託單不存在[8481800]")
+    with pytest.raises(ValueError, match="券商已無這筆委託"):
+        broker.mutate(ident, "cancel")
+    return broker, row, a
+
+
+@pytest.mark.parametrize("change,status,filled", [(dict(filled_lot=1), "PartFilled", 1), (dict(status=50, filled_lot=2), "Filled", 2)])
+def test_nonexistent_order_is_shown_again_once_the_broker_row_moves(change, status, filled):
+    broker, row, a = gone_order()
+    moved = NS(**{**vars(row), **change})
+    broker.sdk.futopt.get_order_results = lambda *_: NS(is_success=True, data=[moved])
+    [listed] = broker.order_list(a)
+    assert listed["status"]["status"] == status and listed["status"]["deal_quantity"] == filled
+    assert not broker.gone_orders
+
+
+def test_fill_pushed_for_a_nonexistent_order_is_not_dropped():
+    broker, row, a = gone_order()
+    broker._record_fill(NS(branch_no="15901", account="123", date="2026/11/13", order_no="A1", filled_no="0001",
+                           filled_lot=2, buy_sell="Buy", symbol="FITX", expiry_date="202611"))
+    [listed] = broker.order_list(a)
+    assert listed["status"]["status"] == "Filled" and listed["status"]["deal_quantity"] == 2
+
+
 def test_other_broker_cancel_refusals_leave_the_order_working():
     broker, row, captured = fake_live_broker()
     a = broker.account_rows()[0]

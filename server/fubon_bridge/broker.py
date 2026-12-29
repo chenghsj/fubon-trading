@@ -81,6 +81,11 @@ def _gone_trade(trade):
     return trade
 
 
+def _row_progress(row, account):
+    """What the broker's own row says about an order: its status code and filled count."""
+    return int(field(row, "status", 0)), int(field(row, "filled_lot" if account["account_type"] == "F" else "filled_qty", 0))
+
+
 SDK_BROKEN_MESSAGE = "富邦 SDK 內部發生錯誤，已無法使用（常見原因是磁碟空間不足）；請騰出空間後重新啟動服務"
 
 
@@ -139,8 +144,10 @@ class Broker:
         self.cache_health = {}
         self.baseline_ids = {}
         # Orders the broker refused to cancel or change as nonexistent while its
-        # order query still lists them as working (a day order after the close).
-        self.gone_orders = set()
+        # order query still lists them as working (a day order after the close):
+        # order id -> the row's status and filled count at that moment. Any later
+        # movement of the row, or a pushed fill, shows the order is alive after all.
+        self.gone_orders = {}
         self.subscriptions = {}
         self.sockets = {}
         self.connected_sockets = set()
@@ -1048,6 +1055,9 @@ class Broker:
             if found[0]["contract"]["security_type"] == "STK" and order["order_lot"] == "Common":
                 quantity /= 1000
             self.pushed_fills.setdefault(order["id"], {})[key] = quantity
+            if self.gone_orders.pop(order["id"], None):
+                # A fill pushed after "does not exist": the order was real; show the broker's row again.
+                self._remember(self.raw_orders[order["id"]], found[0]["contract"], order["account"])
             with self.fill_lock:
                 self.pending_fills.pop(key, None)
         for ident, fills in self.pushed_fills.items():
@@ -1441,8 +1451,11 @@ class Broker:
             if ident != trade["order"]["id"]:
                 trade = normalize_trade(row, contract, account, trade_id=ident)
         ident = trade["order"]["id"]
-        if ident in self.gone_orders and trade["status"]["status"] in ACTIVE:
-            trade = _gone_trade(trade)
+        if ident in self.gone_orders:
+            if self.gone_orders[ident] == _row_progress(row, account):
+                trade = _gone_trade(trade)
+            else:
+                del self.gone_orders[ident]
         cached = self.order_deals.get(ident)
         if cached and cached[0] == trade["status"]["deal_quantity"]:
             trade["status"]["deals"] = deepcopy(cached[1])
@@ -1851,7 +1864,7 @@ class Broker:
                     raise
                 # The order query still lists it as working, so every later try
                 # would fail the same way and its line would stay on the chart.
-                self.gone_orders.add(ident)
+                self.gone_orders[ident] = _row_progress(raw, account)
                 _gone_trade(self.trades[ident])
                 raise ValueError(f"{error}；券商已無這筆委託，不再列為委託中") from error
             return self._remember(row, current["contract"], account)
