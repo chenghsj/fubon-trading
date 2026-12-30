@@ -111,10 +111,11 @@ def _lapsed(row, today):
     The broker keeps listing an expired record as 條件單中止(I) instead of a
     status that says it ended. 中止 alone is not taken to mean ended, and
     neither is the date alone: both must hold, and a record without a
-    readable period stays.
+    readable period stays. With more than one period in the text, the latest
+    one counts.
     """
-    end = last_day(field(row, "condition_content", ""))
-    return bool(today and end and end < today) and "中止" in _text(row, "status")
+    ends = ["-".join(found) for found in _END.findall(str(field(row, "condition_content", "") or ""))]
+    return bool(today and ends and max(ends) < today) and "中止" in _text(row, "status")
 
 
 def _replaceable(row, state, kind, triggers, combined, quantity, unit):

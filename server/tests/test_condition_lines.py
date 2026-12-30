@@ -97,6 +97,19 @@ def test_suspended_or_past_its_day_alone_stays_visible(record):
     assert len(read(day=[record])[0]["conditions"]) == 1
 
 
+def test_before_the_night_session_closes_yesterday_is_not_past(monkeypatch):
+    import fubon_bridge.broker as module
+    monkeypatch.setattr(module, "now", lambda: datetime(2026, 11, 10, 4, 59, tzinfo=TAIPEI))
+    assert len(read(night=[expiring("2026/11/09")])[0]["conditions"]) == 1
+    monkeypatch.setattr(module, "now", lambda: datetime(2026, 11, 10, 5, tzinfo=TAIPEI))
+    assert read(night=[expiring("2026/11/09")])[0]["conditions"] == []
+
+
+def test_the_latest_period_in_a_combined_text_counts():
+    text = "當自2026/11/03至2026/11/09內台指期202611成交價小於等於22280點，且自2026/11/03至2026/11/12內台指期202611成交價大於等於22000點 全部成交為止"
+    assert len(read(day=[row(status="條件單中止(I)", condition_content=text)])[0]["conditions"]) == 2
+
+
 def test_an_expired_suspended_exit_attached_to_a_filled_entry_is_not_drawn():
     exits = [expiring("2026/11/09"), expiring("2026/11/12", status="未生效(W)")]
     lines = read(day=[row(status="全部成交", TPSLRecord=exits)])[0]["conditions"]
