@@ -8,6 +8,7 @@ import { apiGet } from '@/lib/api';
 import { FubonApiError, fubonPost } from '@/lib/fubon-api-detail';
 import { waitForFubonRestart } from '@/lib/fubon-restart';
 import { confirmCredentialUpdate } from '@/lib/passkeys';
+import { FubonCertificateDates } from './fubon-certificate-notice';
 import * as styles from './fubon-mode-settings.css';
 
 interface Settings { available: boolean; configured: boolean; cert_path: string; storage: string | null; instance_id: string }
@@ -56,6 +57,7 @@ function CredentialForm({ current, onBusy }: { current: Settings; onBusy: (busy:
     return <form ref={form} onSubmit={event => { void save(event); }} autoComplete="off">
         <FieldGroup className="gap-3">
             <FieldDescription>{current.configured ? '連線資料已儲存在 Keychain。日常解鎖後會自動連線，不需每次重新輸入。此處只用於更新連線資料。' : '首次使用請設定 API Key、身分證字號與憑證。儲存後，日常解鎖即可自動連線。'}</FieldDescription>
+            <FubonCertificateDates instance={current.instance_id} />
             {!current.available && <Alert><AlertDescription>此啟動方式無法安全儲存。請在 macOS 使用 pnpm start 啟動後再設定。</AlertDescription></Alert>}
             <Field data-disabled={!current.available || busy}>
                 <FieldLabel htmlFor="fubon-api-key">API Key</FieldLabel>
