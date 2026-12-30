@@ -2133,7 +2133,10 @@ class Broker:
             month = record_month(symbol, today, lambda *key: self.sdk.futopt.convert_symbol(*key))
             return None if month is None else month == wanted
 
-        lines, unreadable = condition_lines(sessions, matches, self._ENDED_CONDITION_WORDS)
+        # Until 05:00 the night session that began yesterday is still running:
+        # a record that names yesterday as its last day is not past it yet.
+        day = (today - timedelta(hours=5)).date().isoformat()
+        lines, unreadable = condition_lines(sessions, matches, self._ENDED_CONDITION_WORDS, day)
         if failed:
             # A record's session is known only by which query returned it, and both
             # may return it: with one of them unread, no line is sure of its session.

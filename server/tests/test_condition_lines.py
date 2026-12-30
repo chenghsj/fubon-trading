@@ -79,6 +79,43 @@ def test_ended_conditions_are_not_drawn(status):
     assert read(day=[row(status=status)])[0]["conditions"] == []
 
 
+def expiring(day, status="條件單中止(I)"):
+    return row(status=status, condition_content=f"當自2026/11/03至{day}內台指期202611成交價小於等於22280點 全部成交為止")
+
+
+def test_a_suspended_condition_past_its_last_day_is_not_drawn():
+    result = read(day=[expiring("2026/11/09")])[0]
+    assert result["conditions"] == [] and result["unreadable"] == 0
+
+
+@pytest.mark.parametrize("record", [
+    expiring("2026/11/10"),                              # the last day itself
+    expiring("2026/11/09", status="條件比對中"),          # the date alone does not end it
+    expiring("2026/11/09", status=""),
+    row(status="條件單中止(I)", condition_content="台指期202611成交價小於等於22280點 全部成交為止")])  # no period to read
+def test_suspended_or_past_its_day_alone_stays_visible(record):
+    assert len(read(day=[record])[0]["conditions"]) == 1
+
+
+def test_before_the_night_session_closes_yesterday_is_not_past(monkeypatch):
+    import fubon_bridge.broker as module
+    monkeypatch.setattr(module, "now", lambda: datetime(2026, 11, 10, 4, 59, tzinfo=TAIPEI))
+    assert len(read(night=[expiring("2026/11/09")])[0]["conditions"]) == 1
+    monkeypatch.setattr(module, "now", lambda: datetime(2026, 11, 10, 5, tzinfo=TAIPEI))
+    assert read(night=[expiring("2026/11/09")])[0]["conditions"] == []
+
+
+def test_the_latest_period_in_a_combined_text_counts():
+    text = "當自2026/11/03至2026/11/09內台指期202611成交價小於等於22280點，且自2026/11/03至2026/11/12內台指期202611成交價大於等於22000點 全部成交為止"
+    assert len(read(day=[row(status="條件單中止(I)", condition_content=text)])[0]["conditions"]) == 2
+
+
+def test_an_expired_suspended_exit_attached_to_a_filled_entry_is_not_drawn():
+    exits = [expiring("2026/11/09"), expiring("2026/11/12", status="未生效(W)")]
+    lines = read(day=[row(status="全部成交", TPSLRecord=exits)])[0]["conditions"]
+    assert [line["end"] for line in lines] == ["2026-11-12"]
+
+
 @pytest.mark.parametrize("status,state", [("條件比對中", "comparing"), ("未生效(W)", "pending"), ("", "unknown"), ("觸發-委託處理中", "unknown"), ("部份成交", "unknown")])
 def test_unrecognised_status_stays_visible_as_unknown(status, state):
     line, = read(day=[row(status=status)])[0]["conditions"]
