@@ -439,7 +439,7 @@ def test_paper_mode_reads_real_broker_readonly_with_sdk_constants_and_partial_wa
     assert m["unmatched_fills_count"] == 1  # 2330 buy held
     assert m["win_count"] == 1 and m["win_rate"] == 1.0
     assert m["estimated_intraday_gross_pnl"] == 500.0  # (23100 - 23050) * 1 * 10
-    assert m["authoritative_realized_pnl"] == 500.0
+    assert m["authoritative_realized_pnl"] is None  # 有期權成交：與帳務配對損益同算法，不用券商權益的數字
     assert m["authoritative_unrealized_pnl"] == 5000.0
     assert m["total_fee"] == 20.0
     assert m["total_tax"] == 5.0
@@ -474,6 +474,21 @@ def test_paper_mode_reads_real_broker_readonly_with_sdk_constants_and_partial_wa
     write_guard.assert_not_called()
 
 
+def test_broker_review_with_futures_fills_uses_the_matched_estimate_like_the_pnl_panel(monkeypatch, tmp_path):
+    """有期權成交時損益與帳務的期權配對損益同一種算法；夜盤開始後券商權益的期貨已實現只算夜盤帳務日。"""
+    broker, _ = _build_paper_broker_with_readonly_sdk(monkeypatch)
+    analyzer = ChartAnalyzer(binary_finder=lambda _n, _e: None)
+    night_at = datetime(2026, 12, 14, 16, 0, tzinfo=TAIPEI)
+    service = TradeReviewService(broker, analyzer, TradeReviewStore(ResearchStore(tmp_path / "r.db")), clock=lambda: night_at)
+
+    snap = service.daily_summary(DailyTradeSummaryRequest(source="broker", include_market_context=False))
+    m = snap["metrics"]
+    assert m["estimated_intraday_gross_pnl"] == 500.0
+    assert m["authoritative_realized_pnl"] is None
+    _, user_prompt = build_trade_review_prompt(snap, focus="comprehensive", user_notes="")
+    assert "僅夜盤帳務日" in user_prompt
+
+
 def test_broker_date_range_reads_the_whole_period_in_one_query_per_section(monkeypatch, tmp_path):
     broker, _ = _build_paper_broker_with_readonly_sdk(monkeypatch)
     analyzer = ChartAnalyzer(binary_finder=lambda _n, _e: None)
@@ -501,7 +516,7 @@ def test_broker_date_range_reads_the_whole_period_in_one_query_per_section(monke
     assert m["estimated_intraday_gross_pnl"] == 500.0
     single = service.daily_summary(DailyTradeSummaryRequest(source="broker", include_market_context=False))
     assert single["start_date"] == "2026-12-14"
-    assert single["metrics"]["authoritative_realized_pnl"] == 500.0
+    assert single["metrics"]["authoritative_realized_pnl"] is None
     # 範圍內有期權帳戶：多日不顯示權威已實現損益，並提示改用配對估算
     assert m["authoritative_realized_pnl"] is None
     assert any("多日檢討沒有券商的期間已實現損益" in w for w in snap["warnings"])
