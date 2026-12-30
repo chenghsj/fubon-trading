@@ -2133,7 +2133,7 @@ class Broker:
             month = record_month(symbol, today, lambda *key: self.sdk.futopt.convert_symbol(*key))
             return None if month is None else month == wanted
 
-        lines, unreadable = condition_lines(sessions, matches, self._ENDED_CONDITION_WORDS)
+        lines, unreadable = condition_lines(sessions, matches, self._ENDED_CONDITION_WORDS, today.date().isoformat())
         if failed:
             # A record's session is known only by which query returned it, and both
             # may return it: with one of them unread, no line is sure of its session.

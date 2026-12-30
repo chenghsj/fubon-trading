@@ -105,6 +105,18 @@ def last_day(content):
     return "-".join(match.groups()) if match else None
 
 
+def _lapsed(row, today):
+    """True for a 條件單中止 record whose last valid day has passed.
+
+    The broker keeps listing an expired record as 條件單中止(I) instead of a
+    status that says it ended. 中止 alone is not taken to mean ended, and
+    neither is the date alone: both must hold, and a record without a
+    readable period stays.
+    """
+    end = last_day(field(row, "condition_content", ""))
+    return bool(today and end and end < today) and "中止" in _text(row, "status")
+
+
 def _replaceable(row, state, kind, triggers, combined, quantity, unit):
     """True when the App could place this exit again as it is, at another price.
 
@@ -158,11 +170,12 @@ def _lines(row, state, session, trail, alone=False):
     return result
 
 
-def condition_lines(sessions, matches, ended_words):
+def condition_lines(sessions, matches, ended_words, today=None):
     """Lines of every record that may still fire, and how many cannot be drawn.
 
     ``sessions`` is [(session, rows)]; ``matches(symbol)`` is True, False, or None
-    when the record's product cannot be told.
+    when the record's product cannot be told. ``today`` (YYYY-MM-DD) leaves out
+    the 條件單中止 records that expired before it.
     """
     lines, unreadable, seen = [], 0, {}
     for session, rows in sessions:
@@ -184,6 +197,8 @@ def condition_lines(sessions, matches, ended_words):
                 if child_state:
                     live.append((child, child_state, False, False))
             for record, record_state, record_trail, alone in live:
+                if _lapsed(record, today):
+                    continue
                 guid = str(field(record, "guid", "") or "")
                 if guid and guid in seen:
                     for line in seen[guid][1]:
